@@ -1,4 +1,4 @@
-import { useRef, useState, type Ref } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 
@@ -7,6 +7,7 @@ import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { ScheduleControl } from '@/components/ScheduleControl';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
+import { ViewTab } from '@/components/ui/ViewTab';
 
 import { ReminderEditorDialog } from './ReminderEditorDialog';
 import { RemindersListPanel } from './RemindersListPanel';
@@ -130,24 +131,3 @@ export function RemindersPage() {
     );
 }
 
-function ViewTab({ label, selected, onSelect, tabRef }: {
-    label: string;
-    selected: boolean;
-    onSelect: () => void;
-    tabRef?: Ref<HTMLButtonElement>;
-}) {
-    return (
-        <button
-            ref={tabRef}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            onClick={onSelect}
-            className={`-mb-px border-b-2 px-3 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${selected
-                ? 'border-accent font-semibold text-text'
-                : 'border-transparent text-text-muted hover:text-text'}`}
-        >
-            {label}
-        </button>
-    );
-}

@@ -394,13 +394,7 @@ public sealed class AdminUpgradeEndpointsTests : DatabaseTest, IDisposable
         var response = await Start(client, phrase: "  Upgrade ");
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        UpgradeStatusResponse status;
-        var waited = 0;
-        do
-        {
-            await Task.Delay(50);
-            status = await StatusAsync(client);
-        } while (status.Attempt?.Phase == "backing-up" && ++waited < 100);
+        var status = await WaitPastBackupAsync(client);
 
         Assert.Equal("requested", status.Attempt!.Phase);
         var request = Assert.Single(Directory.GetFiles(_dir, "req_v1_*"));
@@ -426,6 +420,23 @@ public sealed class AdminUpgradeEndpointsTests : DatabaseTest, IDisposable
 
         Assert.Equal("upgrade-in-progress", await CodeOf(second));
         Assert.Equal(1, _backups.Starts);
+        // The first start's backup step runs on after its 202 and writes its pins in its own
+        // transaction; the test ends only once that step is over, or the database is still in use.
+        Assert.Equal("requested", (await WaitPastBackupAsync(client)).Attempt!.Phase);
+    }
+
+    /// <summary>The upgrade status once its attempt has left the backing-up phase (at most 5 s): the
+    /// backup step, pins included, runs after the start's 202 answer.</summary>
+    private async Task<UpgradeStatusResponse> WaitPastBackupAsync(HttpClient client)
+    {
+        UpgradeStatusResponse status;
+        var waited = 0;
+        do
+        {
+            await Task.Delay(50);
+            status = await StatusAsync(client);
+        } while (status.Attempt?.Phase == "backing-up" && ++waited < 100);
+        return status;
     }
 
     // ---- the checks that come before the passkey tap

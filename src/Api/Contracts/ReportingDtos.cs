@@ -21,11 +21,11 @@ public enum ReportMeasure
 
 /// <summary>Time granularity for the series. <see cref="None"/> = a single total
 /// per group (no time axis).
-/// <para><see cref="Day"/> is supported for the CATEGORY dimension only — it is
-/// there to feed a daily spending chart, and adding the day to the SQL grouping
-/// key multiplies the row count by up to 31 for every caller that does not want
-/// it. Asking for a daily series by account or payee throws rather than
-/// silently returning monthly buckets.</para>
+/// <para><see cref="Day"/> is supported for every dimension. The day is in the SQL
+/// grouping key only for a daily series, and for a posting in another currency than the
+/// reporting one, which converts at its own day's rate: putting it there for every caller
+/// would multiply the row count by up to 31 for callers that collapse the days away
+/// again.</para>
 /// <para>Day buckets are only trustworthy because the session timezone is
 /// pinned to UTC (see AppUserDbConnectionInterceptor): Postgres extracts date
 /// parts from a timestamptz in the session zone, so an unpinned session would
@@ -100,10 +100,63 @@ public enum ReportDateMode
 public enum ReportWindowUnit { Day, Month, Quarter, Year }
 
 /// <summary>
+/// The date a report counts each posting on: the range it falls in, the period it is
+/// grouped under and the day its exchange rate is read for.
+/// </summary>
+public enum ReportDateBasis
+{
+    /// <summary>The posted date.</summary>
+    Posted,
+
+    /// <summary>
+    /// The implied tax date (ADR-0116 D1): the tax date entered on the transaction,
+    /// otherwise its posted date, on the UTC calendar day.
+    /// </summary>
+    Tax,
+}
+
+/// <summary>
+/// The window a summary's figures are compared with (<see cref="ReportSpec.PreviousWindow"/>):
+/// the result then carries that window's total and each group's figure in it, beside the
+/// change.
+/// </summary>
+public enum ReportCompare
+{
+    /// <summary>A window of the same length immediately before.</summary>
+    PreviousPeriod,
+
+    /// <summary>The same bounds one calendar year earlier.</summary>
+    PreviousYear,
+}
+
+/// <summary>
+/// A cleared filter: the reconciliation status of the real account that paid, as its
+/// register shows it.
+/// </summary>
+public enum ReportCleared
+{
+    /// <summary>Cleared, and not pending.</summary>
+    Cleared,
+
+    /// <summary>Uncleared or reconciling, or pending whatever its status.</summary>
+    NotCleared,
+}
+
+/// <summary>
 /// Parameters for a transaction-aggregation report. Shaped to anticipate the full
 /// Moneydance-style settings surface (date range, filters) so canned + memorized
 /// reports reuse it.
 /// </summary>
+/// <remarks>
+/// <para>The initial values below are what code that builds a spec directly gets (budget
+/// progress, the MCP summary tool). A spec READ from a request or a saved report gets the
+/// one default set instead, for every key it does not carry
+/// (<c>ReportsEndpoints.ReadSpec</c>): the same set the SPA fills in, so a saved report
+/// asks the same question wherever it is read.</para>
+/// <para>Every filter is "no filter" when unset, so a caller that sets none counts what
+/// it always counted. Within one filter the values match any of them; across filters all
+/// must hold.</para>
+/// </remarks>
 public sealed class ReportSpec
 {
     public required Guid LedgerId { get; init; }
@@ -113,8 +166,68 @@ public sealed class ReportSpec
     /// <summary>Exclusive upper bound (UTC). Null = open-ended. Ignored when
     /// <see cref="DateMode"/> is <see cref="ReportDateMode.Sliding"/>.</summary>
     public DateTime? ToUtc { get; init; }
-    /// <summary>Restrict to postings this tag counts for (ADR-0077), as the paying account's register shows them. Null = any.</summary>
-    public Guid? TagId { get; init; }
+
+    /// <summary>Restrict to postings any of these tags counts for (ADR-0077), as the
+    /// paying account's register shows them. Null or empty = any. With
+    /// <see cref="Untagged"/>, a posting with no tag in play matches as well.</summary>
+    public IReadOnlyList<Guid>? TagIds { get; init; }
+
+    /// <summary>Also match a posting with no tag in play, as the paying account's register
+    /// shows it: alone, only those; with <see cref="TagIds"/>, those as well.</summary>
+    public bool Untagged { get; init; }
+
+    /// <summary>Restrict to postings paid from any of these real accounts: the account
+    /// the money moved in, the key a report grouped by account groups on. Closed accounts
+    /// count like any other (ADR-0085). Null or empty = any.</summary>
+    public IReadOnlyList<Guid>? AccountIds { get; init; }
+
+    /// <summary>Restrict to postings on any of these categories or on a category beneath
+    /// one of them. Null or empty = any.</summary>
+    public IReadOnlyList<Guid>? CategoryIds { get; init; }
+
+    /// <summary>Restrict to transactions whose payee is exactly one of these names,
+    /// case-sensitive, as a report grouped by payee keys its rows. Null or empty = any.
+    /// With <see cref="NoPayee"/>, a transaction with no payee matches as well.</summary>
+    public IReadOnlyList<string>? Payees { get; init; }
+
+    /// <summary>Also match a transaction with no payee: alone, only those; with
+    /// <see cref="Payees"/>, those as well.</summary>
+    public bool NoPayee { get; init; }
+
+    /// <summary>Keep a posting whose counted amount is at least this large, in the
+    /// posting's own currency, whatever its sign. Null = no lower bound.</summary>
+    public decimal? MinAmount { get; init; }
+
+    /// <summary>Keep a posting whose counted amount is at most this large, in the
+    /// posting's own currency, whatever its sign. Null = no upper bound.</summary>
+    public decimal? MaxAmount { get; init; }
+
+    /// <summary>Keep a posting whose payee, memo shown, check number, category name or
+    /// in-play tag name contains this text, case-insensitive: what the register's search
+    /// matches, from the paying account's side (ADR-0108 D2). Null or blank = any.</summary>
+    public string? Text { get; init; }
+
+    /// <summary>Keep a posting by the reconciliation status of the real account that paid
+    /// it. A posting between two categories has no such account and matches neither
+    /// value. Null = any.</summary>
+    public ReportCleared? Cleared { get; init; }
+
+    /// <summary>The date each posting is counted on: its range, its period and the day of
+    /// its exchange rate.</summary>
+    public ReportDateBasis DateBasis { get; init; } = ReportDateBasis.Posted;
+
+    /// <summary>The window the figures are compared with (<see cref="PreviousWindow"/>);
+    /// null = no comparison.</summary>
+    public ReportCompare? Compare { get; init; }
+
+    /// <summary>
+    /// End a sliding window where its CURRENT period starts, so it covers whole periods
+    /// only: "Last month" is one aligned month, complete. Needs
+    /// <see cref="ReportDateMode.Sliding"/> and <see cref="WindowAlignToPeriod"/>;
+    /// <see cref="ResolveWindow(DateTime, DateTime)"/> refuses it otherwise.
+    /// </summary>
+    public bool WindowComplete { get; init; }
+
     public ReportMeasure Measure { get; init; } = ReportMeasure.Spending;
     public ReportTimeBucket TimeBucket { get; init; } = ReportTimeBucket.None;
     public ReportGroupBy GroupBy { get; init; } = ReportGroupBy.Category;
@@ -180,9 +293,19 @@ public sealed class ReportSpec
     /// last instant BEFORE it. Snapping from the boundary itself would put an
     /// aligned window a period late on a period's last day, and every day for
     /// <see cref="ReportWindowUnit.Day"/>.
+    /// <para>A complete window (<see cref="WindowComplete"/>) ignores the end: it stops
+    /// where the current period starts, and counts its periods back from there. On a
+    /// period's first day and on its last it is the same window, because both snap
+    /// into the same current period.</para>
     /// </remarks>
     public (DateTime? FromUtc, DateTime? ToUtc) ResolveWindow(DateTime snapAtUtc, DateTime endUtc)
     {
+        // Refused, not ignored: a stored "last complete month" on a fixed or rolling
+        // range would otherwise read as a different range with nothing to say so.
+        if (WindowComplete && (DateMode != ReportDateMode.Sliding || !WindowAlignToPeriod))
+            throw new ReportRequestException(
+                "Complete periods need a sliding date range aligned to its periods.");
+
         if (DateMode != ReportDateMode.Sliding) return (FromUtc, ToUtc);
 
         if (WindowCount is not { } count || count < 1)
@@ -191,11 +314,114 @@ public sealed class ReportSpec
 
         var snapAt = DateTime.SpecifyKind(snapAtUtc, DateTimeKind.Utc);
         var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Utc);
+        if (WindowComplete)
+        {
+            var current = StartOfPeriod(snapAt);
+            return (Shift(current, -count), current);
+        }
         var from = WindowAlignToPeriod
             ? StartOfPeriod(Shift(StartOfPeriod(snapAt), -(count - 1)))
             : Shift(end, -count);
         return (from, end);
     }
+
+    /// <summary>
+    /// The window <see cref="Compare"/> compares the resolved window, <paramref name="fromUtc"/>
+    /// to <paramref name="toUtc"/>, with; null when the spec compares nothing.
+    /// </summary>
+    /// <param name="fromUtc">The resolved window's start (<see cref="ResolveWindow(DateTime, DateTime)"/>).</param>
+    /// <param name="toUtc">The resolved window's exclusive end; null when it is open.</param>
+    /// <param name="endUtc">Where the report's day ends, as passed to
+    /// <see cref="ResolveWindow(DateTime, DateTime)"/>. A range open at its end is compared
+    /// as if it ended there, to date, as <see cref="ComparedWindow"/> counts it: shifted, an
+    /// open end would still be open and the two windows would overlap.</param>
+    /// <remarks>
+    /// <para><see cref="ReportCompare.PreviousPeriod"/> is a window of the same length
+    /// immediately before:</para>
+    /// <list type="bullet">
+    ///   <item>A rolling window, or whole periods (<see cref="WindowComplete"/>): as many
+    ///   units immediately before, so Last month is the month before it.</item>
+    ///   <item>A window aligned to its periods that runs to date: the same span of the
+    ///   periods before, ending as far into its last period, so Quarter to date on 25
+    ///   November is 1 July to 25 August. A day the shorter period lacks is its last day:
+    ///   Month to date on 30 March is all of February. Comparing it with the whole of the
+    ///   periods before would set a part against a whole.</item>
+    ///   <item>A fixed range of whole months (a calendar month, quarter or year among them):
+    ///   as many whole months immediately before, so 2025 is compared with 2024, which has
+    ///   a day more. Any other fixed range: the same number of days immediately before.</item>
+    /// </list>
+    /// <para><see cref="ReportCompare.PreviousYear"/> is the same bounds one calendar year
+    /// earlier; 29 February is 28 February.</para>
+    /// <para>The end moves as the last instant it bounds, then back to an exclusive bound
+    /// (<see cref="ShiftEnd"/>), so a window through 28 February 2028 is compared with one
+    /// through 28 February 2027 rather than one that stops a day short.</para>
+    /// <para>A range with no start (All time, or a fixed range open at its start) has no
+    /// window before it, and is refused rather than compared with nothing.</para>
+    /// </remarks>
+    public (DateTime FromUtc, DateTime ToUtc)? PreviousWindow(DateTime? fromUtc, DateTime? toUtc, DateTime endUtc)
+    {
+        if (Compare is not { } compare) return null;
+        if (fromUtc is not { } start) throw new ReportRequestException("Compare needs a range with a start.");
+
+        var from = DateTime.SpecifyKind(start, DateTimeKind.Utc);
+        var end = DateTime.SpecifyKind(endUtc, DateTimeKind.Utc);
+        var to = toUtc is { } bound ? DateTime.SpecifyKind(bound, DateTimeKind.Utc) : ToDate(from, end);
+
+        if (compare == ReportCompare.PreviousYear)
+            return (from.AddYears(-1), ShiftEnd(to, at => at.AddYears(-1)));
+
+        if (DateMode == ReportDateMode.Sliding)
+        {
+            if (WindowCount is not { } count || count < 1)
+                throw new ReportRequestException(
+                    "A sliding date range needs a WindowCount of at least 1.");
+            return WindowAlignToPeriod && !WindowComplete
+                ? (Shift(from, -count), ShiftEnd(to, at => Shift(at, -count)))
+                : (Shift(from, -count), from);
+        }
+
+        if (to <= from) return (from, from);
+        return WholeMonths(from, to) is { } months
+            ? (from.AddMonths(-months), from)
+            : (from - (to - from), from);
+    }
+
+    /// <summary>
+    /// The window a comparison counts as its own: the resolved window,
+    /// <paramref name="fromUtc"/> to <paramref name="toUtc"/>, with an open end closed where
+    /// the report's day ends, <paramref name="endUtc"/>. A comparison sets two windows of one
+    /// span side by side, and the one before (<see cref="PreviousWindow"/>) runs to date, so
+    /// this one does too: counted to its open end, it would hold the scheduled rows dated
+    /// after today, which the window before has no counterpart for. Without a comparison, or
+    /// with both bounds, the window as resolved.
+    /// </summary>
+    public (DateTime? FromUtc, DateTime? ToUtc) ComparedWindow(DateTime? fromUtc, DateTime? toUtc, DateTime endUtc) =>
+        Compare is null || toUtc is not null || fromUtc is not { } start
+            ? (fromUtc, toUtc)
+            : (fromUtc, ToDate(DateTime.SpecifyKind(start, DateTimeKind.Utc), DateTime.SpecifyKind(endUtc, DateTimeKind.Utc)));
+
+    /// <summary>
+    /// Where a range from <paramref name="from"/> that is open at its end stops when it runs to
+    /// date: at <paramref name="end"/>, where the report's day ends. A range that has not
+    /// started yet stops at its own start: empty, and so is the window before it.
+    /// </summary>
+    private static DateTime ToDate(DateTime from, DateTime end) => end > from ? end : from;
+
+    /// <summary>
+    /// The exclusive bound <paramref name="end"/>, moved by <paramref name="shift"/>: the
+    /// last instant it bounds (one microsecond before it, timestamptz's resolution) is
+    /// moved, and the bound is the instant after that. Moving the bound itself would put the
+    /// end of a window through 30 March at 28 February, a day short of February's last.
+    /// </summary>
+    private static DateTime ShiftEnd(DateTime end, Func<DateTime, DateTime> shift) =>
+        shift(end.AddTicks(-TimeSpan.TicksPerMicrosecond)).AddTicks(TimeSpan.TicksPerMicrosecond);
+
+    /// <summary>How many whole months <paramref name="from"/> to <paramref name="to"/> spans
+    /// when both are the start of a month; null otherwise.</summary>
+    private static int? WholeMonths(DateTime from, DateTime to) =>
+        from is { Day: 1, TimeOfDay.Ticks: 0 } && to is { Day: 1, TimeOfDay.Ticks: 0 }
+            ? ((to.Year - from.Year) * 12) + to.Month - from.Month
+            : null;
 
     private DateTime Shift(DateTime at, int units) => WindowUnit switch
     {
@@ -216,8 +442,8 @@ public sealed class ReportSpec
 
 /// <summary>One aggregated cell: a (period?, group) bucket with its total.
 /// <see cref="Period"/> is null when <see cref="ReportSpec.TimeBucket"/> is None;
-/// otherwise an ISO-ish label (<c>2026-05</c>, <c>2026-Q2</c>, <c>2026</c>).
-/// <see cref="GroupId"/> is the category/account id, or null for the payee
+/// otherwise an ISO-ish label (<c>2026-05-14</c>, <c>2026-05</c>, <c>2026-Q2</c>,
+/// <c>2026</c>). <see cref="GroupId"/> is the category/account id, or null for the payee
 /// dimension. <see cref="ParentId"/> is the category's parent (null for roots /
 /// the flat dimensions).</summary>
 /// <param name="Drawn">
@@ -252,13 +478,27 @@ public sealed class ReportSpec
 /// row a summary returns. A list rather than a joined string, so a name that contains the
 /// separator cannot be split wrongly; the client chooses whether to show the leaf or the
 /// whole path. <see cref="GroupName"/> stays the leaf.</param>
+/// <param name="NoPayee">
+/// True on the row of transactions with no payee, which a report grouped by payee names
+/// "(no payee)". A payee someone typed as "(no payee)" is its own row, with the same name
+/// and this false: the flag, not the name, says which is which. Absent from the JSON
+/// when false.
+/// </param>
+/// <param name="Kind">
+/// On a report grouped by <see cref="ReportGroupBy.CategoryKind"/>, the kind the row is,
+/// as a name (<c>Expense</c>, <c>Income</c>, <c>Adjustment</c>): the group has no id, and
+/// its name is the stored kind's spelling, which is not a label. Absent from the JSON on
+/// every other grouping.
+/// </param>
 public sealed record ReportRow(
     string? Period, Guid? GroupId, string GroupName, Guid? ParentId, decimal? Amount,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Drawn = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsDirect = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null,
     string? CurrencyCode = null,
-    IReadOnlyList<string>? GroupPath = null);
+    IReadOnlyList<string>? GroupPath = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NoPayee = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null);
 
 /// <summary>Aggregation result: the rows, the overall total, and the totals per
 /// period and per group. For every dimension but Tag the total is the sum of the
@@ -270,7 +510,9 @@ public sealed record ReportRow(
 /// range was open-ended.
 /// </param>
 /// <param name="ToUtc">
-/// The resolved exclusive upper bound. Null when open-ended.
+/// The resolved exclusive upper bound. Null when open-ended. With a comparison a range open
+/// at its end is counted to date, and this says where it stopped
+/// (<see cref="ReportSpec.ComparedWindow"/>).
 /// </param>
 /// <remarks>
 /// The bounds are here so a caller can draw the whole axis. A period with no
@@ -283,12 +525,24 @@ public sealed record ReportRow(
 /// before top-N, like <see cref="Total"/>, so a chart's column heights and a
 /// legend's figures never come from re-summing rows that overlap (rollup) or
 /// were cut (top-N). Period totals are also taken before rollup; group totals
-/// after it, so a parent's figure is its subtree's, as its rows are.</para>
+/// after it, so a parent's figure is its subtree's, as its rows are. One group a cut does
+/// decide: a group with money only in the compared window is a group total when the cut
+/// keeps it, and is the rest's when it does not (<see cref="ReportGroupTotal.PreviousOnly"/>).</para>
 /// <para><see cref="Rest"/> is set only when the spec has a top-N cut, and is
 /// absent from the JSON otherwise.</para>
 /// </remarks>
 /// <param name="Total">Null when a posting needs a missing rate; <see cref="RateUnavailable"/>
 /// names every one.</param>
+/// <param name="PeriodCount">
+/// How many periods of the time bucket the window holds, a partial first or last one
+/// counted whole: what a per-period average divides by. One for each of
+/// <see cref="PeriodTotals"/>. Null with no time bucket, and for a window open at either
+/// end, whose periods are not known.
+/// </param>
+/// <param name="AverageTotal"><see cref="Total"/> over <see cref="PeriodCount"/>, rounded once
+/// at the reporting currency's places; null when either is null.</param>
+/// <param name="Previous">The window the spec compares with, and its figures; null when the
+/// spec compares nothing.</param>
 public sealed record ReportResult(
     IReadOnlyList<ReportRow> Rows,
     decimal? Total,
@@ -297,7 +551,37 @@ public sealed record ReportResult(
     IReadOnlyList<ReportPeriodTotal>? PeriodTotals = null,
     IReadOnlyList<ReportGroupTotal>? GroupTotals = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReportRest? Rest = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null,
+    int? PeriodCount = null,
+    decimal? AverageTotal = null,
+    ReportPrevious? Previous = null);
+
+/// <summary>
+/// The window a summary is compared with (<see cref="ReportSpec.Compare"/>) and its total.
+/// </summary>
+/// <param name="FromUtc">The previous window's start, resolved (<see cref="ReportSpec.PreviousWindow"/>).</param>
+/// <param name="ToUtc">Its exclusive end.</param>
+/// <param name="Total">The previous window's total, on the same footing as
+/// <see cref="ReportResult.Total"/>: the same filters, converted at each posting's day's
+/// rate; null when a posting needs a missing rate, named in <see cref="RateUnavailable"/>.</param>
+/// <param name="Change">The result's total less this one, rounded once at the reporting
+/// currency's places; null when either is null.</param>
+/// <param name="ChangePercent"><see cref="Change"/> as a percentage of this total's size, to
+/// one decimal; null when this total is zero at the reporting currency's places
+/// (<see cref="IsNew"/>) or null, where there is nothing to be a percentage of.</param>
+/// <param name="RateUnavailable">Every missing rate <see cref="Total"/> needed; absent from the
+/// JSON when none is.</param>
+/// <param name="IsNew">This total is zero at the reporting currency's places, as it is shown:
+/// nothing to take a percentage of, as <see cref="ReportGroupTotal.IsNew"/>. Absent from the
+/// JSON when false.</param>
+public sealed record ReportPrevious(
+    DateTime FromUtc,
+    DateTime ToUtc,
+    decimal? Total,
+    decimal? Change,
+    decimal? ChangePercent,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsNew = false);
 
 /// <summary>One period's total, labelled as <see cref="ReportRow.Period"/> is.
 /// Every period the window spans when it has both bounds, zero where nothing
@@ -344,12 +628,39 @@ public sealed record ReportPeriodTotal(
 /// from the JSON otherwise, so a chart can name it. Under rollup the browser cannot
 /// work out which group that is.
 /// </param>
+/// <param name="Average"><see cref="Total"/> per period, as <see cref="ReportGroupTotal.Average"/>.</param>
+/// <param name="Percent"><see cref="Total"/>'s share of the result's total, as
+/// <see cref="ReportGroupTotal.Percent"/>.</param>
+/// <param name="Previous">
+/// With a comparison, the same series' money in the previous window: what the cut on THIS
+/// window leaves undrawn there, so the kept groups' figures and the rest's line up across
+/// the two windows. A group with money only in the previous window ranks after every group
+/// with money in this one; a cut with room keeps it (it is then a group total of its own,
+/// <see cref="ReportGroupTotal.PreviousOnly"/>), and one without folds its money in here.
+/// <see cref="Count"/>, <see cref="ByPeriod"/> and <see cref="Only"/> describe this window,
+/// so the rest can hold previous money with a count of zero. Null without a comparison, and
+/// when a figure needs a missing rate (<see cref="PreviousRateUnavailable"/>).
+/// </param>
+/// <param name="Change"><see cref="Total"/> less <see cref="Previous"/>, as
+/// <see cref="ReportGroupTotal.Change"/>.</param>
+/// <param name="ChangePercent">As <see cref="ReportGroupTotal.ChangePercent"/>.</param>
+/// <param name="PreviousRateUnavailable">Every missing rate <see cref="Previous"/> needed;
+/// absent from the JSON when none is.</param>
+/// <param name="IsNew">As <see cref="ReportGroupTotal.IsNew"/>: the rest's previous money is
+/// zero at the reporting currency's places. Absent from the JSON when false.</param>
 public sealed record ReportRest(
     int Count,
     decimal? Total,
     IReadOnlyList<ReportPeriodTotal>? ByPeriod,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReportRestGroup? Only = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null,
+    decimal? Average = null,
+    decimal? Percent = null,
+    decimal? Previous = null,
+    decimal? Change = null,
+    decimal? ChangePercent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? PreviousRateUnavailable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsNew = false);
 
 /// <summary>The group that names a rest holding one series.</summary>
 /// <param name="GroupId">The group's id, as <see cref="ReportRow.GroupId"/> carries it; null where that is.</param>
@@ -360,20 +671,81 @@ public sealed record ReportRest(
 /// subtree, named at its highest category.
 /// </param>
 /// <param name="GroupPath">The group's full name, as <see cref="ReportRow.GroupPath"/> carries it.</param>
+/// <param name="NoPayee">True when the series is the transactions with no payee, as on
+/// <see cref="ReportRow.NoPayee"/>; absent from the JSON when false.</param>
 public sealed record ReportRestGroup(
-    Guid? GroupId, string GroupName, bool IsDirect, IReadOnlyList<string>? GroupPath = null);
+    Guid? GroupId, string GroupName, bool IsDirect, IReadOnlyList<string>? GroupPath = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NoPayee = false);
 
 /// <summary>One group's total across the window, whether or not top-N kept its
 /// rows. <see cref="GroupId"/> is null where <see cref="ReportRow.GroupId"/> is. In
 /// <see cref="CurrencyCode"/>, as the group's rows are: the account's own currency for a
 /// group by account, else the reporting currency (ADR-0114 D7). Set on every group total
 /// a summary returns, as is <see cref="GroupPath"/>, the group's full name as
-/// <see cref="ReportRow.GroupPath"/> carries it.</summary>
+/// <see cref="ReportRow.GroupPath"/> carries it. <see cref="NoPayee"/> marks the group of
+/// transactions with no payee, as on <see cref="ReportRow.NoPayee"/>; absent from the
+/// JSON when false. <see cref="Kind"/> names a category-kind group, as on
+/// <see cref="ReportRow.Kind"/>.</summary>
+/// <remarks>
+/// Every figure beside the amount is the server's (ADR-0109 D8), so no screen divides or
+/// subtracts rounded figures. Each is computed from the unrounded figures and rounded once
+/// at its destination: money at its currency's places, a percentage to one decimal. None
+/// adds two currencies: a group by account keeps its own currency for its average, its
+/// previous figure and its change, while its share of the total, which is in the reporting
+/// currency, is taken from its converted figure.
+/// <para>With a comparison, a group that had money only in the previous window is here
+/// with an amount of zero, marked <see cref="PreviousOnly"/>, and has no rows. Under a top-N
+/// cut it ranks after every group with money in this window: it is here when the cut has
+/// room for it, and otherwise its previous money is the rest's
+/// (<see cref="ReportRest.Previous"/>) and it is not here, so no figure counts it twice.
+/// Every other group is here whether or not the cut kept it. Groups are matched across the
+/// two windows by their key (the id; for a payee, the name), never by a label.</para>
+/// <para>"Nothing" is judged as the figure is shown, at its currency's places: a converted
+/// figure can hold a residue under one minor unit (a purchase and its refund converted at
+/// two days' rates), which is shown as zero and is nothing to take a percentage of.</para>
+/// </remarks>
+/// <param name="Average"><see cref="Amount"/> over <see cref="ReportResult.PeriodCount"/>, in
+/// <see cref="CurrencyCode"/>; null when the count is null or the amount is.</param>
+/// <param name="Percent">The group's share of <see cref="ReportResult.Total"/>, %, to one
+/// decimal, from converted figures (a group by account in another currency included). Null
+/// under <see cref="ReportMeasure.Net"/>, whose total can be near zero or negative; when the
+/// total is zero at the reporting currency's places, or null; and when the group's
+/// converted figure needs a missing rate.
+/// Under rollup a parent's share is its subtree's. It can exceed 100 where refunds make
+/// the total smaller than one group's figure.</param>
+/// <param name="Previous">With a comparison, the group's figure in the previous window, in
+/// <see cref="CurrencyCode"/> and on the same footing as <see cref="Amount"/> (under rollup,
+/// its subtree's); zero when it had nothing there. Null without a comparison, and when it
+/// needs a missing rate (named on <see cref="PreviousRateUnavailable"/>).</param>
+/// <param name="Change"><see cref="Amount"/> less <see cref="Previous"/>, in
+/// <see cref="CurrencyCode"/>; null when either is null.</param>
+/// <param name="ChangePercent"><see cref="Change"/> as a percentage of
+/// <see cref="Previous"/>'s size, to one decimal; null when the previous figure is zero
+/// (<see cref="IsNew"/>) or null.</param>
+/// <param name="IsNew">With a comparison, the group's previous figure is zero at
+/// <see cref="CurrencyCode"/>'s places: nothing to take a percentage of. Absent from the JSON
+/// when false.</param>
+/// <param name="PreviousRateUnavailable">Every missing rate <see cref="Previous"/> needed, from
+/// the previous window's postings, as <see cref="RateUnavailable"/> names this window's.
+/// Absent from the JSON when none is.</param>
+/// <param name="PreviousOnly">With a comparison, the group had money only in the previous
+/// window: no posting in this one, so no rows, and an amount of zero. Absent from the JSON
+/// when false.</param>
 public sealed record ReportGroupTotal(
     Guid? GroupId, string GroupName, decimal? Amount,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null,
     string? CurrencyCode = null,
-    IReadOnlyList<string>? GroupPath = null);
+    IReadOnlyList<string>? GroupPath = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool NoPayee = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Kind = null,
+    decimal? Average = null,
+    decimal? Percent = null,
+    decimal? Previous = null,
+    decimal? Change = null,
+    decimal? ChangePercent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsNew = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? PreviousRateUnavailable = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PreviousOnly = false);
 
 /// <summary>
 /// A summary report as the app receives it: the result, and the ledger's reporting
@@ -386,6 +758,9 @@ public sealed record ReportGroupTotal(
 /// dimension but Account: a row or group total by account is a per-account figure, so it
 /// stays in the account's own currency, named on it. A converted figure that needs a
 /// missing rate is null and names it (ADR-0114 D9), on the row or total that carries it.
+/// <para><see cref="PeriodCount"/>, <see cref="AverageTotal"/> and <see cref="Previous"/>
+/// are always on the wire, null where they do not apply, so a reader never mistakes a
+/// missing field for a figure.</para>
 /// </remarks>
 public sealed record ReportSummaryDto(
     IReadOnlyList<ReportRow> Rows,
@@ -396,7 +771,10 @@ public sealed record ReportSummaryDto(
     IReadOnlyList<ReportGroupTotal> GroupTotals,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ReportRest? Rest,
     string CurrencyCode,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<RateUnavailable>? RateUnavailable = null,
+    int? PeriodCount = null,
+    decimal? AverageTotal = null,
+    ReportPrevious? Previous = null)
 {
     public static ReportSummaryDto From(ReportResult result, string currencyCode)
     {
@@ -404,7 +782,7 @@ public sealed record ReportSummaryDto(
         return new ReportSummaryDto(
             result.Rows, result.Total, result.FromUtc, result.ToUtc,
             result.PeriodTotals ?? [], result.GroupTotals ?? [], result.Rest, currencyCode,
-            result.RateUnavailable);
+            result.RateUnavailable, result.PeriodCount, result.AverageTotal, result.Previous);
     }
 }
 

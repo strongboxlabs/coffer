@@ -59,6 +59,16 @@ export function TagsPanel({ ledgerId }: { ledgerId: string }) {
         // The home screen's recent and to-review rows draw each row's tags by name and colour.
         invalidateHomeReads(queryClient, ledgerId);
     };
+    // A merge also repoints every saved report filtered on the merged-away tag (ADR-0104
+    // D3, as amended by ADR-0108 D12), so the saved reports and the rail's pins, which
+    // carry each report's spec, are read again. A pin left holding the old tag would open
+    // its report as filtered on a tag that no longer exists, and a Save from there would
+    // write that tag back over the repoint.
+    const onMergeSaved = () => {
+        onSaved();
+        void queryClient.invalidateQueries({ queryKey: ['saved-reports', ledgerId] });
+        void queryClient.invalidateQueries({ queryKey: ['report-pins', ledgerId] });
+    };
 
     type Dialog =
         | { kind: 'create' }
@@ -228,7 +238,7 @@ export function TagsPanel({ ledgerId }: { ledgerId: string }) {
                     allTags={tags}
                     presetTargetId={dialog.presetTargetId}
                     onClose={() => setDialog(null)}
-                    onSaved={onSaved}
+                    onSaved={onMergeSaved}
                     onMerged={(summary) => setMergeNotice(mergeSummaryText(summary))}
                 />
             ) : null}

@@ -31,7 +31,11 @@ public sealed record SecuritySummaryDto(
     /// catalog prints beside it (the price times <see cref="TotalQuantity"/>), by the
     /// detail's rule (<see cref="SecurityDetailDto.PriceCurrencyCode"/>): the price's,
     /// else the holding accounts', else the ledger's.</summary>
-    string PriceCurrencyCode);
+    string PriceCurrencyCode,
+    /// <summary>The most decimal places a typed share count of this security may carry
+    /// (<c>securities.share_decimals</c>, 0 to 12; ADR-0120). The trade editor reads it to
+    /// refuse a typed count with more.</summary>
+    int ShareDecimals);
 
 /// <summary>
 /// Body of <c>POST /api/ledgers/{lid}/securities</c>. Mirrors the Add
@@ -54,6 +58,10 @@ public sealed class CreateSecurityRequest
     /// <summary>ADR-0054 D2: is QuoteSymbol a public ticker (default true)?
     /// False = a feed-only symbol; requires a non-null QuoteSymbol.</summary>
     public bool QuoteSymbolPublic { get; init; } = true;
+    /// <summary>ADR-0120: the most decimal places a typed share count of this security
+    /// may carry, a whole number from 0 to 12 (else 422
+    /// <c>security-share-decimals-invalid</c>). Defaults to 4.</summary>
+    public int ShareDecimals { get; init; } = 4;
 }
 
 /// <summary>
@@ -87,6 +95,10 @@ public sealed class PatchSecurityRequest
     public string? FiDuration { get; init; }
     public string? FiCredit { get; init; }
     public string? TaxCharacter { get; init; }
+    /// <summary>ADR-0120. Null = leave alone; otherwise a whole number from 0 to 12 (else
+    /// 422 <c>security-share-decimals-invalid</c>). Editable on every security, a
+    /// Moneydance-imported one included: lowering it never rewrites a stored trade.</summary>
+    public int? ShareDecimals { get; init; }
 }
 
 /// <summary>
@@ -175,7 +187,17 @@ public sealed record SecurityDetailDto(
     /// <summary>Why <see cref="UnrealizedGain"/> is null when a rate is missing: the
     /// market value's and the cost basis's missing rates, distinct (ADR-0114 D9). Empty
     /// otherwise.</summary>
-    IReadOnlyList<RateUnavailable> UnrealizedGainRateUnavailable);
+    IReadOnlyList<RateUnavailable> UnrealizedGainRateUnavailable,
+    /// <summary>The most decimal places a typed share count may carry (ADR-0120), as
+    /// <see cref="SecuritySummaryDto.ShareDecimals"/>.</summary>
+    int ShareDecimals,
+    /// <summary>True when a trade leg of this security sits on a live Moneydance-import
+    /// header (<c>txn_headers.import_source = 'moneydance_export'</c>; not hidden, merged
+    /// away or a template): the legs whose price Check consistency judges at
+    /// <see cref="ShareDecimals"/> (ADR-0084 D7, migration 314). Read from the legs, not the
+    /// security's <c>external_id</c>, because a merge moves imported legs to a keeper that
+    /// has none.</summary>
+    bool HasMoneydanceImportedTrades);
 
 /// <summary>One multi-asset look-through sleeve (ADR-0067): the percent (0-100)
 /// of the wrapper in an asset class + optional region.</summary>

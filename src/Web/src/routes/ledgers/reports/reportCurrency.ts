@@ -3,16 +3,19 @@ import type { ReportResult, ReportSpec } from '@/types/report';
 
 /**
  * Every missing rate a figure of the result needed (ADR-0114 D9): its total's, its
- * rows', its period and group totals' and the rest's. Empty when every figure
- * converted.
+ * rows', its period and group totals' and the rest's, and with a comparison the
+ * compared window's, whose figures read "no rate" beside them. Empty when every
+ * figure converted.
  */
 export function reportRateUnavailable(result: ReportResult): RateUnavailable[] {
     return [
         ...(result.rateUnavailable ?? []),
         ...result.rows.flatMap((r) => r.rateUnavailable ?? []),
         ...result.periodTotals.flatMap((t) => t.rateUnavailable ?? []),
-        ...result.groupTotals.flatMap((t) => t.rateUnavailable ?? []),
+        ...result.groupTotals.flatMap((t) => [...(t.rateUnavailable ?? []), ...(t.previousRateUnavailable ?? [])]),
         ...(result.rest?.rateUnavailable ?? []),
+        ...(result.rest?.previousRateUnavailable ?? []),
+        ...(result.previous?.rateUnavailable ?? []),
     ];
 }
 

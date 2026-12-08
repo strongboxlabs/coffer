@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 
-import { hideLabelBelow, hideLastBelow, labelLength, labelSpacings } from './axisLabels';
+import { hideLabelBelow, hideLastBelow, labelLength, labelSpacings, sparseLabelCells } from './axisLabels';
 
 /**
  * The box a chart draws in, and the rules drawn over it.
@@ -17,13 +17,16 @@ import { hideLabelBelow, hideLastBelow, labelLength, labelSpacings } from './axi
  * `role="img"` with an `aria-label` that STATES THE FINDING. A chart's
  * accessible name is the only thing a screen reader gets, so "spending by
  * category" is a wasted sentence — it should say what the picture shows.
+ * A chart whose marks are controls (`interactive`) is a `group` under the same
+ * label instead: an image's children are presentational, so a button drawn
+ * inside one would reach no assistive technology.
  */
 
 /** The coordinate space every mark is positioned in. */
 export const VIEWBOX = { width: 600, height: 180 } as const;
 
 export function ChartFrame({
-    children, overlay, underlay, heightClass, ariaLabel, gutter = false,
+    children, overlay, underlay, heightClass, ariaLabel, gutter = false, interactive = false,
     width = VIEWBOX.width, height = VIEWBOX.height,
 }: {
     /** SVG marks, already positioned. */
@@ -55,6 +58,8 @@ export function ChartFrame({
      * should keep the width.
      */
     gutter?: boolean;
+    /** Some marks are controls (a Bar's `control`), so the plot is a group of them, not an image. */
+    interactive?: boolean;
     width?: number;
     height?: number;
 }) {
@@ -68,7 +73,7 @@ export function ChartFrame({
                     viewBox={`0 0 ${width} ${height}`}
                     preserveAspectRatio="none"
                     className="absolute inset-0 h-full w-full"
-                    role="img"
+                    role={interactive ? 'group' : 'img'}
                     aria-label={ariaLabel}
                 >
                     {children}
@@ -204,7 +209,10 @@ const LAST_INSIDE = 'translate-x-[min(0px,calc(50cqw_-_50%))]';
 
 /**
  * Tick labels under a chart, one cell per column, each label centred under the
- * column it names. `labels` holds one entry per column, in order.
+ * column it names. `labels` holds one entry per column, in order. A SPARSE list
+ * (blanks between labelled columns, a year at each January) gives each label one
+ * cell over its columns instead and thins by labels, not columns
+ * (sparseLabelCells).
  *
  * No label overlaps another at any width. Each column is a container, and each
  * label is drawn only while its column is wide enough for it at the widest
@@ -225,8 +233,9 @@ export function AxisLabels({
     labels, gutter = false,
 }: { labels: readonly string[]; gutter?: boolean }) {
     if (labels.length === 0) return null;
-    const spacings = labelSpacings(labels.length);
     const length = labelLength(labels);
+    const sparse = sparseLabelCells(labels);
+    const spacings = sparse ? [] : labelSpacings(labels.length);
     const last = labels.length - 1;
     // `mt-3`, not `mt-1`. The value axis puts its lowest label just inside the
     // frame's bottom edge, and at mt-1 the first period label sat under it —
@@ -245,7 +254,25 @@ export function AxisLabels({
             )}
             style={{ gridTemplateColumns: `repeat(${labels.length}, minmax(0, 1fr))` }}
         >
-            {labels.map((l, i) => (
+            {sparse ? sparse.cells.map((cell) => (
+                <span
+                    key={cell.index}
+                    data-axis-column
+                    className="@container/period flex min-w-0 justify-center"
+                    style={{ gridColumn: `${cell.start + 1} / span ${cell.span}` }}
+                >
+                    <span
+                        data-axis-label
+                        className={cn(
+                            'shrink-0 whitespace-nowrap tabular-nums',
+                            hideLabelBelow(length, cell.widest),
+                            cell.edgeLast && [hideLastBelow(length, sparse.edgeCount), LAST_INSIDE],
+                        )}
+                    >
+                        {labels[cell.index]}
+                    </span>
+                </span>
+            )) : labels.map((l, i) => (
                 <span key={i} data-axis-column className="@container/period flex min-w-0 justify-center">
                     <span
                         data-axis-label

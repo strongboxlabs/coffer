@@ -9,7 +9,7 @@ import { fetchSavedReports } from '@/lib/api';
 import type { ReportSpec, SavedReport } from '@/types/report';
 
 import { CATALOG as REPORT_CATALOG, findCatalogReport } from '../reports/catalog';
-import type { ReportSearch } from '../reports/ReportView';
+import type { ReportSearch } from '../reports/reportSpec';
 import { parseReportTileId, reportTileId } from './dashboardCatalog';
 
 /** The saved reports the reader can see, under the Reports page's own key. */

@@ -1,6 +1,6 @@
 # 0081 — MCP write control-plane (making writes safe to enable)
 
-* Status: Accepted
+* Status: Accepted (amended 2026-11-25 with [ADR-0063](0063-mcp-server.md): a refused write reaches the client as its message, audited `error` with the text and logged at Warning; the ledger refusal reads the same for a viewer and a caller with no grant)
 * Date: 2026-07-20
 * Amends: [0068](0068-mcp-write-surface.md) (D4 — see D6 below)
 * Relates to: [0063](0063-mcp-server.md) (MCP server, §D7 audit), [0068](0068-mcp-write-surface.md) (write surface + the `mcp.writes_enabled` gate)
@@ -130,3 +130,22 @@ tool must take a `Guid ledgerId`. `McpWriteGuardTests` picks the write tools by 
 tools. It checks that set against `ToolNames` and holds each tool to the `ledgerId`
 parameter. The settings panel now says, beside the writes switch, that payee and memo text
 from the bank reaches the AI. That switch is what stops a crafted payee from changing data.
+
+## Amendment, 2026-11-25 — a refused write says why (ADR-0063)
+
+D1's clear error did not reach the client. `McpWriteGuard` and `McpLedgerWriteAuthFilter`
+threw plain exceptions, which the MCP SDK passes on only as "An error occurred invoking" the
+tool, so a model could not tell writes switched off from a read-only token or a ledger it may
+not write. Each of their refusals is now an `McpRefusalException`, whose message the client
+reads ([ADR-0063](0063-mcp-server.md), amended the same day): writes switched off (D2) and a
+read-only token (D1), from the guard; a write with no readable `ledgerId` and a caller who
+cannot write to the ledger, from the per-ledger check (failing closed since the 2026-10-19
+amendment). The access refusal reads "You cannot write to this ledger: writing needs editor
+or owner access to it." for a viewer and for a caller with no grant on the ledger alike, so
+it never says whether the ledger exists; it named a viewer for both. Nothing is refused
+less: each check runs where it ran, before the tool touches anything. A refused write's D3
+audit row is finalized `error` with the refusal's text, as every refusal's is, and the
+refusal is logged at Warning rather than as a fault. No authorizer to ask is a fault of the host, not of the call: it is still
+refused, with the SDK's generic error, and logged as an error. `McpRefusalTextTests` holds each
+text on the wire through `/mcp`, with the write left undone, the audit row and the log level;
+`McpWriteGuardTests` holds the exception each refusal throws.

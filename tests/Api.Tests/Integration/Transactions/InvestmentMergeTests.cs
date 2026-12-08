@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
 using Coffer.Api.Tests.Integration.Infra;
+using Coffer.Domain.Money;
 
 namespace Coffer.Api.Tests.Integration.Transactions;
 
@@ -844,11 +845,99 @@ public sealed class InvestmentMergeTests : DatabaseTest
     }
 
     /// <summary>
-    /// Converting a sale and a purchase into an in-kind transfer deletes both, so a feed
-    /// row folded into the sale is restored as a single delete restores it.
+    /// Deleting a merge winner brings back a loser that holds shares, at the loser's own
+    /// place: a later transfer of those shares out of its account is re-planned onto the
+    /// lot it now takes first (ADR-0119 D13), not left for the Transfer lots finding.
     /// </summary>
-    [Fact]
-    public async Task Converting_a_merge_winner_into_an_in_kind_transfer_restores_its_loser()
+    /// <remarks>
+    /// As above, the loser is an imported row edited into a purchase of another security
+    /// while it awaits review, so the winner's own position, which the delete re-plans
+    /// from anyway, does not reach the transfer.
+    /// </remarks>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Deleting_a_merge_winner_re_plans_a_later_transfer_its_returning_loser_stands_before(Boundary.Position p)
+    {
+        // Counts in units of one typical share at this magnitude (engineering standards
+        // 5.2.1); a lot's cost is its amount over its shares at the column's twelve places.
+        var u = p.Quantity / Boundary.Typical.Quantity;
+        var loserAmount = CurrencyMinorUnits.RoundAwayFromZero(3m * u * 10m, "USD");
+        var laterAmount = CurrencyMinorUnits.RoundAwayFromZero(5m * u * 20m, "USD");
+        static decimal UnitCost(decimal amount, decimal shares) =>
+            Math.Round(amount / shares, Boundary.QuantityScale, MidpointRounding.AwayFromZero);
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("brokerage");
+        var dest = await ledger.AddInvestmentAccountAsync("dest");
+        var securityId = await ledger.AddSecurityAsync("FAKE", ticker: "FAKE");
+        var otherId = await ledger.AddSecurityAsync("OTHR", ticker: "OTHR");
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var date = new DateTime(2026, 1, 20, 12, 0, 0, DateTimeKind.Utc);
+        var winner = await BuyAsync(client, ledger, brokerage.Id, securityId,
+            date, shares: 4.321m, amount: 108.47m, price: 25.102985m);
+        var loser = await ImportReinvestAsync(client, ledger, brokerage.Id);
+        var patch = await client.PatchAsJsonAsync(
+            $"/api/ledgers/{ledger.LedgerId}/investment-transactions/{loser}",
+            new PatchInvestmentTransactionRequest
+            {
+                BrokerageAccountId = brokerage.Id,
+                PostedAt = date,
+                Action = "buy",
+                SecurityId = otherId,
+                Shares = 3m * u,
+                Price = 10m,
+            });
+        Assert.True(patch.StatusCode is HttpStatusCode.OK or HttpStatusCode.NoContent,
+            $"expected 2xx, got {(int)patch.StatusCode}: {await patch.Content.ReadAsStringAsync()}");
+        await MergeIntoAsync(client, ledger, loser, winner);
+
+        // Two days on, a buy of the other security; three days after that a move of four
+        // of its shares, which takes them from that buy, the merged row being out of the walk.
+        await BuyAsync(client, ledger, brokerage.Id, otherId,
+            date.AddDays(2), shares: 5m * u, amount: laterAmount, price: laterAmount / (5m * u));
+        var move = await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
+        {
+            BrokerageAccountId = brokerage.Id,
+            PostedAt = date.AddDays(5),
+            Action = "transfer_shares",
+            SecurityId = otherId,
+            Shares = 4m * u,
+            TransferAccountId = dest.Id,
+        });
+        Assert.Equal(4m * u * UnitCost(laterAmount, 5m * u), await CarriedCostAsync(move));
+        await AssertConsistentAsync(client, ledger, "before the delete");
+
+        // The winner deleted, the loser's three shares are back before the move, which now
+        // takes them first and one of the later buy's.
+        var delete = await client.DeleteAsync($"/api/ledgers/{ledger.LedgerId}/investment-transactions/{winner}");
+        Assert.Equal(HttpStatusCode.OK, delete.StatusCode);
+        Assert.Contains("hard-deleted", await delete.Content.ReadAsStringAsync());
+        Assert.Equal(4m * u, await QuantityAsync(brokerage.HoldingsAccountId!.Value, otherId));
+        Assert.Equal(3m * u * UnitCost(loserAmount, 3m * u) + 1m * u * UnitCost(laterAmount, 5m * u), await CarriedCostAsync(move));
+        await AssertConsistentAsync(client, ledger, "after the delete");
+    }
+
+    /// <summary>The cost a transfer of shares carries on its arriving legs.</summary>
+    private async Task<decimal> CarriedCostAsync(Guid transferId)
+    {
+        await using var db = Db.NewDbContext();
+        return (await db.TxnLegs.AsNoTracking()
+                .Where(l => l.HeaderId == transferId && l.Quantity > 0m)
+                .Select(l => new { Quantity = l.Quantity!.Value, Cost = l.CarriedUnitCost!.Value })
+                .ToListAsync())
+            .Sum(l => l.Quantity * l.Cost);
+    }
+
+    /// <summary>
+    /// Converting a sale and a purchase into an in-kind transfer hides both, never deletes
+    /// them (ADR-0065 D4 amended), so a feed row folded into the sale stays folded in; undoing
+    /// the conversion brings the sale back with it.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Converting_a_merge_winner_into_an_in_kind_transfer_keeps_its_loser_merged(Boundary.Position p)
     {
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var source = await ledger.AddInvestmentAccountAsync("brokerage");
@@ -861,26 +950,53 @@ public sealed class InvestmentMergeTests : DatabaseTest
         // The pair sits on the feed row's day, so the merge leaves the sale's day as it is.
         var day = new DateTime(2026, 1, 20, 12, 0, 0, DateTimeKind.Utc);
         await BuyAsync(client, ledger, source.Id, securityId,
-            new DateTime(2025, 1, 2, 12, 0, 0, DateTimeKind.Utc), shares: 10m, amount: 100m, price: 10m);
+            new DateTime(2025, 1, 2, 12, 0, 0, DateTimeKind.Utc), shares: p.Quantity, amount: p.Basis, price: p.BuyPrice);
         var sell = await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
         {
             BrokerageAccountId = source.Id, PostedAt = day, Action = "sell",
-            SecurityId = securityId, Shares = -10m, Price = 15m,
+            SecurityId = securityId, Shares = -p.Quantity, Price = p.SellPrice,
         });
         var buy = await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
         {
             BrokerageAccountId = dest.Id, PostedAt = day, Action = "buy",
-            SecurityId = securityId, Shares = 10m, Price = 15m,
+            SecurityId = securityId, Shares = p.Quantity, Price = p.SellPrice,
         });
         var loser = await ImportCashDividendAsync(client, ledger, source.Id);
         await MergeIntoAsync(client, ledger, loser, sell);
 
-        var convert = await client.PostAsJsonAsync(
-            $"/api/ledgers/{ledger.LedgerId}/in-kind-transfers/convert",
-            new ConvertInKindTransferRequest { SellHeaderId = sell, BuyHeaderId = buy });
-        Assert.Equal(HttpStatusCode.Created, convert.StatusCode);
+        // The merge left the sale's line reconciling, which the convert refuses until it is
+        // settled; the owner clears it against the statement.
+        var refused = await InKindConvert.ConvertAsync(Db, ledger, sell, buy);
+        Assert.Equal(InKindConversionRefusals.Reconciling, refused.Refusal);
+        var cleared = await client.PutAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/transactions/{sell}/recon-status",
+            new SetReconStatusRequest { Status = "cleared", AccountId = source.Id });
+        Assert.Equal(HttpStatusCode.NoContent, cleared.StatusCode);
 
-        await AssertLoserRestoredAsync(client, ledger, source.Id, sell, loser);
+        var convert = await InKindConvert.ConvertAsync(Db, ledger, sell, buy);
+        Assert.True(convert.Ok, convert.RefusalDetail);
+
+        await using (var db = Db.NewDbContext())
+        {
+            var rows = await db.TxnHeaders.AsNoTracking()
+                .Where(h => h.Id == sell || h.Id == loser)
+                .ToDictionaryAsync(h => h.Id);
+            Assert.True(rows[sell].IsHidden);
+            Assert.Equal(sell, rows[loser].IsMergedInto);
+        }
+
+        // Undo: the sale is back, its loser still folded into it.
+        var undo = await client.DeleteAsync($"/api/ledgers/{ledger.LedgerId}/investment-transactions/{convert.TransferHeaderId}");
+        Assert.Equal(HttpStatusCode.OK, undo.StatusCode);
+        await using (var db = Db.NewDbContext())
+        {
+            var rows = await db.TxnHeaders.AsNoTracking()
+                .Where(h => h.Id == sell || h.Id == loser || h.Id == buy)
+                .ToDictionaryAsync(h => h.Id);
+            Assert.False(rows[sell].IsHidden);
+            Assert.False(rows[buy].IsHidden);
+            Assert.Equal(sell, rows[loser].IsMergedInto);
+            Assert.False(await db.TxnHeaders.AnyAsync(h => h.Id == convert.TransferHeaderId));
+        }
     }
 
     /// <summary>

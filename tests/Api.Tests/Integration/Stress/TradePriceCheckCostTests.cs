@@ -146,6 +146,8 @@ public sealed class TradePriceCheckCostTests : DatabaseTest
             ("advisory", "SELECT * FROM fn_unbacked_price_securities(@l, @b)"),
             ("price-list", "SELECT * FROM fn_unbacked_price_dates(@l, @s)"),
             ("one-day", "SELECT * FROM fn_trade_execution_for_day(@l, @s, @d)"),
+            // The check's second kind (migration 314): trade prices on days of dust alone.
+            ("dust-list", "SELECT * FROM fn_dust_trade_price_days(@l)"),
         };
 
         var rows = new Dictionary<string, int>(StringComparer.Ordinal);

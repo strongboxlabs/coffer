@@ -145,7 +145,10 @@ public sealed class SavedReportsEndpointTests : DatabaseTest
 
         await using (var otherDb = Db.NewAppDbContextAsUser(otherUserId))
         {
-            var repo = new SavedReportsRepository(otherDb, TimeProvider.System);
+            // As the app builds it: the owner's name is another user's row, which RLS keeps
+            // from this context, so it is read through the users repository.
+            var repo = new SavedReportsRepository(
+                otherDb, TimeProvider.System, new UsersRepository(otherDb, Db.NewServiceFactory()));
 
             // Readable.
             Assert.NotNull(await repo.GetAsync(ledger.LedgerId, reportId));
@@ -163,5 +166,79 @@ public sealed class SavedReportsEndpointTests : DatabaseTest
         await using var ownerAgain = Db.NewAppDbContextAsUser(ledger.UserId);
         Assert.NotNull(await new SavedReportsRepository(ownerAgain, TimeProvider.System).UpdateAsync(
             ledger.LedgerId, reportId, ledger.UserId, "Household spending v2", null, null));
+    }
+
+    /// <summary>The aggregation's keys a new kind's spec carries as inert placeholders, as
+    /// the catalog writes them (ADR-0118).</summary>
+    private const string Placeholders =
+        """ "measure":"Spending","groupBy":"Category","bucket":"Month","dateMode":"Sliding" """;
+
+    private const string Ytd = """ "windowCount":1,"windowUnit":"Year","windowAlign":true """;
+
+    [Fact]
+    public async Task Each_report_kind_saves_as_the_catalog_opens_it_and_a_key_it_cannot_read_is_refused_by_name()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await using var factory = new ApiFactory(Db);
+        using var owner = await OwnerClientAsync(factory, ledger);
+        var loan = Guid.NewGuid();
+
+        async Task<HttpResponseMessage> SaveAsync(string spec) =>
+            await owner.PostAsync(Url(ledger.LedgerId), new StringContent(
+                $$"""{"name":"Report {{Guid.NewGuid():N}}","spec":{{spec}}}""", System.Text.Encoding.UTF8, "application/json"));
+
+        // The catalog's specs (catalog.ts), each saved as the SPA saves it.
+        string[] catalog =
+        [
+            $$"""{"kind":"net-worth",{{Placeholders}},{{Ytd}}}""",
+            $$"""{"kind":"balances","grouping":"Type",{{Placeholders}}}""",
+            $$"""{"kind":"portfolio","grouping":"Security",{{Placeholders}}}""",
+            $$"""{"kind":"allocation","grouping":"AssetClass",{{Placeholders}}}""",
+            """{"kind":"gains","grouping":"TaxTreatment","measure":"Spending","groupBy":"Category","bucket":"None","dateMode":"Sliding","windowCount":1,"windowUnit":"Year","windowAlign":true}""",
+            """{"kind":"investment-income","grouping":"Category","measure":"Spending","groupBy":"Category","bucket":"Quarter","dateMode":"Sliding","windowCount":1,"windowUnit":"Year","windowAlign":true}""",
+            $$"""{"kind":"returns","showEachAccount":true,{{Placeholders}}}""",
+            $$"""{"kind":"loan-schedule",{{Placeholders}}}""",
+            // With their other keys set.
+            $$"""{"kind":"balances","asOf":"EndOfLastQuarter","grouping":"Folder","accountIds":["{{Guid.NewGuid()}}"]}""",
+            $$"""{"kind":"portfolio","asOf":"2026-10-31","securityIds":["{{Guid.NewGuid()}}"],"grouping":"Account"}""",
+            $$"""{"kind":"gains","taxTreatments":["Taxable","NotSet"],"securityIds":["{{Guid.NewGuid()}}"]}""",
+            $$"""{"kind":"loan-schedule","loanAccountId":"{{loan}}"}""",
+        ];
+        foreach (var spec in catalog)
+        {
+            var saved = await SaveAsync(spec);
+            Assert.True(HttpStatusCode.Created == saved.StatusCode, $"{spec}: {await saved.Content.ReadAsStringAsync()}");
+        }
+
+        (string Spec, string Error)[] refused =
+        [
+            ("""{"kind":"net-worth","bucket":"None"}""", "spec.bucket must be Day, Month, Quarter or Year."),
+            ("""{"kind":"balances","grouping":"Security"}""", "spec.grouping must be Type or Folder."),
+            ("""{"kind":"balances","asOf":"Yesterday"}""",
+             "spec.asOf must be Today, EndOfLastMonth, EndOfLastQuarter, EndOfLastYear or a yyyy-MM-dd date."),
+            ("""{"kind":"portfolio","securityIds":["x"]}""", "spec.securityIds must be GUIDs."),
+            ("""{"kind":"allocation","grouping":"Type"}""", "spec.grouping must be AssetClass, Region, Vehicle, Security or Account."),
+            ("""{"kind":"gains","taxTreatments":["Roth"]}""", "spec.taxTreatments must be Taxable, TaxDeferred, TaxFree, Other or NotSet."),
+            ("""{"kind":"gains","bucket":"Day"}""", "spec.bucket must be None, Month, Quarter or Year."),
+            ("""{"kind":"investment-income","grouping":"TaxTreatment"}""", "spec.grouping must be Category, Security or Account."),
+            ("""{"kind":"loan-schedule","loanAccountId":"x"}""", "spec.loanAccountId must be a GUID."),
+            ("""{"kind":"returns","showEachAccount":[true,false]}""", "spec.showEachAccount must be given once."),
+            ("""{"kind":"returns","accountId":"x"}""", "spec.accountId must be a GUID."),
+            ("""{"kind":"portfolio","grouping":["Security","Account"]}""", "spec.grouping must be given once."),
+        ];
+        foreach (var (spec, error) in refused)
+        {
+            var response = await SaveAsync(spec);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal(error, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+        }
+
+        // A fixed range with no start: refused, naming the key as every refusal above does.
+        var noStart = await SaveAsync("""{"kind":"net-worth","dateMode":"Static"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, noStart.StatusCode);
+        Assert.Equal("spec.from must be given: Net worth needs a range with a start.",
+            (await noStart.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
+
+        Assert.Equal(catalog.Length, (await owner.GetFromJsonAsync<JsonElement>(Url(ledger.LedgerId))).GetArrayLength());
     }
 }

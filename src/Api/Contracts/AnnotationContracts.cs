@@ -202,11 +202,16 @@ public interface IMergeTagResponseNotes
 }
 
 /// <summary>
-/// The memo-and-tags fields of an MCP <c>list_transactions</c> row (and a budget
-/// drill-down line), each line read as the register of the leg in scope shows it: the
-/// scoped account's; with a category and no account, that category's; with neither,
-/// the line's own account's, or for a line between two real accounts the posting's
-/// outflow leg's (for a zero amount, the originating side's leg).
+/// The memo-and-tags fields of a line of the transaction listing (an MCP
+/// <c>list_transactions</c> row, a tag's transactions), each line read as the register of
+/// the leg in scope shows it: the scoped account's; with a category and no account, that
+/// category's; with neither, the line's own account's, or for a line between two real
+/// accounts the posting's outflow leg's (for a zero amount, the originating side's leg),
+/// unless the query reads every line from its own leg, as a tag's transactions do.
+/// <para>A budget drill-down line carries the same fields from a report drill's line
+/// (<c>BudgetEndpoints.AsBudgetLine</c>), not from this listing: presented as the register
+/// of the real account that paid the category's posting shows it, or, for a posting
+/// between two categories, as the category leg the budget row counts shows it.</para>
 /// </summary>
 public interface ITransactionLineNotes
 {

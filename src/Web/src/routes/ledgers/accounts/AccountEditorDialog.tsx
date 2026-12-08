@@ -8,6 +8,7 @@ import {
 } from '@/lib/api';
 import type { AccountSummary, LoanPaymentPreviewResponse, LoanTermsInput, RelabelMergedInto } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { Modal } from '@/components/ui/Modal';
 import { PendingLabel } from '@/components/ui/PendingLabel';
@@ -19,7 +20,7 @@ import { formatLedgerDate } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
 import { amountText, formatCurrency, roundToMinorUnits } from '@/lib/money';
 import { MoneyInput } from '@/components/ui/MoneyInput';
-import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
+import { invalidateLedgerRegister, invalidateNetWorthReads } from '@/lib/registerInvalidation';
 
 // Account editor (ADR-0050) — create + edit, all real account types. Modeled
 // on ConfirmDialog's overlay (controlled visibility, Esc + backdrop dismiss);
@@ -129,6 +130,8 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
     const [openedOn, setOpenedOn] = useState('');
     // Tax treatment (ADR-0066) — prefilled from the detail fetch in edit mode.
     const [taxStatus, setTaxStatus] = useState('');
+    // Count in net worth (ADR-0118, FU-113) — prefilled from the detail, as Tax treatment.
+    const [countsInNetWorth, setCountsInNetWorth] = useState(true);
     // Loan terms (slice 3) — required on loan accounts.
     const [ltPrincipal, setLtPrincipal] = useState('');
     const [ltRate, setLtRate] = useState('');
@@ -183,6 +186,7 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
         seeded.current = { openingBalance: openingText };
         setOpenedOn(d.openedOn ?? '');
         setTaxStatus(d.taxStatus ?? '');
+        setCountsInNetWorth(d.countsInNetWorth);
         if (d.loanTerms) {
             const lt = d.loanTerms;
             const principalText = amountText(lt.originalPrincipal, d.currencyCode);
@@ -248,7 +252,12 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
     // this account's running balances. Refresh the whole register surface
     // (ADR-0079 canonical key + accounts / buckets / holdings), not just the
     // accounts list.
-    const invalidate = () => invalidateLedgerRegister(queryClient, ledgerId);
+    // The register surface, and the reads that count an account in net worth or leave it
+    // out: the reports keep their own keys, which the register refresh does not reach.
+    const invalidate = () => {
+        invalidateLedgerRegister(queryClient, ledgerId);
+        invalidateNetWorthReads(queryClient, ledgerId);
+    };
 
     const loanTermsValid = () =>
         toNum(ltPrincipal) > 0 && toNum(ltRate) >= 0 && toInt(ltCount) > 0 && toInt(ltPpy) > 0
@@ -309,6 +318,8 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
             loanTerms: isLoan ? buildTerms() : undefined,
             // Tax treatment: categories never carry one; '' clears, a value sets.
             taxStatus: isCategory ? undefined : taxStatus,
+            // Net worth's figures only; a category is never in net worth, so it sends none.
+            countsInNetWorth: isCategory ? undefined : countsInNetWorth,
         }),
         onSuccess: (result) => {
             invalidate();
@@ -478,6 +489,22 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
                                         <option value="tax_free">Tax-free (Roth)</option>
                                         <option value="other">Other (529, HSA)</option>
                                     </select>
+                                </div>
+                            ) : null}
+                            {isEdit ? (
+                                // Net worth's figures leave the account out; its register, the
+                                // sidebar's totals and Cash ahead keep it (ADR-0118, FU-113).
+                                <div className="block">
+                                    <Checkbox
+                                        id="acct-counts-in-net-worth"
+                                        label="Count in net worth"
+                                        checked={countsInNetWorth}
+                                        onChange={(e) => setCountsInNetWorth(e.target.checked)}
+                                        aria-describedby="acct-counts-in-net-worth-help"
+                                    />
+                                    <p id="acct-counts-in-net-worth-help" className="mt-0.5 ml-6 text-xs text-text-muted">
+                                        Its balance stays in its register and in the sidebar&apos;s totals. Net worth, its history and the Net worth reports leave it out.
+                                    </p>
                                 </div>
                             ) : null}
                         </>

@@ -28,8 +28,6 @@ import type {
  *   - Five of its seven tax-date tests pass against an inverter that always
  *     returns `''`. "clears a tax date" is satisfied by an implementation that
  *     never reads the field at all.
- *   - Its same-day test feeds BYTE-IDENTICAL ISO strings, so a naive `===`
- *     passes while breaking any pair that needs normalising.
  *   - It passes `cancelOnOutsideClick={false}`, so it cannot see the
  *     outside-pointerdown handler at all — and nothing else in the repo opens
  *     this editor.
@@ -380,18 +378,21 @@ describe('the outside-pointerdown handler', () => {
     });
 });
 
-describe('tax-date normalisation', () => {
-    it('treats two DIFFERENT timestamps on the same day as unset', async () => {
-        // The existing same-day test feeds byte-identical strings, so a raw
-        // `postedAt === transactedAt` comparison passes it. These two differ as
-        // strings and must still normalise to the same calendar day.
-        //
-        // Both are midday UTC so the local calendar day is stable for any
-        // offset in [-11, +10] — wide enough for CI without pinning TZ.
+describe('tax-date seeding', () => {
+    it('seeds an entered tax date on the posted day, its UTC day', async () => {
+        // A stored tax date is an entered one, so a same-day value shows. The
+        // stamps differ as strings; the field reads the UTC calendar day.
         renderEditor(splitMode(1, {
             postedAt: '2026-01-02T12:00:00.000Z',
             transactedAt: '2026-01-02T13:30:00.000Z',
         }));
+
+        const taxDate = await screen.findByLabelText('Tax date');
+        expect((taxDate as HTMLInputElement).value).toBe('2026-01-02');
+    });
+
+    it('leaves the field blank when no tax date was entered', async () => {
+        renderEditor(splitMode(1, { postedAt: '2026-01-02T12:00:00.000Z', transactedAt: null }));
 
         const taxDate = await screen.findByLabelText('Tax date');
         expect((taxDate as HTMLInputElement).value).toBe('');

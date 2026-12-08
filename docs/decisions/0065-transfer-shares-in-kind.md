@@ -9,6 +9,11 @@
   [ADR-0114](0114-benchmarks-and-currency-conversion.md) (between brokerages in different currencies, each lot's basis converts
   at its acquisition date's rate, and candidates exclude such pairs; extended 2026-11-16,
   D15: the converted basis rounds once at the destination brokerage's currency's places).
+  D2–D4 amended 2026-12-02 by [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md)
+  D11–D14: the convert is a unit of a sale and its buys with a correction per brokerage
+  carrying their cash, each owned by its brokerage, under the balance guard, with a dry run and an undo; its rows are locked; the REST convert
+  route is removed; a moved lot keeps its purchase date and cost; a transfer is planned at its
+  own position, and a "Transfer lots" finding replaces D3's known constraint.
 * Date: 2026-06-26
 * Related: ADR-0027 (action catalog), ADR-0029 (action × field matrix), ADR-0064
   (FIFO lots — this carries them), ADR-0019/0025 (posting model)

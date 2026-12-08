@@ -141,7 +141,9 @@ export interface BudgetTransactionLine {
     counterpartyAccountName: string | null;
     amount: number;
     memo: string | null;
-    status: string;
+    /** The clearing status of the paying account's leg; null for a posting between two
+     *  categories, listed from the other category, whose leg is never reconciled. */
+    status: string | null;
     /** The line's own leg: unique per line, where a split's lines share the header
      *  and the account, so it is what names a line. */
     legId: string;

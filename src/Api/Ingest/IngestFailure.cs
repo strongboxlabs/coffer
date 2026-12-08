@@ -44,6 +44,16 @@ public enum IngestFailureReason
     /// <remarks>Returned rather than thrown, as <see cref="ProviderFault"/> is, so sync-all
     /// and the scheduled sync carry on to the next connection.</remarks>
     LedgerBusy,
+    /// <summary>
+    /// The balance guard refused the run's save (ADR-0119): what it would have written did
+    /// not add up, which is a defect, never the bank's or the person's. Nothing it fetched
+    /// was saved and no watermark moved; the run is closed as failed, the connection reads
+    /// <c>error</c> until a sync saves, and the refusal is logged with its cells.
+    /// </summary>
+    /// <remarks>Returned rather than thrown, so the refusal fails that connection only:
+    /// sync-all and the scheduled sync carry on to the next one, which ADR-0119 D4 asks
+    /// for.</remarks>
+    SaveRefused,
 }
 
 /// <summary>

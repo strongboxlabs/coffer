@@ -6,11 +6,14 @@ import { fetchAccounts } from '@/lib/api';
 import type { AccountSummary } from '@/lib/types';
 import { errorMessage } from '@/lib/errorMessage';
 import { useLedgerRole } from '@/lib/useLedgerRole';
+import { todayInputValue } from '@/lib/dates';
 import { Button } from '@/components/ui/Button';
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { Panel } from '@/components/ui/Panel';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 
+import { Money } from '../home/Money';
+import { useOverview } from '../home/queries';
 import { DeactivateConfirm } from '../structure/DeactivateConfirm';
 import { matchesQuery, normalizeQuery, rowLinkClass } from '../structure/rowStyles';
 import { StructureGroupHeading } from '../structure/StructureGroupHeading';
@@ -78,6 +81,14 @@ export function AccountsManagementPage() {
         // reader is standing on, is not disabled under them.
         placeholderData: keepPreviousData,
     });
+
+    // Balances come from the overview the Home screen reads. The tab
+    // does not wait on it: until it lands, or if it fails, rows simply carry no figure.
+    const overview = useOverview(ledgerId, todayInputValue()).data;
+    const balanceOf = useMemo(
+        () => new Map((overview?.accountGroups ?? []).flatMap((g) => g.accounts).map((a) => [a.id, a])),
+        [overview],
+    );
 
     // The accounts read also carries every category; this tab lists the real accounts.
     const accounts = useMemo<AccountSummary[]>(
@@ -187,6 +198,15 @@ export function AccountsManagementPage() {
                                             </>
                                         )}
                                         secondary={[a.institutionName, a.currencyCode].filter(Boolean).join(' · ') || null}
+                                        amount={balanceOf.has(a.id) ? (
+                                            <Money
+                                                amount={balanceOf.get(a.id)!.balance}
+                                                currency={a.currencyCode}
+                                                tone="fixed"
+                                                rateUnavailable={balanceOf.get(a.id)!.rateUnavailable}
+                                                className="text-xs font-normal"
+                                            />
+                                        ) : null}
                                         count={a.needsReviewCount > 0 ? (
                                             <span className="rounded-full bg-accent-soft px-2 py-px font-medium text-accent-soft-text">
                                                 {a.needsReviewCount} to review

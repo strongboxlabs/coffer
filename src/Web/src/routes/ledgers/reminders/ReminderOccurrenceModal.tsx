@@ -87,6 +87,8 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
             checkNumber: body.checkNumber,
             notes: body.notes,
             postedDate: body.postedAt.slice(0, 10),
+            // The tax date typed into the dialog, or null for none.
+            transactedAt: body.transactedAt ?? null,
         }),
         onSuccess: (data) => {
             // A fired occurrence commits a real transaction — refresh the register

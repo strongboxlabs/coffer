@@ -22,7 +22,8 @@ namespace Coffer.Api.Tests.Integration.LedgerOperations;
 /// held every currency to two places and took any three-letter code, could store it. The
 /// check, the stored verdict and the events are read through the API.</para>
 /// <para>Every <see cref="ApiFactory"/> runs one monitor pass at start; each test waits for
-/// that pass's announcement before seeding, so the pass cannot see a seed half written.</para>
+/// that pass to end (<see cref="ApiFactory.WaitForBootPassAsync"/>) before seeding, so the
+/// pass cannot see a seed half written.</para>
 /// </remarks>
 [Collection(ApiCollection.Name)]
 public sealed class ConsistencyMinorUnitsAdvisoryTests : DatabaseTest
@@ -40,22 +41,6 @@ public sealed class ConsistencyMinorUnitsAdvisoryTests : DatabaseTest
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
         client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
         return client;
-    }
-
-    /// <summary>Block until the start pass has announced its verdict for this ledger.</summary>
-    private async Task WaitForStartPassAsync(Guid ledgerId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using (var db = Db.NewDbContext())
-            {
-                if (await db.LedgerEvents.AsNoTracking()
-                        .AnyAsync(e => e.LedgerId == ledgerId && e.EventKey == ConsistencyVerdicts.OkKey))
-                    return;
-            }
-            await Task.Delay(100);
-        }
-        Assert.Fail("The monitor's start pass never announced a verdict for this ledger.");
     }
 
     private static async Task<LedgerConsistencyReport> CheckAsync(HttpClient client, Guid ledgerId)
@@ -90,7 +75,7 @@ public sealed class ConsistencyMinorUnitsAdvisoryTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         var jpy = await ledger.AddBankAccountAsync("Account A", openingBalance: 12.34m, currencyCode: "JPY");
         var kwd = await ledger.AddBankAccountAsync("Account B", currencyCode: "KWD");
@@ -176,7 +161,7 @@ public sealed class ConsistencyMinorUnitsAdvisoryTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         var jpy = await ledger.AddBankAccountAsync("Account A", currencyCode: "JPY");
         var category = await ledger.AddCategoryAsync("Category A");
@@ -221,7 +206,7 @@ public sealed class ConsistencyMinorUnitsAdvisoryTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         var jpy = await ledger.AddBankAccountAsync("Account A", currencyCode: "JPY");
         var category = await ledger.AddCategoryAsync("Category A");
@@ -279,7 +264,7 @@ public sealed class ConsistencyMinorUnitsAdvisoryTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         var jpy = await ledger.AddBankAccountAsync("Account A", currencyCode: "JPY");
         var category = await ledger.AddCategoryAsync("Category A");
@@ -326,7 +311,7 @@ public sealed class ConsistencyMinorUnitsAdvisoryTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         var metal = await ledger.AddBankAccountAsync("Account A", currencyCode: "XAU");
         await ledger.AddBankAccountAsync("Account B", currencyCode: "JPY");

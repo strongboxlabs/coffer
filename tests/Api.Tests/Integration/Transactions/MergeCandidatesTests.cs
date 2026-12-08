@@ -49,7 +49,8 @@ public sealed class MergeCandidatesTests : DatabaseTest
         decimal amount,
         DateTime postedAt,
         string bankPayee,
-        bool needsReview = true)
+        bool needsReview = true,
+        DateTime? transactedAt = null)
     {
         var headerId = Guid.NewGuid();
         var bankLegId = Guid.NewGuid();
@@ -61,14 +62,15 @@ public sealed class MergeCandidatesTests : DatabaseTest
         // provider_key. needsReview defaults to true (the typical
         // "fresh feed row" shape used as the merge target); pass
         // false when seeding an accepted bank-fed candidate to
-        // surface in the candidate set.
+        // surface in the candidate set. transactedAt is the feed's
+        // distinct tax date, NULL when it sent none.
         await db.Database.ExecuteSqlInterpolatedAsync($@"
             INSERT INTO txn_headers
                 (id, ledger_id, origin, provider_key, external_id, payee, posted_at, transacted_at, created_at, needs_review,
                  originating_account_id)
             VALUES
                 ({headerId}, {ledger.LedgerId}, 'online_import', 'simplefin', {headerId.ToString()}, {bankPayee},
-                 {postedAt},{postedAt}, {postedAt}, {needsReview}, {bankAccountId});
+                 {postedAt}, {transactedAt}, {postedAt}, {needsReview}, {bankAccountId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount)
             VALUES
                 ({bankLegId},         {headerId}, {ledger.LedgerId}, {bankAccountId},        0, {amount}),
@@ -530,11 +532,11 @@ public sealed class MergeCandidatesTests : DatabaseTest
         {
             await db.Database.ExecuteSqlInterpolatedAsync($@"
                 INSERT INTO txn_headers
-                    (id, ledger_id, origin, provider_key, external_id, payee, posted_at, transacted_at, created_at, needs_review,
+                    (id, ledger_id, origin, provider_key, external_id, payee, posted_at, created_at, needs_review,
                      originating_account_id)
                 VALUES
                     ({targetId}, {ledger.LedgerId}, 'online_import', 'simplefin', {targetId.ToString()}, 'Acme',
-                     '2026-03-06','2026-03-06', '2026-03-06', false, {bank.Id});
+                     '2026-03-06', '2026-03-06', false, {bank.Id});
                 INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount)
                 VALUES
                     ({bankLegId}, {targetId}, {ledger.LedgerId}, {bank.Id},          0, -9),
@@ -776,6 +778,46 @@ public sealed class MergeCandidatesTests : DatabaseTest
             .Select(rt => rt.PostedAt)
             .FirstAsync();
         Assert.Equal(importDate, winnerEffectivePostedAt);
+    }
+
+    /// <summary>
+    /// The survivor adopts the feed row's posted date but keeps its own tax date
+    /// (ADR-0116): an entered one stays where it is, and a survivor with none stays
+    /// NULL, so its implied tax date follows the adopted posted date. The feed row's
+    /// tax date is not adopted: nobody entered it on the survivor.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Patch_mergeFromHeaderId_survivor_keeps_its_own_tax_date(bool survivorHasTaxDate)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("checking");
+        var dining = await ledger.AddCategoryAsync("Dining");
+        var uncategorized = await ledger.AddCategoryAsync("Uncategorized");
+
+        var manualDate = new DateTime(2026, 3, 5, 12, 0, 0, DateTimeKind.Utc);
+        var importDate = new DateTime(2026, 3, 9, 12, 0, 0, DateTimeKind.Utc);
+        var feedTaxDate = new DateTime(2026, 3, 7, 8, 0, 0, DateTimeKind.Utc);
+        var enteredTaxDate = new DateTime(2026, 3, 5, 0, 0, 0, DateTimeKind.Utc);   // the manual posted day
+
+        var (manualLegId, _) = await ledger.AddTransactionPairAsync(
+            bank.Id, dining.Id, -9m, manualDate, payee: "Downtown Parking");
+        var manualId = await ledger.ResolveHeaderIdAsync(manualLegId);
+        if (survivorHasTaxDate) await ledger.EditHeaderAsync(manualLegId, transactedAt: enteredTaxDate);
+        var targetId = await SeedBankFeedTargetAsync(
+            ledger, bank.Id, uncategorized.Id, -9m, importDate,
+            bankPayee: "DOWNTOWN PARKING #4250", transactedAt: feedTaxDate);
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var response = await client.SendAsync(Merge(ledger.LedgerId, targetId, manualId));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        await using var db = Db.NewDbContext();
+        var survivor = await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == manualId);
+        Assert.Equal(importDate, survivor.PostedAt);
+        Assert.Equal(survivorHasTaxDate ? enteredTaxDate : null, survivor.TransactedAt);
     }
 
     [Fact]

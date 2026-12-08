@@ -110,6 +110,15 @@ public static class BusinessError
         /// (<c>BalancesEndpoints</c>) and by the sync endpoint mapping
         /// (<c>SyncEndpointMapping</c>).</summary>
         public const string LedgerWriteBusy    = "ledger-write-busy";
+        /// <summary>The balance guard refused a write (ADR-0119): what it would have stored
+        /// did not equal what its writer declared, so nothing was saved. Answered as a 500,
+        /// never the request's fault, by <c>BalanceGuardExceptionHandler</c> and, over MCP,
+        /// by <c>McpAuditFilter</c>.</summary>
+        public const string BalanceGuardRefused = "balance-guard-refused";
+        /// <summary>A snapshot restore wrote a ledger whose digest differs from the one the
+        /// snapshot recorded at capture (ADR-0119, migration 311): nothing was committed.
+        /// Answered as a 500, never the request's fault.</summary>
+        public const string SnapshotRestoreRefused = "snapshot-restore-refused";
         public const string LedgerNameRequired = "ledger-name-required";
         /// <summary>A ledger's reporting currency (create-ledger, the ledger PATCH, the
         /// Moneydance import) is not one a ledger can take: an ISO 4217 currency whose
@@ -209,6 +218,34 @@ public static class BusinessError
         /// <summary>A rate is already stored for the pair on that day, fetched or typed:
         /// the first stored wins and is never rewritten (ADR-0114 D6, D10).</summary>
         public const string FxRateDayTaken = "fx-rate-day-taken";
+
+        // Saved reports (ADR-0104 D3)
+        /// <summary>A saved report's save or rename names a report its owner already has in
+        /// the ledger. Only the owner's own names can clash: two owners may each keep a
+        /// report of one name, so it says nothing of anyone else's reports. Nothing is
+        /// written; the detail names the report.</summary>
+        public const string SavedReportNameTaken = "saved-report-name-taken";
+
+        /// <summary>A pinned-reports order that does not name each of the caller's pins on
+        /// the ledger exactly once, as they are now: one was pinned or unpinned elsewhere
+        /// (another tab, another device, an owner who stopped sharing or deleted a report)
+        /// since the rail was read, including while the order was being saved. Nothing
+        /// moved; read the pins again.</summary>
+        public const string ReportPinsOrderStale = "report-pins-order-stale";
+
+        // Report exports (ADR-0117 D7)
+        /// <summary>A Transactions CSV (<c>GET /reports/lines.csv</c>) would be larger than the
+        /// 64 MB the server holds of one in memory (<c>ReportLinesCsv.MaxExportBytes</c>, a
+        /// constant of the code). Refused before any byte of the file is sent, with its
+        /// snapshot ended; the detail names the cap. A narrower range or filter is a smaller
+        /// file.</summary>
+        public const string ReportExportTooLarge = "report-export-too-large";
+
+        /// <summary>A Transactions CSV export asked for while every export slot is held
+        /// (<c>ReportExportMemoryGate</c>): as many exports as the server holds in memory at
+        /// once are being prepared or downloaded. Refused at once, before anything is read;
+        /// a retry once one has finished succeeds.</summary>
+        public const string ReportExportBusy = "report-export-busy";
 
         /// <summary>A dashboard layout PUT is not a version-2 document within the
         /// structural bounds: wrong types, a missing or blank field, a value that is
@@ -347,15 +384,18 @@ public static class BusinessError
         public const string TransactionAccountRequired  = "transaction-account-required";
         public const string TransactionPairSelf         = "transaction-pair-self";
         public const string TransactionPostedAtRequired = "transaction-posted-at-required";
-        /// <summary>A PATCH named <c>postedAt</c> or <c>transactedAt</c> and set
-        /// it to null. Since migration 230 a header field the body carries is
-        /// ASSIGNED, null included — which is how payee / memo / check number
-        /// get cleared — but both date columns are NOT NULL, so there is no
-        /// cleared state to move to. Rejected rather than ignored: silently
-        /// dropping a field the caller named is the failure that change
-        /// removed.</summary>
+        /// <summary>A PATCH named <c>postedAt</c> and set it to null. Since
+        /// migration 230 a header field the body carries is ASSIGNED, null
+        /// included — which is how payee / memo / check number get cleared, and
+        /// since migration 305 the tax date (<c>transactedAt</c>) too — but
+        /// <c>posted_at</c> is NOT NULL, so there is no cleared state to move
+        /// to. Rejected rather than ignored: silently dropping a field the
+        /// caller named is the failure that change removed.</summary>
         public const string TransactionDateNull         = "transaction-date-null";
         public const string TransactionReconStatusInvalid = "transaction-recon-status-invalid";
+        /// <summary>A reconciliation status was set on a category or a holdings account,
+        /// which is never reconciled (ADR-0082, ADR-0119).</summary>
+        public const string TransactionReconAccountInvalid = "transaction-recon-account-invalid";
         public const string RegisterDirectionInvalid       = "register-direction-invalid";
         public const string RegisterStatusFilterInvalid    = "register-status-filter-invalid";
         public const string RegisterSortInvalid            = "register-sort-invalid";
@@ -496,6 +536,11 @@ public static class BusinessError
         public const string InvestmentTxnPricePositive       = "investment-txn-price-positive";
         public const string InvestmentTxnFeeAmountPositive   = "investment-txn-fee-amount-positive";
         public const string InvestmentTxnSecurityNotInLedger = "investment-txn-security-not-in-ledger";
+        /// <summary>A typed or changed share count has more decimal places than the
+        /// security's <c>share_decimals</c> allows (ADR-0120). Trailing zeros do not count.
+        /// Never raised for a count the request marks derived, a count resent equal to a
+        /// stored one, or any import or ingest.</summary>
+        public const string InvestmentTxnSharesPlacesExceedSecurity = "investment-txn-shares-places-exceed-security";
         /// <summary>A create or edit would leave a sale taking more shares than
         /// the account held at that point, or deepen a shortfall already there
         /// (migration 256). Declared long before anything returned it; until
@@ -513,10 +558,15 @@ public static class BusinessError
         public const string InvestmentTxnTransferSharesDestNotInvestment           = "investment-txn-transfer-shares-dest-not-investment";
         public const string InvestmentTxnTransferSharesDestMissingHoldingsSibling  = "investment-txn-transfer-shares-dest-missing-holdings-sibling";
         public const string InvestmentTxnTransferSharesInsufficient                = "investment-txn-transfer-shares-insufficient";
-        // In-kind transfer scrub (ADR-0065 D4).
-        public const string InKindTransferSellNotFound   = "in-kind-transfer-sell-not-found";
-        public const string InKindTransferBuyNotFound    = "in-kind-transfer-buy-not-found";
-        public const string InKindTransferNotAValidPair  = "in-kind-transfer-not-a-valid-pair";
+        // In-kind conversion (ADR-0065 D4 amended). The convert is an MCP tool, which answers
+        // its refusals in its own result (InKindConversionRefusals); this is the edit's.
+        /// <summary>An edit of a conversion's transfer changes anything but its memo and
+        /// tags: undo the conversion and convert again instead.</summary>
+        public const string InKindTransferShapeLocked = "in-kind-transfer-shape-locked";
+        /// <summary>A write aimed at an original an in-kind conversion hid, or at a
+        /// correction it wrote: delete the conversion's transfer first
+        /// (<c>InKindLockedExceptionHandler</c>; over MCP, <c>McpAuditFilter</c>).</summary>
+        public const string InKindRowLocked = "in-kind-row-locked";
 
         // Reminders / recurring transactions (ADR-0047)
         public const string ReminderNotInLedger     = "reminder-not-in-ledger";
@@ -599,6 +649,8 @@ public static class BusinessError
         public const string SecurityDuplicateTicker    = "security-duplicate-ticker";
         public const string SecurityDuplicateCusip     = "security-duplicate-cusip";
         public const string SecurityQuoteSymbolRequired = "security-quote-symbol-required";
+        /// <summary><c>shareDecimals</c> is not a whole number from 0 to 12 (ADR-0120).</summary>
+        public const string SecurityShareDecimalsInvalid = "security-share-decimals-invalid";
 
         // Security prices (slice A3 follow-on)
         public const string SecurityPriceNotInSecurity = "security-price-not-in-security";

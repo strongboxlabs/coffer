@@ -151,9 +151,11 @@ shares at zero cost, overstating the gain by their whole proceeds.
   It covers the indirect cases too: a buy edited down under a later sale, or a sale moved
   before its shares arrived.
 - **The editor's lot preview asks the same walk** about the sale's own date, without the
-  sale (`?as_of=&exclude_header_id=`). Reading `lots`, which FIFO drains in place, knows
+  sale (`?as_of=&exclude_header_id=`), stopped at the sale's own place among the events at
+  that instant (migration 312, ADR-0119 D14). Reading `lots`, which FIFO drains in place, knows
   only today: on a since-closed account it warns about every historical edit while a real
-  oversell goes through.
+  oversell goes through. A transfer of shares asks the planner's question instead, its lots
+  at its own place in the walk (`&transfer=true`, ADR-0119 D14).
 - **Positions already short are reported, not repaired.** The
   purchase they are missing is not in the data, so any repair would invent a cost basis
   or cut the sale. The consistency report lists them (`holdings_fifo_shortfalls`, the

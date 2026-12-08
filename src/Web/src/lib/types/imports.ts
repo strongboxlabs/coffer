@@ -16,4 +16,8 @@ export interface UndoImportResult {
     /** The import is above the bulk path's id cap and was NOT touched — a
      *  partly-undone import is worse than none. */
     tooLarge: boolean;
+    /** An in-kind conversion holds one of the import's rows, and the import was
+     *  NOT touched. The endpoint answers that as an error
+     *  (`import-holds-in-kind-conversion`), so a successful reply carries false. */
+    inKindConverted: boolean;
 }

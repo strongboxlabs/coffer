@@ -23,12 +23,12 @@ const TODAY_MISSING = missingRate('2026-03-12');
 
 const point = (asOf: string, netWorth: number | null, over: Partial<NetWorthHistoryPoint> = {}): NetWorthHistoryPoint => ({
     asOf: `${asOf}T23:59:59.999999Z`, netWorth, unpricedSecurityCount: 0, noHistory: false,
-    rateUnavailable: netWorth === null ? [TODAY_MISSING] : [], ...over,
+    rateUnavailable: netWorth === null ? [TODAY_MISSING] : [], assets: null, liabilities: null, change: null, ...over,
 });
 
 /** Four month-ends with figures, then today with or without one. */
 const history = (today: number | null, over: Partial<NetWorthHistoryPoint> = {}) => ({
-    fromUtc: '', toUtc: '', interval: 'month', currencyCode: 'USD',
+    fromUtc: '', toUtc: '', interval: 'month', currencyCode: 'USD', previous: null, excludedAccounts: [],
     points: [
         point('2025-11-30', 700), point('2025-12-31', 800), point('2026-01-31', 850), point('2026-02-28', 900),
         point('2026-03-12', today, over),
@@ -37,6 +37,26 @@ const history = (today: number | null, over: Partial<NetWorthHistoryPoint> = {})
 
 const panel = () => screen.findByRole('heading', { level: 2, name: 'Net worth' })
     .then((h) => h.closest('[id^="home-widget-"]') as HTMLElement);
+
+describe('Net worth: the history it asks for', () => {
+    it('asks a fixed range of month-ends, from the first of the month a year back to the first of next month, with today', async () => {
+        const stub = homeStub();
+        stub.on('GET', /\/reports\/net-worth-history$/, history(1_000));
+        renderHome();
+
+        await panel();
+        await waitFor(() => expect(stub.callsTo('GET', /\/reports\/net-worth-history$/)).not.toHaveLength(0));
+        const asked = stub.callsTo('GET', /\/reports\/net-worth-history$/)[0]!.search;
+        // The report's own keys (ADR-0118): the end is excluded, and today ends the last point.
+        expect(Object.fromEntries(asked)).toEqual({
+            dateMode: 'Static',
+            from: '2025-03-01T00:00:00.000Z',
+            to: '2026-04-01T00:00:00.000Z',
+            bucket: 'Month',
+            today: '2026-03-12',
+        });
+    });
+});
 
 describe('Net worth: a rate is missing', () => {
     it('names the pair, the day and how far rates are fetched under the headline, with a link to the rates', async () => {

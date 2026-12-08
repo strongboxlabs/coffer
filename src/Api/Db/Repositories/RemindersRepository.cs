@@ -3,6 +3,7 @@ using Npgsql;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Db.Presentation;
 using Coffer.Api.Loans;
 using Coffer.Domain.Annotations;
@@ -1062,6 +1063,9 @@ public sealed class RemindersRepository
         // The transaction was opened above, with the slot lock, so the checks and
         // this write are one unit.
         var newHeaderId = Guid.NewGuid();
+        // The fire adds one transaction and touches nothing that exists (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.Create, BalanceEffect.Inserts(1), cancellationToken)
+            .ConfigureAwait(false);
         // The clone is owned by the template's owner (mig 263). Every create path builds
         // a template with lines, so it has an owner; a template without lines has none.
         // Moneydance can hold reminders with no field values; the importer skips those
@@ -1074,8 +1078,10 @@ public sealed class RemindersRepository
         var occurrence = TxnHeaderRow.NewOccurrence(newHeaderId, ledgerId, owner);
         occurrence.Payee = template.Payee;
         occurrence.PostedAt = postedAt;
-        // NOT NULL since mig 189: no distinct tax date is stored as the posted date.
-        occurrence.TransactedAt = postedAt;
+        // A clone of the template, which carries no tax date: not entered, NULL
+        // (ADR-0116). Adjust-at-post (FireBankAsync / FireInvestmentAsync) is where a
+        // typed one arrives.
+        occurrence.TransactedAt = null;
         occurrence.CheckNumber = template.CheckNumber;
         occurrence.IsPending = false;
         occurrence.IsHidden = false;
@@ -1129,6 +1135,7 @@ public sealed class RemindersRepository
             series.NextDueDate = await ComputeNextDueAsync(
                 reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (DbUpdateException ex) when (IsDuplicateOccurrence(ex))
@@ -1307,9 +1314,15 @@ public sealed class RemindersRepository
         // interceptor), stamped to this occurrence; it JOINS this transaction (does
         // not commit). A refused write returns before anything is written, and the
         // transaction rolls back on dispose.
+        // The tax date as typed in the occurrence dialog, as on a bank create: null =
+        // not entered (ADR-0116).
+        // The fire adds one transaction and touches nothing that exists; the create joins
+        // this guard (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.Create, BalanceEffect.Inserts(1), cancellationToken)
+            .ConfigureAwait(false);
         var created = await _transactions.CreateAsync(
             ledgerId, request.SourceAccountId, postedAt, request.Payee,
-            request.CheckNumber, null, postings, request.Notes?.Intent(),
+            request.CheckNumber, request.TransactedAt, postings, request.Notes?.Intent(),
             recurringTransactionId: reminderId, occurrenceDate: occurrenceDate,
             cancellationToken: cancellationToken).ConfigureAwait(false);
         if (created.Refusal is { } refusal)
@@ -1327,6 +1340,7 @@ public sealed class RemindersRepository
         series.NextDueDate = await ComputeNextDueAsync(
             reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         return new FireResult(FireOutcome.Ok, newHeaderId,
@@ -1393,9 +1407,25 @@ public sealed class RemindersRepository
         // builds legs + holdings + lots), stamped to this occurrence; it JOINS
         // this transaction (does not commit). On a shape-validation failure it
         // returns before any write, so the transaction rolls back clean.
+        // The fire adds one transaction and touches nothing that exists but the basis of
+        // the later transfers a row of shares re-plans, a chain followed through their
+        // destinations (ADR-0119 D13); the create joins this guard, so this guard declares
+        // them and this fire re-plans them once the create returns. The new row's id is the
+        // create's own, so a transfer of shares is taken to stand before every transfer at
+        // its instant: the set holds every one the create changes.
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                await WalkPlaces.OfRequestAsync(_db, ledgerId, request, null, cancellationToken).ConfigureAwait(false),
+                null, null, cancellationToken)
+            .ConfigureAwait(false);
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.Create,
+                BalanceEffect.Inserts(1) + later.Effect, cancellationToken)
+            .ConfigureAwait(false);
         var created = await _investmentTxns.CreateAsync(
             ledgerId, request, recurringTransactionId: reminderId, occurrenceDate: occurrenceDate,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
+            cancellationToken: cancellationToken,
+            // A count the body resends from the template was accepted when the reminder was
+            // saved, so only a typed or changed one is judged at its security's places (ADR-0120).
+            sharesStoredOn: templateHeaderId).ConfigureAwait(false);
         if (created.Failure is { } failure)
             return new FireInvestmentResult(FireOutcome.ShapeFailure, null, failure,
                 InvestmentFailureDetail: created.Detail);
@@ -1413,6 +1443,19 @@ public sealed class RemindersRepository
         series.NextDueDate = await ComputeNextDueAsync(
             reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // The later transfers whose lots the fired row changed, re-planned in the walk's
+        // order (ADR-0119 D13). A re-plan the create would answer (a rate missing for a
+        // lot's day) is the fire's shape failure, as the create's own is.
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            if (refused.Result.CreateFail is { } cf)
+                return new FireInvestmentResult(FireOutcome.ShapeFailure, null, cf,
+                    InvestmentFailureDetail: refused.Result.Detail);
+            throw LaterTransfers.Refused(refused);
+        }
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         return new FireInvestmentResult(FireOutcome.Ok, created.HeaderId,
@@ -1705,7 +1748,7 @@ public sealed class RemindersRepository
 
     /// <summary>An RFC-5545 cadence for a loan's managed reminder derived from its
     /// payments-per-year, anchored on the start day. 12 = monthly (the default).</summary>
-    private static string LoanReminderRrule(int paymentsPerYear, DateOnly start) => paymentsPerYear switch
+    internal static string LoanReminderRrule(int paymentsPerYear, DateOnly start) => paymentsPerYear switch
     {
         52 => "FREQ=WEEKLY",
         26 => "FREQ=WEEKLY;INTERVAL=2",
@@ -1770,42 +1813,53 @@ public sealed class RemindersRepository
     /// <remarks>
     /// For the inactive-account gate on a postings edit, the same set the
     /// transaction PATCH passes from its header (see
-    /// <see cref="TransactionsRepository.LegAccountIdsAsync"/>, which this reads
-    /// through). An edit resends every line, so without it a line left on a
-    /// deactivated account looks exactly like one moved onto it.
+    /// <see cref="TransactionsRepository.LegAccountIdsAsync(Guid, Guid, CancellationToken)"/>).
+    /// It reads the template's own legs (<see cref="TemplateLegs"/>), because the
+    /// transaction reads leave a template out (<see cref="MergedAway"/>, ADR-0119). An
+    /// edit resends every line, so without it a line left on a deactivated account looks
+    /// exactly like one moved onto it.
     /// </remarks>
     public async Task<IReadOnlySet<Guid>> TemplateLegAccountIdsAsync(
         Guid ledgerId, Guid reminderId, CancellationToken cancellationToken = default)
     {
-        var templateHeaderId = await _db.RecurringTransactions.AsNoTracking()
-            .Where(r => r.Id == reminderId && r.LedgerId == ledgerId)
-            .Select(r => r.TemplateHeaderId)
-            .FirstOrDefaultAsync(cancellationToken)
+        var ids = await TemplateLegs(ledgerId, reminderId)
+            .Select(l => l.AccountId)
+            .Distinct()
+            .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        return templateHeaderId is { } id
-            ? await _transactions.LegAccountIdsAsync(ledgerId, id, cancellationToken).ConfigureAwait(false)
-            : new HashSet<Guid>();
+        return ids.ToHashSet();
     }
 
     /// <summary>
     /// The stored pair of each line of the series' template, keyed by the id of its leg on
     /// <paramref name="sourceAccountId"/> (<see cref="PostingLegPair.StoredPairs"/>); empty
-    /// when the series has no template. Read before an edit, which rebuilds the template's
-    /// legs with new ids, so the posting validation can pass a line resent as stored
-    /// (ADR-0114 D15).
+    /// when the series is not in the ledger or has no template. Read before an edit, which
+    /// rebuilds the template's legs with new ids, so the posting validation can pass a line
+    /// resent as stored (ADR-0114 D15). Reads the template's own legs, as
+    /// <see cref="TemplateLegAccountIdsAsync"/> does.
     /// </summary>
     internal async Task<IReadOnlyDictionary<Guid, PostingLegPair.StoredPair>> TemplateStoredPairsAsync(
         Guid ledgerId, Guid reminderId, Guid sourceAccountId, CancellationToken cancellationToken = default)
     {
-        var templateHeaderId = await _db.RecurringTransactions.AsNoTracking()
-            .Where(r => r.Id == reminderId && r.LedgerId == ledgerId)
-            .Select(r => r.TemplateHeaderId)
-            .FirstOrDefaultAsync(cancellationToken)
+        var legs = await TemplateLegs(ledgerId, reminderId)
+            .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        return templateHeaderId is { } id
-            ? await _transactions.StoredPairsAsync(ledgerId, id, sourceAccountId, cancellationToken).ConfigureAwait(false)
-            : new Dictionary<Guid, PostingLegPair.StoredPair>();
+        return PostingLegPair.StoredPairs(legs, sourceAccountId);
     }
+
+    /// <summary>
+    /// The legs of this series' template, read directly by the series' own
+    /// <c>template_header_id</c>; none when the series is not in the ledger or has no
+    /// template. It does not go through the transaction reads
+    /// (<see cref="TransactionsRepository.StoredPairsAsync"/>,
+    /// <see cref="TransactionsRepository.LegAccountIdsAsync(Guid, Guid, CancellationToken)"/>):
+    /// those leave a template out on purpose, so no transaction route finds one
+    /// (<see cref="MergedAway"/>, ADR-0119).
+    /// </summary>
+    private IQueryable<TxnLegRow> TemplateLegs(Guid ledgerId, Guid reminderId) =>
+        _db.TxnLegs.AsNoTracking()
+            .Where(l => l.LedgerId == ledgerId && _db.RecurringTransactions.Any(
+                r => r.Id == reminderId && r.LedgerId == ledgerId && r.TemplateHeaderId == l.HeaderId));
 
     /// <summary>
     /// Edit a BANK-shape series: recurrence scalars (partial) + the template
@@ -2177,8 +2231,9 @@ public sealed class RemindersRepository
         header.Payee = payee;
         header.CheckNumber = checkNumber;
         header.PostedAt = startDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-        // NOT NULL since mig 189.
-        header.TransactedAt = startDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        // A series carries no tax date (ADR-0116): an occurrence takes one only when
+        // it is posted, so the template's is always NULL (not entered).
+        header.TransactedAt = null;
         header.IsPending = false;
         header.IsHidden = false;
         header.IsMergedInto = null;
@@ -2682,14 +2737,11 @@ public sealed class RemindersRepository
         .Select(x => new LoanTermsInCurrency(x.Terms, x.CurrencyCode))
         .ToList();
 
-    /// <summary>The periodic payment (principal + interest) one loan's terms set, rounded
-    /// up to one minor unit of the loan's currency when it is computed (ADR-0114 D15). A
-    /// fixed payment is the stored figure.</summary>
+    /// <summary>The periodic payment (principal + interest) one loan's terms set: the one
+    /// rule the Loan schedule prices its rows by too (<see cref="LoanAmortization.PaymentFor"/>,
+    /// FU-112).</summary>
     private static decimal LoanPayment(LoanTermsRow t, string currencyCode) =>
-        t.PaymentIsComputed
-            ? LoanAmortization.PeriodicPayment(
-                t.OriginalPrincipal, t.AnnualInterestRate, t.PaymentCount, t.PaymentsPerYear, currencyCode)
-            : (t.FixedPayment ?? 0m);
+        LoanAmortization.PaymentFor(t, currencyCode);
 
     /// <summary>
     /// The split of a payment posted at <paramref name="paymentPostedAt"/> for every
@@ -2710,6 +2762,13 @@ public sealed class RemindersRepository
     /// where the auto-post job runs, nor who fires the occurrence can move it. A payment
     /// fired ahead and dated before this one counts, since its date is earlier; a payment
     /// dated after this one never does.
+    /// </para>
+    /// <para>
+    /// The loan's opening balance counts here before its start date too, and the
+    /// arrival rule the past-instant valuations apply
+    /// (<see cref="OpeningBalanceArrival"/>) is deliberately not applied: the register's
+    /// running balance starts from the opening balance whatever the dates, so a payment
+    /// dated before the start date stands on it there, and owed is that running balance.
     /// </para>
     /// <para>
     /// The stored running balance, never a raw re-sum: a re-sum of txn_legs here once

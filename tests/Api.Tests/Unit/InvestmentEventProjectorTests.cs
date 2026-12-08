@@ -1,3 +1,4 @@
+using Coffer.Api.Tests.Integration.Infra;
 using Coffer.Domain.Investment;
 
 namespace Coffer.Api.Tests.Unit;
@@ -399,5 +400,145 @@ public sealed class InvestmentEventProjectorTests
         var e = InvestmentEventProjector.ProjectEvent(new[] { incLeg }, HoldingsSibling);
 
         Assert.Null(e.SettledAmount);
+    }
+
+    // ---- several quantity legs (a transfer of shares taking several lots) ----
+    //
+    // Over every boundary magnitude and the production shapes (engineering standards
+    // 5.2.1): 1, 11 or 99 slices of three-place counts at twelve-place prices, whose
+    // doubles' sum would miss the count, from the source side (negative) and the
+    // destination side (positive).
+
+    private static InvestmentEventLeg SliceLeg(int legIndex, Guid securityId, decimal quantity, decimal? unitPrice) =>
+        Leg(
+            legIndex: legIndex, amount: 0, postingRole: PostingRoles.Security,
+            securityId: securityId, securityTicker: "AAA", securityName: "Fund A",
+            quantity: quantity, unitPrice: unitPrice,
+            counterpartyAccountId: HoldingsSibling, counterpartyAccountName: "Brokerage Holdings",
+            counterpartyAccountType: "investment");
+
+    public static TheoryData<TransferShapes.Shape, int> ShapesBothSides
+    {
+        get
+        {
+            var data = new TheoryData<TransferShapes.Shape, int>();
+            foreach (var s in TransferShapes.All)
+            {
+                data.Add(s, -1);
+                data.Add(s, 1);
+            }
+            return data;
+        }
+    }
+
+    private static InvestmentEventLeg[] Slices(TransferShapes.Shape s, int side, Guid sec) =>
+        [.. s.Lots.Select((l, i) => SliceLeg(i, sec, side * l.Quantity, l.UnitPrice))];
+
+    /// <summary>A transfer is one event of all its slices' shares, exactly, at their
+    /// weighted average price rounded to the 12 places of the unit_price column, not the
+    /// first slice.</summary>
+    [Theory]
+    [MemberData(nameof(ShapesBothSides))]
+    public void Sums_the_slices_of_one_security_at_their_weighted_average_price(TransferShapes.Shape s, int side)
+    {
+        var sec = Guid.NewGuid();
+        var e = InvestmentEventProjector.ProjectEvent(Slices(s, side, sec), HoldingsSibling);
+
+        Assert.Equal(side * s.Shares, e.Quantity);
+        Assert.Equal(sec, e.SecurityId);
+        Assert.Equal("AAA", e.SecurityTicker);
+
+        var expected = s.Lots.Count == 1
+            // One slice is shown as stored.
+            ? s.Lots[0].UnitPrice
+            : Math.Round(s.Lots.Sum(l => l.Quantity * l.UnitPrice) / s.Shares, 12, MidpointRounding.AwayFromZero);
+        Assert.Equal(expected, e.UnitPrice);
+        // The average lies between the dearest and the cheapest slice, and the shares at
+        // it come to the slices' total within half a unit of its last place per share.
+        Assert.InRange(e.UnitPrice!.Value, s.Lots.Min(l => l.UnitPrice), s.Lots.Max(l => l.UnitPrice));
+        Assert.True(Math.Abs(e.UnitPrice.Value * s.Shares - s.Lots.Sum(l => l.Quantity * l.UnitPrice))
+                    <= s.Shares * 0.0000000000005m);
+    }
+
+    /// <summary>The rule, worked by hand once: three slices, the average at 12 places.</summary>
+    [Fact]
+    public void Rounds_the_average_at_twelve_places_half_away_from_zero()
+    {
+        var sec = Guid.NewGuid();
+        var e = InvestmentEventProjector.ProjectEvent(
+            new[] { SliceLeg(0, sec, 10, 5), SliceLeg(1, sec, 20, 8), SliceLeg(2, sec, 5, 11) },
+            HoldingsSibling);
+
+        Assert.Equal(35m, e.Quantity);
+        // (10 x 5 + 20 x 8 + 5 x 11) / 35 = 265 / 35 = 7.571428571428571..., at 12 places.
+        Assert.Equal(7.571428571429m, e.UnitPrice);
+    }
+
+    /// <summary>Legs on two securities are no one figure: the first leg stands for
+    /// the event.</summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public void Keeps_the_first_leg_when_the_legs_name_two_securities(Boundary.Position p)
+    {
+        var first = Guid.NewGuid();
+        var e = InvestmentEventProjector.ProjectEvent(
+            new[] { SliceLeg(0, first, p.Quantity, p.BuyPrice), SliceLeg(1, Guid.NewGuid(), p.Quantity * 2, p.SellPrice) },
+            HoldingsSibling);
+
+        Assert.Equal(first, e.SecurityId);
+        Assert.Equal(p.Quantity, e.Quantity);
+        Assert.Equal(p.BuyPrice, e.UnitPrice);
+    }
+
+    /// <summary>Slices that sum to no shares have no price; one slice without a
+    /// price leaves the average unknown.</summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public void Has_no_price_when_the_slices_sum_to_zero_or_one_is_unpriced(Boundary.Position p)
+    {
+        var sec = Guid.NewGuid();
+        var zero = InvestmentEventProjector.ProjectEvent(
+            new[] { SliceLeg(0, sec, p.Quantity, p.BuyPrice), SliceLeg(1, sec, -p.Quantity, p.BuyPrice) }, HoldingsSibling);
+        Assert.Equal(0m, zero.Quantity);
+        Assert.Null(zero.UnitPrice);
+
+        var unpriced = InvestmentEventProjector.ProjectEvent(
+            new[] { SliceLeg(0, sec, p.Quantity, p.BuyPrice), SliceLeg(1, sec, p.Quantity * 2, null) }, HoldingsSibling);
+        Assert.Equal(p.Quantity * 3, unpriced.Quantity);
+        Assert.Null(unpriced.UnitPrice);
+    }
+
+    /// <summary>Only security-role legs count: a fee leg that carries a quantity
+    /// (a resolved row can borrow its sibling's) is not a second slice of the buy.</summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public void Does_not_count_a_fee_leg_that_carries_a_quantity(Boundary.Position p)
+    {
+        var sec = Guid.NewGuid();
+        var fee = Leg(
+            legIndex: 1, amount: -15, postingRole: PostingRoles.Fee,
+            securityId: sec, quantity: p.Quantity, unitPrice: p.BuyPrice,
+            counterpartyAccountId: InvestmentFees,
+            counterpartyAccountName: "Investment Fees", counterpartyAccountType: "category");
+
+        var e = InvestmentEventProjector.ProjectEvent(
+            new[] { SliceLeg(0, sec, p.Quantity, p.BuyPrice), fee }, HoldingsSibling);
+
+        Assert.Equal(p.Quantity, e.Quantity);
+        Assert.Equal(p.BuyPrice, e.UnitPrice);
+        Assert.Equal(15m, e.FeeAmount);
+    }
+
+    /// <summary>One leg is shown exactly as stored, digits beyond the column's scale
+    /// included: the average applies only to several legs.</summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public void Shows_a_single_quantity_leg_as_stored(Boundary.Position p)
+    {
+        var e = InvestmentEventProjector.ProjectEvent(
+            new[] { SliceLeg(0, Guid.NewGuid(), p.Quantity, 1.2345678901234m) }, HoldingsSibling);
+
+        Assert.Equal(p.Quantity, e.Quantity);
+        Assert.Equal(1.2345678901234m, e.UnitPrice);
     }
 }

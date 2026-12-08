@@ -117,6 +117,11 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
+        // The run's one host-cost line (HostTimings), first, so it is written whatever the
+        // checks below find. A measurement: writing it can never fail the run.
+        try { _diagnostics.OnMessage(new Xunit.Sdk.DiagnosticMessage(HostTimings.Summary())); }
+        catch (Exception) { }
+
         // Both end-of-run checks report, whichever fails.
         var failures = new List<Exception>();
         try

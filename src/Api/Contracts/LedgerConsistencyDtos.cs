@@ -63,6 +63,13 @@ public static class ConsistencyReasons
     /// none (ADR-0054 D2).</summary>
     public const string QuoteSymbolNotPublic = "quote-symbol-not-public";
 
+    /// <summary>A category_amounts repair's <see cref="ProjectionRepairResult.NotRepaired"/>
+    /// reason for a trade's fee line it left as it was: mirrored, it would change a later
+    /// transfer of shares across currencies whose re-plan needs an exchange rate that is
+    /// missing (ADR-0119 D13). The field names each missing rate and its day. The same code a
+    /// write refused for that reason answers with.</summary>
+    public const string RateUnavailable = "rate-unavailable";
+
     /// <summary>A stored row holds a figure other than the one the writer's rule derives.</summary>
     public const string ValueDiffers = "value";
 
@@ -72,7 +79,9 @@ public static class ConsistencyReasons
     /// <summary>A row is stored where the rule derives none: the repair removes it. The
     /// balances report it, for a running balance the walk does not write (on a
     /// template, a hidden or merged-away header, or one with no line on the
-    /// account).</summary>
+    /// account); the trade prices, for a trade-source price on a day whose executions
+    /// are all too small to price it (migration 314, ADR-0084 D7), which links to the
+    /// security.</summary>
     public const string NotDerived = "extra";
 
     /// <summary>The quote_currency projection's first kind: a security with fetched prices
@@ -169,9 +178,37 @@ public static class ConsistencyProjections
     /// </summary>
     public const string ReminderAutoPost = "reminder_auto_post";
 
+    /// <summary>
+    /// Each transfer of shares against the lots its source held where it stands
+    /// (ADR-0065 D3, migration 309): the lots the FIFO walk leaves open at the
+    /// transfer's place in its order, without it, oldest first. Shown as "Transfer lots".
+    /// A transfer planned from the lots open on the day it was written, not on its own
+    /// date, can hold lots a later or earlier transfer also holds, so a basis is carried
+    /// twice or lost; and one written before its arriving legs carried their lots has
+    /// none to read. One mismatch per transfer, on its source brokerage, with Stored the
+    /// basis it carries and Expected the basis its lots cost. The repair re-plans each
+    /// listed transfer from its own date, oldest first, under the balance guard: no cash
+    /// and no share count moves. A transfer whose source held fewer shares than it moves
+    /// is an oversold position, listed there instead.
+    /// </summary>
+    public const string TransferLots = "transfer_lots";
+
+    /// <summary>
+    /// Reconciliation rows, of any status, on a category's line or a holdings
+    /// account's, which no register reconciles (ADR-0082). Shown as "Reconciliation
+    /// marks"; the id keeps its first name. Older ledgers hold them two ways: migration
+    /// 171's backfill copied each header's status onto every leg that is not a category's,
+    /// holdings legs included, and a line moved to another account kept its status until
+    /// the writers dropped it on a change of account (ADR-0119). A cleared one counts money
+    /// in a cleared figure no statement backs. One mismatch per row, on its account, with
+    /// Stored the line's amount. The repair removes them under the balance guard: each
+    /// account's cleared figure loses those lines, and nothing else moves.
+    /// </summary>
+    public const string StrayClearedMarks = "stray_cleared_marks";
+
     public static readonly IReadOnlyList<string> All =
         [Balances, Holdings, RealizedGains, PostingCounts, TradePrices, StoredNotes, HoldingsCurrency, QuoteCurrency,
-         CategoryAmounts, ReminderAutoPost];
+         CategoryAmounts, ReminderAutoPost, TransferLots, StrayClearedMarks];
 
     public static bool IsKnown(string projection) => All.Contains(projection);
 }
@@ -385,7 +422,10 @@ public sealed record ProjectionRepairResult(
     /// it (ADR-0114 D5, amendment): a security whose Yahoo lookup failed carries the lookup's
     /// code (<c>fetch-failed</c>, <c>rate-limited</c>, <c>currency-unknown</c>, …), and one it
     /// could not ask carries <c>quote-symbol-not-public</c>, so the answer says which were not
-    /// repaired and why without the reader working it out from <see cref="After"/>.
+    /// repaired and why without the reader working it out from <see cref="After"/>. The
+    /// transfer_lots repair names a transfer it could not re-plan, and the category_amounts
+    /// repair a trade's fee line whose later transfer needs a missing exchange rate
+    /// (<c>rate-unavailable</c>, ADR-0119 D13).
     /// </summary>
     public IReadOnlyList<ConsistencyMismatch> NotRepaired { get; init; } = [];
 

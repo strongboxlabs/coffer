@@ -170,6 +170,9 @@ has the commands and what to do when it fails, and
 - **What changes on your host:** one line in the install user's crontab, a directory
   `~/coffer/upgrades/` for the updater's state, and one more Docker volume. Nothing is added to
   the API container beyond that volume: no Docker socket, no capability, no new user.
+- **When it finishes, reload the page and any other Coffer tab left open.** Each one still runs
+  the version it loaded before the upgrade, and no other tab is told. The page that watched the
+  upgrade says so and offers *Reload*; reload every other tab yourself before you use it.
 - **Turn it off** with `bash ~/coffer/app-upgrades.sh disable`, or switch off *Allow upgrades from
   this app* in the tab. The first stops the host acting on any request, and the second stops the
   app writing one.
@@ -178,7 +181,8 @@ has the commands and what to do when it fails, and
   Anyone who can run code as the install user, or in the docker group, can start one anyway.
 - **A private fork** needs the host's two tokens set once with
   `bash ~/coffer/app-upgrades.sh set-token`, stored as `0600` files in `~/coffer/upgrades/secrets/`
-  (the tokens above, "used for the run and stored nowhere", are the by-hand path). An upgrade
+  (the tokens above, "used for the run and stored nowhere", are the by-hand path). When one of
+  them expires, `set-token registry` or `set-token repo` replaces only that one. An upgrade
   started from the app does not leave the registry login in the install user's `config.json`: its
   run uses a Docker config of its own and logs out of ghcr.io when it ends. An upgrade by hand
   still keeps its login there.
@@ -2482,12 +2486,1134 @@ Nothing to run. No migration; no row is rewritten.
   (or the account's first transaction, if earlier), as above; `returns` lists
   `opening_balances` among the contribution sources and its description says when.
 
+## Report ranges end on the day picked, and net worth counts an opening balance from its start date (0.142.0)
+
+Nothing to run by hand. One migration, 304, runs on boot and moves the end of saved
+reports with custom dates.
+
+### Before you upgrade from 0.141.x
+
+- **Migration 304 moves the end of a saved custom range one day later.** A report's
+  stored end is the day after its last day (Income and Expenses has always read it that
+  way, and from this release the Returns report does too), but the To field under Custom
+  dates… stored the day picked itself. On every saved report with a fixed range whose
+  end is a day at 00:00 UTC, the form the To field stored, the migration moves the end
+  one day later, so the report ends on the day its author picked. What that changes
+  depends on the report:
+  - an **Income and Expenses** report stopped the day before the day picked and left it
+    out; it now counts that day;
+  - a **Returns** report already ended on the day picked, because the returns series
+    read its end as the last instant to count. In this release it reads the end as every
+    other report does (below), and the move keeps the last day the report showed.
+
+  It leaves alone a calendar year chosen under Fixed, a month opened from the Overview's
+  cash-flow chart and then saved, and a custom range picked with exactly those bounds,
+  which cannot be told from them and keeps the whole year or month, without the next
+  one's first day; a range with no end; every sliding range (Last 12 months, Year to date
+  and the rest); an end on a day that does not exist, which only an edited link can
+  store; and an end of 9999-12-31. A year or month whose From was changed after it was
+  chosen is no longer that period and moves like a custom range: an Income and Expenses
+  report on it now also counts the first day of the next year or month, the day its To
+  field showed. Nothing else in a report changes, and its `updated_at` is left as it was.
+  The result depends only on the row, so a full backup taken on an earlier release
+  migrates forward through it at restore to the same rows. If the upgrade stops after the
+  move but before the migration is recorded, the next boot runs it again and changes
+  nothing: a marker set in the same transaction says the move is done. There is nothing
+  to run by hand. It is a migration, so the backup [Before you start](#before-you-start)
+  asks for is the way back ([Rollback](#rollback)).
+- **Reload any Coffer tab left open across the upgrade before you save or re-save a
+  report with custom dates.** A tab still running the page from before the upgrade
+  stores the day picked in To as the end itself, and the server cannot tell that from an
+  end stored the new way, so a report saved from it after the migration has run ends a
+  day early. Reloading the tab loads the new page. A report saved that way is put right
+  by its owner: open it, pick its last day in To again, and save it.
+- **Snapshots taken before the upgrade cannot be restored after it**, as for any
+  migration (see [Before you start](#before-you-start)). Migration 304 does not rewrite
+  them, and a snapshot is tied to the schema it was taken on, so none can bring an old
+  end back.
+
+### In Reports and on the home screen
+
+- **To is the last day the range includes.** A range picked under Custom dates… now
+  counts the day picked in To: an Income and Expenses report stopped the day before it,
+  and a Returns report ends on it, as it did. Opening the range again shows the day
+  picked. The last day To offers is 9999-12-30.
+- **A range reads by its last day.** The range control, a report's subtitle, a saved
+  report's card and a home report tile named a fixed range by its stored end, the day
+  after its last day. They now name the last day it includes, a range that is exactly one
+  calendar year by the year, and one that is exactly one calendar month (as the
+  Overview's cash-flow chart opens one, or as picked under Custom dates…) by the month:
+  the 2025 item reads "2025", where it read "2025-01-01 → 2026-01-01", and March 2025
+  opened from the cash-flow chart reads "2025-03", where it read "2025-03-01 →
+  2025-04-01".
+- **A calendar-year Returns report has 12 month ends.** The year's series drew a 13th
+  point at 1 January of the next year, counting that day's transactions and price; it
+  now ends on 31 December, as an Income and Expenses report for the year does. By
+  quarter it has 4 points, and by year 1.
+- **Pinned reports keep up.** Deleting a saved report takes it out of the reports pinned
+  in the sidebar at once, and saving over one makes its pin open it as saved, where the
+  pin kept the old report until something read the pins again. Merging a tag, on
+  Structure's Tags tab or on a tag's page, repoints every saved report filtered on the
+  merged-away tag, and the pins, the Reports page's cards and home report tiles now
+  follow at once, where they could open the report on a tag that no longer exists and a
+  Save from there wrote that tag back.
+- **Save and Delete are for the report's owner.** On a saved report someone shared with
+  the ledger, other members see Save as, which keeps a copy of their own, and the pin;
+  Save, which overwrites the report, and its card's Delete appear only to the member who
+  saved it. The server already refused both to anyone else: Save failed with a bare Not
+  Found, and Delete failed without a word. Save as is the main button when it is the
+  only one.
+- **Reports says when it is loading or cannot load.** The Reports page says it is
+  loading while the saved reports load, and when they cannot be read it shows the error
+  with Try again, where it said there were none. Both report views show a failed run the
+  same way, with Try again, which runs it again.
+- **A delete that fails is said** in its confirm, which stays open.
+- **A saved report's card reads as the open report does.** The card used the stored
+  names (Spending, payee) and left out the period. It now says what the report's
+  subtitle says, in the controls' words: Expenses, Income or Both, the grouping, daily,
+  monthly, quarterly or yearly, and the range, or for a Returns report Index, Gain or
+  Table. A report filtered on a tag names it, "tagged *name*", on its card and in its
+  subtitle, where neither said it was filtered. One filtered on a tag that has since been
+  deleted says so, and when it shows nothing it says that is why, rather than suggesting
+  a wider range. A daily report's subtitle no longer reads "dayly".
+- **The note at the foot of the Reports page** says only that net worth, account
+  balances, asset allocation, cost basis and capital gains are not in Reports yet. It
+  said they had no web surface, but the home screen shows net worth and allocation.
+- **For screen readers and the keyboard.** Each row of a report table is named by its
+  row header (its group, Total or its period end, and in a Returns table with several
+  series, the series, and for an account its currency), so a figure is read with its
+  row. A screen reader hears a run start ("Running…") and end ("Report ready."). A legend
+  entry that lights a series is a tab stop, and focusing it lights the series as
+  hovering does, in the Income and Expenses and Returns charts and in home report tiles.
+- **Net worth on the home screen counts a dated opening balance from its start date.**
+  An account with a non-zero opening balance and a start date was counted as holding
+  that balance at every month-end before its first transaction, before its start date
+  too. A month-end bar, and the month-end that "Change since" compares with, now leave
+  the account out before its start date (or before its first transaction, if that is
+  earlier), as the Returns report has since 0.141.0. So the opening balance of an account
+  opened since the last month-end now shows in the change since then. Today's figure and
+  today's bar are unchanged: they count every account's balance as the register shows
+  it, one whose start date is after today included. An account with no start date, or a
+  zero opening balance, counts as before, and an account in another currency no longer
+  makes a month-end need an exchange rate before its balance is counted.
+
+### For anything calling the API directly
+
+- **`GET …/reports/returns-series` reads `to` as an exclusive bound**, as `…/summary`
+  and `…/returns` do: the last point is the last instant before it, clamped to the
+  caller's today as before, so what is dated at `to` belongs to the next window. A
+  calendar year sent with `to` the next year's 1 January has 12 month ends, the last at
+  31 December's last instant (`T23:59:59.999999Z`), where it had 13, the last at that
+  midnight. A caller that sent its last day as `to` should send the day after. The
+  result's `to` is the last instant the series counts, its last period end. A request
+  with no `to`, or a sliding window, is unchanged. For a window whose last day is no
+  later than the caller's today, the last point is now the figure `…/returns` gives for
+  the same `from` and `to`; a window that ends later stops at today, while `…/returns`
+  values its end, counting what is dated up to it, scheduled rows included.
+- **`GET …/reports/net-worth-history` counts a dated non-zero opening balance from its
+  arrival**: 00:00 UTC on the account's start date, or the account's (or its holdings
+  sibling's) first transaction if that is earlier. A point before it leaves the account
+  out and needs no exchange rate for it. The point at the end of the caller's `today`
+  still holds every account, so it is still the overview's net worth; with no `today`,
+  every point at or after the end of the server's UTC today holds every account. An
+  opening balance with no start date is held at every point, as before, and `to` is
+  still inclusive.
+- **`GET …/overview?since=` values the month-end the same way**:
+  `comparison.netWorth.then` leaves out an account whose opening balance had not arrived
+  by the end of that day, and `change` includes it. Today's figures are unchanged.
+- **`GET …/reports/allocation` with an `asOf` before the caller's now** (the end of
+  `today`, or of the server's UTC today when none is sent) leaves out the cash of a
+  brokerage whose dated opening balance has not arrived by then, and needs no rate for
+  it, so `totalMarketValue` plus `excludedBrokerageCash` stays the returns engine's
+  portfolio value at that instant. With no `asOf`, or one at or after now, every balance
+  is held, as before. That leaves one difference, at now and at a later `asOf` before the
+  balance arrives: a brokerage with a non-zero opening balance whose start date is after
+  today, and no transaction on or before today, is in `excludedBrokerageCash` but not in
+  the `endValue` of `…/returns`, which counts the balance from its start date, as a
+  contribution.
+
+### MCP
+
+- **`returns_series` reads `toUtc` as an exclusive end**, as `returns` does, and its
+  description now says so; `fromUtc` is described as an inclusive start. A caller that
+  passed the last day it wanted as `toUtc` now gets one day less: what is dated at
+  `toUtc` belongs to the next window, and a calendar year has 12 month ends. The
+  description also says when the last point equals `returns`' figure for the same
+  window, and what a `fromUtc` after now gives: with a `toUtc` after now too, the earlier
+  of the two is the window's only point, and with no `toUtc`, now is.
+- **`net_worth_history` counts a dated non-zero opening balance from its arrival** at
+  every point before the end of the server's UTC today, as above, and holds every
+  account from then on, as `net_worth` does. Its `toUtc` stays inclusive, the last point
+  at `toUtc` itself, unlike `transaction_summary`, `returns` and `returns_series`, and
+  its description now says both.
+- **`allocation` with an `asOfUtc` before now** leaves out a brokerage's cash before its
+  opening balance arrives, as above. Its description names the one case, at now and at a
+  later instant before the balance arrives, where `excludedBrokerageCash` holds a balance
+  that `returns`' `endValue` does not.
+
+## A tax date entered on the posted day is kept (0.143.0)
+
+Nothing to run by hand. One migration, 305, runs on boot and clears the tax dates that
+only repeated the posted date.
+
+### Before you upgrade from 0.142.x
+
+- **A tax date you typed on the same day as the transaction's date is cleared.** Until
+  now a transaction with no tax date stored its posted date as one, so a tax date typed on
+  the posted day was stored exactly like no tax date, and the register and editors hid it.
+  From this release the tax date holds only what was entered, and blank means the
+  transaction's date. Migration 305 cannot tell a same-day tax date someone typed from the
+  stand-in, so it clears every tax date on the same day as its transaction's date (the UTC
+  calendar day). A tax date on another day is kept. If you had typed a same-day tax date
+  on purpose, enter it again once after the upgrade; it is now kept and shown.
+- **Other tax dates the migration clears.** Every reminder series' tax date, which the
+  series editor showed but never saved; a tax date a merge left behind on the old date when
+  it moved the transaction's date; and the settlement date an OFX or QFX brokerage import
+  stored as the tax date of a trade, where you have not changed it since. A trade's tax
+  date is its trade date, the transaction's date. A brokerage-import trade whose tax date
+  you changed before 0.100.0 is cleared too, because an edit that old left no record of the
+  imported value to compare against; enter it again once. Nothing else in a transaction
+  changes.
+- **The first boot can take longer than usual on a ledger imported from Moneydance.** The
+  migration rewrites most imported transactions. The upgrade waits for it; see
+  [The upgrade](#the-upgrade) for how long, and how to wait longer.
+- **The result depends only on the rows**, so a full backup taken on an earlier release
+  migrates forward through it at restore to the same rows, and a second run changes
+  nothing. It is a migration, so the backup [Before you start](#before-you-start) asks for
+  is the way back ([Rollback](#rollback)).
+- **Reload any Coffer tab left open across the upgrade before you save a transaction.** A
+  tab still running the page from before the upgrade sends the transaction's date as its
+  tax date when the field is blank, and the server stores it as entered, so the register
+  then shows a `tax` line on that row. Reloading the tab loads the new page. A tax date
+  saved that way is put right by opening the transaction, emptying Tax date and saving.
+- **Snapshots taken before the upgrade cannot be restored after it**, as for any
+  migration (see [Before you start](#before-you-start)).
+
+### In the registers and editors
+
+- **A tax date entered on the posted day shows.** Both registers show `tax <date>` under
+  the date whenever a tax date was entered, the posted day included, and the bank and
+  investment editors open with it filled in. Leaving Tax date blank means the
+  transaction's date, and emptying it removes the tax date.
+- **A tax date you entered stays when the transaction's date changes**, by an edit or a
+  merge. A transaction with no tax date follows its date.
+- **Post or skip on a bank reminder keeps the tax date you type.** It was dropped. The
+  reminder series editors no longer show a Tax date field, which was never saved: an
+  occurrence gets a tax date only when you type one as you post it.
+- **Duplicate on the investment register dates the copy today and leaves the tax date
+  blank**, as the bank register's Duplicate does. It copied the source's date and tax date.
+- **Converting a sell and buy pair into a share transfer keeps the sell's tax date.** The
+  transfer had none.
+
+### Imports and bank feeds
+
+- **A tax date on the transaction's own day is not stored.** A Moneydance import, a
+  SimpleFIN sync and an OFX or QFX import store a tax date only when it is on another UTC
+  day than the transaction's date. The value the source sent stays in the transaction's
+  raw data. SimpleFIN and OFX kept a tax date that differed from the date by any time of
+  day.
+- **A CSV import stores no tax date.** It stored the transaction's date as one; a CSV
+  layout has no tax-date column.
+- **An OFX or QFX brokerage import stores no settlement date as the tax date.** The
+  settlement date stays in the transaction's raw data.
+- **A reminder imported from Moneydance carries no tax date.**
+
+### For anything calling the API directly
+
+- **`transactedAt` is the tax date as entered.** On a register row and on every write,
+  null means none was entered; a register row always carried one, the posted date when
+  there was none. A value on the posted day is now an entered tax date.
+- **`POST …/transactions` and `POST …/investment-transactions`** store a null or omitted
+  `transactedAt` as null, where they stored the posted date. Any value is stored as sent.
+- **`PATCH …/transactions/{id}` with `"transactedAt": null` clears the tax date**, where it
+  was refused with 422 `transaction-date-null`. An omitted `transactedAt` still leaves it
+  alone, and a null `postedAt` is still refused with `transaction-date-null`, whose message
+  now names only `postedAt`. A client that cleared a tax date by sending the posted date
+  now stores an entered tax date on that day; send null instead.
+- **`PATCH …/investment-transactions/{id}` stores a null or omitted `transactedAt` as
+  null**, where it stored the posted date. It still replaces the whole record, so send the
+  entered value on every save to keep it.
+- **`POST …/reminders/{id}/fire/bank` takes an optional `transactedAt`**, with the bank
+  create's meaning. `POST …/reminders/investment` and `PATCH …/reminders/{id}/investment`
+  ignore the `transactedAt` of the series' transaction: a series carries no tax date, and
+  a reminder read back has none.
+
+## A figure opens its transactions, filters, comparison, a Transactions report and export (0.144.0)
+
+Nothing to run by hand. One migration, 306, runs on boot: it gives saved reports a
+description, turns their tag filter into a list, and hands over the saved reports of members
+removed before this release.
+
+### Before you upgrade from 0.143.x
+
+- **Reload any Coffer tab left open across the upgrade before you run a report.** A tab still
+  running the page from before the upgrade leaves some of a report's settings out of its
+  request: Period when it is None, the range's mode when it is fixed, and "whole periods"
+  when it is off. The server now reads a setting that is left out the way the app does (Month,
+  the last 12 months, whole periods), so such a tab can show a report by month over the last 12
+  months where it asked for no periods over a fixed range. Reloading the tab loads the new
+  page, which sends every setting. A report with a tag filter saved from such a tab stores the
+  filter in the old form; the report, its card and a home tile all read it as before.
+- **A saved report's tag filter becomes a list.** Migration 306 moves the one tag each saved
+  report filtered on into a list, so the report filters as before and can now take more tags.
+  A value that is not a tag's id, which only an edited link can store, is left as it was, and
+  the report is refused as before. Nothing else in a report changes, and its `updated_at` is
+  left as it was.
+- **Reports saved by members who were removed from a ledger pass to an owner.** Until now
+  their shared reports stayed on everyone's Reports page and nobody could rename or delete
+  them, and their private ones stayed on the server. Migration 306 hands over each such
+  member's reports on each ledger to the ledger's longest-standing owner (who removed the
+  member was not recorded): the shared ones become that owner's, renamed "<name> (from <member's
+  name>)" where the owner already has a report of that name, and the private ones are deleted,
+  with the member's pinned reports there. Tell your ledgers' owners: they will find those
+  reports on Reports as their own, to keep, rename or delete. A ledger with no human owner
+  keeps them as they are. From this release a removal does the same at once, the shared
+  reports going to the owner who removes the member (or, when an owner removes themselves,
+  to the longest-standing other owner), and restoring a ledger snapshot taken before a
+  member's removal hands their reports over again rather than bringing them back.
+- **The result depends only on the rows**, so a full backup taken on an earlier release
+  migrates forward through it at restore to the same rows, and a second run changes nothing.
+  It is a migration, so the backup [Before you start](#before-you-start) asks for is the way
+  back ([Rollback](#rollback)).
+- **Snapshots taken before the upgrade cannot be restored after it**, as for any
+  migration (see [Before you start](#before-you-start)).
+- **If you set `COFFER_API_MEM_LIMIT` below 1g, fewer Transactions CSV exports are held at
+  once**: three from 768m, two from 512m, one below that, where the default 1g holds four.
+  The 64 MB cap on each export does not change with the limit.
+
+### In Reports
+
+- **Every figure opens its transactions.** Click a figure in the table, a chart segment or a
+  bar, and a panel at the right lists the transactions behind it, with the figure exactly as
+  the cell shows it and how many transactions make it up. Each line shows its date (and the
+  tax date entered, if any), account, payee and memo, category and tags, and its amount; a
+  line in another currency shows the converted amount the report counted, rounded on its
+  own, so those amounts can differ from the figure in the fourth decimal place. Load more
+  brings 100 more, Export CSV saves them all, and Open as Transactions report opens them as a
+  list of their own where filters can say the figure exactly. The arrow keys move between
+  figures and Enter opens one; Esc closes the panel.
+- **Grouped by tag, a Total or Other lists a transaction once under each tag it counts.** A
+  transaction with two of the tags counts under both, so its panel lists it twice, each line
+  saying which tag it is counted under, and the lines add up to the figure. The panel counts
+  lines and says why, and its export has a "Counted under tag" column. These figures do not
+  open as a Transactions report, nor does a tag outside the report's own tag filter.
+- **Filters.** Filter, at the start of the second row of controls, narrows a report by
+  accounts, categories (with their subcategories), payees (and "(no payee)"), tags (and
+  "Untagged"), amount, text and cleared status. Each takes several values, any of which
+  matches; across filters all must hold. Each filter shows as a chip under the controls.
+  Text takes up to 500 characters.
+- **Compare** with the previous period or the previous year adds Previous, Change and
+  Change % beside Total, at any Period setting. A range with no start (All time) cannot be
+  compared, and a custom range with no end is compared to today, in both windows. A group
+  with money only in the earlier window is a row of its own, also when Show keeps only the
+  top groups and has room for it, and a figure that needs an exchange rate missing for the
+  earlier window names it.
+- **Dates: Posted or Tax date.** Tax date counts each transaction on its tax date, or its
+  posted date when none was entered: the range, the periods and the exchange rate all follow
+  it.
+- **More ranges.** Month to date and Quarter to date join the sliding ranges, and a Complete
+  periods group offers Last month, Last quarter and Last year. Day is offered as a Period for
+  every grouping, for ranges of 3 months or less.
+- **The table** adds Average (per period) and % of total, sorts by its Group, Total, Average,
+  % and Change headers (the sort is saved with the report), and, with Roll up, folds a parent
+  category open and shut, with Expand all and Collapse all. A row's Total is now the server's
+  figure; it was the sum of the rounded cells shown, which could be a cent off.
+- **The chart** writes each period's total above its column, and the legend the range's
+  total.
+- **Payees:** transactions with no payee and a payee actually named "(no payee)" are now two
+  rows; they were one.
+- **A Transactions report** joins the catalog: every transaction in a range across your
+  accounts, filtered by kind (Expense, Income, Transfer) and by the filters above, sorted by
+  date, amount or payee, with money in, money out and net over all of them. A transfer is
+  listed once for each account it touches. A brokerage's buy or sell is a Transfer that names
+  no other side, as its register shows it. It can be saved, pinned, shared and added to the
+  home screen, where its tile lists the newest 10.
+- **Export and Print.** Each report has an Export menu: Table as CSV (the table as shown),
+  Transactions as CSV (every transaction behind the report, with the tax date entered and the
+  tax date used), and Print, which prints the whole report without the controls, on a
+  landscape page and in the light theme whatever the screen's, a table wider than the page
+  scaled down to fit it, with a long memo or category path wrapped in its column rather than
+  shrinking the whole table. A Transactions CSV larger than 64 MB is refused with a message
+  asking for a narrower range or narrower filters; nothing is saved, and the message goes
+  once the range or the filters change. The server holds an export in memory while it
+  prepares and sends it and never writes it to disk. While as many exports as the server
+  holds at once are being prepared or downloaded (four under the default memory limit, fewer
+  under a smaller `COFFER_API_MEM_LIMIT`), the next is refused with a message, naming that
+  number, to try again in a moment.
+- **Saved reports** take a description, shown under the title and on the report's card. Edit
+  details…, in the menu beside Save and on each of your cards, renames a report, describes it
+  and shares it; a name you already use says so instead of failing. Delete moved into the
+  card's menu. A card of a report someone else shared says who shared it. When you change an
+  open saved report, "Edited" shows beside its title, and Revert puts it back.
+- **Pinned reports** can be reordered in the sidebar, by dragging or with Move up and Move
+  down in a pin's menu (on the open report's pin, or by right-clicking any pin), and unpinned
+  there too. Each person's order is their own. A move made while your pins changed elsewhere
+  is undone, with a note, and the sidebar shows them as they are now.
+
+### Elsewhere
+
+- **Budget:** a category's list of transactions shows exactly what its figure counts: no
+  longer the income of an income subcategory under an expense category, and now a
+  transaction that moves money between two categories, shown with the other category as its
+  account. Its memo is the one the paying account's register shows, where it was the
+  category's register's. Each amount is in the row's sign, so a refund, or money moved to
+  another category, reads as a negative and the amounts add up to the figure, where every
+  amount read as a spend.
+- **Registers:** the search box keeps a space typed before a pause, where the pause dropped
+  it and ran the next word on, and Enter searches at once. In the category picker, a
+  subcategory shown under its parents' path (in Frequent, or under an inactive parent) keeps
+  its whole name when that name holds a "/", where the part of it before its last "/" was
+  shown, and could be cut, as if it were a parent's.
+- **Tags:** a tag's page lists a brokerage's buy or sell on the brokerage, with an empty
+  Category, and no longer also as a row on the brokerage's Holdings account, which the
+  sidebar does not list. Its search box matches what a register's search matches, as
+  written: check number, the other side's name and the tags too, where it matched payee and
+  memo with `%` and `_` as wildcards. The box now reads as the register's does ("Search…"),
+  and its tooltip names what it matches, where it read "Search payee or memo".
+- **Structure:** merging a category rewrites the saved reports filtered on it to the category
+  it was merged into, as merging tags already did, and the confirmation says how many.
+- **Members:** removing a member hands their reports over, as above, and the confirmation
+  says where they go before you confirm. An owner who removes themselves is told what
+  they lose and where their reports go, and the app then leaves the ledger for Manage
+  ledgers, as it does after deleting one; the sidebar moves to a ledger you can still open.
+
+### For anything calling the API directly
+
+- **`GET …/reports/summary` reads a parameter that is left out by one set of defaults**:
+  `bucket` Month, `dateMode` Sliding with `windowCount` 12 and `windowAlign` true, where it read
+  None, Static and false. Send every parameter you mean. An enumerated value must be its name
+  (`measure=1` and `measure=Spending,Income` are refused), and a single-valued parameter given
+  twice is refused, each with a 400. `bucket=Day` is answered for every `groupBy`.
+- **It takes** `windowComplete`, `dateBasis` (`Posted`, `Tax`), `compare` (`PreviousPeriod`,
+  `PreviousYear`; a range with no start is a 400), and the filters `accountIds`,
+  `categoryIds`, `payees`, `noPayee`, `tagIds`, `untagged`, `minAmount`, `maxAmount`, `text`
+  and `cleared` (`Cleared`, `NotCleared`), a list by repeating the parameter, each list at
+  most 1000 values and `text` at most 500 characters, or a 400. `tagId` is still read, as one
+  more tag. With `compare`, a fixed range with no `to` is counted in both windows up to where
+  the register's Scheduled rows begin today, and the result's `toUtc` says so.
+- **Its result adds** `periodCount`, `averageTotal` and `previous` (always present, null when
+  not comparing); each group total adds `average`, `percent`, `previous`, `change`,
+  `changePercent`, `previousRateUnavailable` (the rates the previous figure lacked), and
+  `isNew` and `previousOnly` when true; `rest` adds the same figures and `previous` adds
+  `isNew`. Whether a figure is nothing, for `isNew`, a null `changePercent` or `percent`, is
+  judged at the currency's minor units. Under `topN`, a group with money only in the
+  compared window is kept when the cut has room, and otherwise is in `rest.previous` and left
+  out of the group totals. The "(no payee)" row and its group total carry `noPayee: true`,
+  and rows grouped by category kind carry `kind`.
+- **`GET …/reports/lines`** (new) lists the transactions behind a figure, or with
+  `kind=transactions` the Transactions report's lines, 100 at most a page (`offset`, `limit`),
+  with `count`, the figure as `total`, and money in, out and net for the Transactions report.
+  The Total or Other of a report grouped by tag lists a line per transaction and tag it counts
+  under, each with `countedTag` (`id`, `name`), and `count` counts those lines. A
+  Transactions report's line against the brokerage's own holdings account (a buy or a sell)
+  has `counterpartyAccountId` and `counterpartyAccountName` null.
+  **`GET …/reports/lines.csv`** (new) returns every line as CSV, read whole into memory
+  before the first byte is sent, with a "Counted under tag" column for such a figure, and an
+  empty Category for such a buy or sell. A file larger than 64 MB is a 422 ProblemDetails
+  with `code` `report-export-too-large` and the `detail` "This export is larger than 64 MB.
+  Narrow the range or the filters and export again.", before any byte. While every export
+  slot is held, another is a 422 with `code` `report-export-busy` and a `detail` naming how
+  many the server holds, before any line is read; retry it once one has finished. The API
+  counts its slots at startup as half its heap over an export's 96 MiB peak, from one to
+  four: four under the default 1g limit, three from 768m, two from 512m and one below.
+- **Saved reports** carry `description` and `ownerName`. `POST` and `PATCH` take
+  `description` (up to 500 characters; `PATCH` with `null` or `""` clears it), refuse with a
+  400 a `spec` the report's reader cannot read (`error` begins `spec.`), and take a body of at
+  most 256 KiB. A name the owner already uses is a 422 ProblemDetails with `code`
+  `saved-report-name-taken` and the sentence as `detail`, where it was an error with no
+  message, and it no longer leaves an error in the server's log.
+  **`PUT …/reports/pins/order`** (new) takes the caller's whole list of pins in its new order;
+  a list that is not exactly the caller's pins now, or a pin deleted while it is saved, is a
+  422 with `code` `report-pins-order-stale`, and nothing moves.
+- **`DELETE …/members/{userId}`** hands over the member's saved reports on the ledger, and
+  its response does not change. **`POST …/categories/{categoryId}/merge`** rewrites saved
+  reports' `categoryIds`, and its response adds `savedReportsRepointed`, the ones you can see
+  (0 on a dry run).
+- **`GET …/budget/transactions`** for a category lists exactly the lines its figure counts:
+  only the kinds it counts, and a posting between two categories, from the other category's
+  side with `status` null. A line's amount is in the sign of the side the money moved in, as
+  before, so the amounts, negated, add up to the figure; its `memo`, `transactionMemo` and
+  `tags` are the paying account's register's. Its lines, and those of
+  `GET …/tags/{tagId}/transactions`, add `transactedAt` (the tax date entered, or null) and
+  `taxDate` (the tax date used).
+- **`GET …/tags/{tagId}/transactions`**: a brokerage's buy or sell line has
+  `counterpartyAccountId` and `counterpartyAccountName` null, as the brokerage's register
+  names no other side. With no `account_id` it lists no line on a brokerage's Holdings
+  account (an `account_id` naming one still lists it); each investment event keeps its line
+  on the brokerage. `search` matches what a register's search matches, as written. A line
+  listed on a category (`account_id` a category) carries the `status` of the account that
+  paid it, and null for a posting between two categories, where it always read `uncleared`.
+- **`GET …/reports/returns-series`** reads its range by the summary's rules: names only, each
+  parameter once (a number, a list or a repeat is a 400), an absent `windowAlign` aligned,
+  and an absent `windowCount` on a sliding window 12, where it was a 400. With no `today` it
+  ends a sliding window where the register's Scheduled rows begin on the server's UTC date,
+  where it ended at the server's clock.
+
+### MCP
+
+- **`transaction_summary`** takes `dateMode`, `windowCount`, `windowUnit`, `windowAlign`,
+  `windowComplete`, `dateBasis`, `compare` and the filters above (`tagId` stays, as one more
+  tag), and returns the figures above. Called with no dates it still covers all time. A
+  sliding window now ends where the register's Scheduled rows begin on the server's UTC date,
+  where it ended at the server's clock. Its description now names every grouping and period
+  it takes, `tag`, `categoryKind` and `day` among them.
+- **`list_transactions`** takes the same filters, `kinds` and `dateBasis`, and each line adds
+  `transactedAt` and `taxDate`. Its `text` now matches what the register's search matches,
+  check number, the other side's name and tags included, as written: `%` and `_` are no longer
+  wildcards. `payee` and `tagId` stay, each added to `payees` or `tagIds` (a line matches any
+  of them), as `transaction_summary` adds `tagId`. It pages by `offset`, as before. A
+  brokerage's line against its own holdings account has `counterpartyAccountId` and
+  `counterpartyAccountName` null. With no `accountId` it lists no line on a brokerage's
+  holdings account, an account `list_accounts` does not list, unless `accountIds` names it;
+  each investment event keeps its line on the brokerage. With a category as `accountId`, a
+  line's `status` is the paying account's, and null for a posting between two categories,
+  where it was always `uncleared`.
+- **`list_saved_reports`** and **`run_saved_report`** (new) list the saved reports you can
+  see and run one as the app does. `run_saved_report` returns a Transactions report 100
+  lines at a time: call it again with a larger `offset` while `hasMore` is true.
+- **A refusal reaches the model in words.** A value a parameter does not take, a setting that
+  does not apply, a saved report not found or unreadable, and the other refusals of what a
+  read tool was sent now arrive as their message, where the client saw only that an error
+  occurred. So do the write path's: writes switched off, a read-only token, a write with no
+  `ledgerId`, and a ledger the caller cannot write to, which now reads "You cannot write to
+  this ledger: writing needs editor or owner access to it." for a viewer and for someone with
+  no access alike. A refused write is still recorded in AI write activity, as an error with
+  that text, and the server logs it as a warning where it logged an error.
+- **An enumerated parameter takes only its names**: a number or a comma-separated list is
+  refused. `net_worth_history` and `returns_series` refuse `interval` `none`, which they read
+  as months, and `investment_income` refuses `timeBucket` `day`, which it answered by month.
+- **`merge_category`** repoints saved reports filtered on the merged category and says how
+  many in its result.
+
+## Seven new reports, Returns for several accounts, a loan schedule, and an account left out of net worth (0.145.0)
+
+Nothing to run by hand. One migration, 308, runs on boot: it adds the "Count in net worth"
+setting to every account, switched on, and rewrites how saved Returns reports name their
+accounts.
+
+### Before you upgrade from 0.144.x
+
+- **Migration 308 rewrites the account settings of every saved Returns report.** A Returns
+  report named one brokerage (`accountId`) and whether to draw each brokerage's line beside
+  the ledger's (`includeAccounts`); it now names a list of brokerages (`accountIds`) and
+  whether to draw each one (`showEachAccount`). The migration moves each saved Returns report
+  to the new settings so it draws exactly what it drew before: one brokerage stays that
+  brokerage alone; the ledger stays the ledger, with each brokerage's line when it had them,
+  which was the case whenever the setting was left out. A list of accounts a saved Returns
+  report carried from an edited or copied link, which no release read for Returns, is
+  dropped, so it cannot change what the report follows. A report whose brokerage setting is
+  not an id, which only an edited link or a direct API call can store, is left as it was and
+  refused as before. Nothing else in a report changes, and its `updated_at` is left as it
+  was. The result depends only on the rows, so a full backup taken on an earlier release
+  migrates forward through it at restore to the same rows, and a second run changes nothing.
+  It is a migration, so the backup [Before you start](#before-you-start) asks for is the way
+  back ([Rollback](#rollback)).
+- **Every account starts counted in net worth**, as before: the new setting is on for every
+  existing account, and the Moneydance import does not read Moneydance's own net-worth flag.
+- **Reload any Coffer tab left open across the upgrade.** A tab still running the page from
+  before the upgrade asks the server in the old words: its home screen's Net worth tile
+  names its period in a way the server no longer reads, so it shows the last 12 months
+  rather than its own range, and its Investments tile names its grouping in a way the server
+  no longer reads, so it shows asset classes whatever it is set to. Reloading the tab loads
+  the new page. A Returns report saved from such a tab stores the old settings, which every
+  reader still reads as before.
+- **Snapshots taken before the upgrade cannot be restored after it**, as for any migration
+  (see [Before you start](#before-you-start)).
+
+### In Reports
+
+- **Seven reports join the catalog:**
+  - **Net worth**: assets, liabilities and net worth at the end of each day, month, quarter or
+    year of a range (Day for ranges of 3 months or less), with each period's change, as a
+    table or as bars. Clicking a point opens every account's balance on that day.
+  - **Account balances**: every account's balance on a date, by type or by folder, ending in
+    net worth. A balance opens the account's register at that date.
+  - **Portfolio**: what you held on a date, by security or by account: shares, price, value,
+    cost basis, unrealized gain and share of the portfolio, with brokerage cash as a row of its
+    own. A price that is not that day's close is marked "last trade" or "at cost". A holding's
+    value opens its lots, each with its term on that date.
+  - **Asset allocation**: how your investments split on a date by asset class, region,
+    vehicle, security or account, as bars over a table, for all your brokerages or some. A
+    row opens its holdings.
+  - **Capital gains**: gains and losses on sales over a range, short- and long-term, by
+    security, account or tax treatment, by period or not, filtered by tax treatment too. Each
+    sale counts under its account's tax treatment, and an account with none set is "Not
+    set", never taxable. Any figure opens its sales, each with its lots.
+  - **Investment income**: dividends, interest and distributions over a range, by category,
+    security or account, as a table or stacked bars. A reinvested dividend counts as a cash
+    one does, and a payment with no security is "(no security)". A figure opens its payments;
+    Export also offers every payment as a CSV file.
+  - **Loan schedule**: each payment still to come on a loan, split into interest and principal,
+    with escrow beside it, the balance after each, and when the loan is paid off. A loan with
+    a payment reminder takes its dates from it; otherwise from its terms' first payment date
+    and payments per year. A loan with no terms says so and links to its terms.
+- **As of.** Account balances, Portfolio and Asset allocation describe one day: Today, End
+  of last month, End of last quarter, End of last year, or a date you pick. A preset moves
+  with the calendar when the report is saved; a picked date stays. No date after today.
+- **Returns covers all your brokerages or some.** The Accounts menu gives way to Filter,
+  where you pick any brokerages, and "Show each account", which draws each one's line beside
+  the combined one. Several brokerages are valued as one portfolio: money or shares moved
+  between two of them is not money in or out. A strip above the chart and the table sums up
+  the range: start value, net contributions, gain, end value, and money- and time-weighted
+  returns a year. A saved Returns card now reads "Returns · <accounts> · monthly · <range>",
+  where it started with the chart's name; a link to the Returns report that does not say
+  whether to show each account draws the combined line alone.
+- **Every new report** can be saved, shared, pinned, put on the home screen, exported as a
+  table (the Loan schedule's file lists every payment, folded ones included) and printed.
+
+### Elsewhere
+
+- **Count in net worth.** The account editor has a "Count in net worth" box under Tax
+  treatment. Untick it for an account you keep in the ledger but do not count as yours: it
+  leaves the Overview's net worth, assets and liabilities, net worth's history and the Net
+  worth reports, and the AI assistant's net worth tools. Its balance stays in its register,
+  in the sidebar's totals and in Cash ahead, and the sidebar marks it "Not in net worth".
+- **A loan's register** has a "Loan schedule" link at the top.
+- **Home screen:** the Investments tile set to Account names each brokerage as it is named,
+  where it reformatted the name. Set to Security, two securities that share a label (one with
+  no ticker whose name is another's ticker or name) are two bars, where they were one; the
+  same goes for two brokerages with the same name under Account.
+
+### For anything calling the API directly
+
+- **`GET …/reports/net-worth-history`** takes the report's range (`dateMode`, `windowCount`,
+  `windowUnit`, `windowAlign`, `windowComplete`, `from`, `to`), `bucket` (`Day`, `Month`,
+  `Quarter`, `Year`), `accountIds` and `today`, read as `GET …/reports/summary` reads them.
+  `interval` is no longer read: send `bucket`, and `dateMode=Static` with `from` and `to` for
+  a fixed range, since a request with no `dateMode` reads the last 12 months. `to` is now the
+  first instant not counted, as for every report, where it was the last instant counted. A
+  range with no start, one whose `to` is not after its `from`, and an `accountIds` id that is
+  not one of the ledger's real accounts are a 400. Each point adds `assets`, `liabilities` and
+  `change`; the result adds `previous` (the point before the first) and `excludedAccounts`
+  (the accounts in scope not counted in net worth). Every figure leaves out an account not
+  counted in net worth. No point is after today: the caller's `today`, or with none the
+  server's UTC date, ends a later `to` at today's point, and a range that starts after today
+  has no points.
+- **`GET …/reports/allocation`** takes `grouping` (`AssetClass`, `Region`, `Vehicle`,
+  `Security`, `Account`; absent is `AssetClass`) where it took `dimension`, which is no longer
+  read; `asOf` is a preset (`Today`, `EndOfLastMonth`, `EndOfLastQuarter`, `EndOfLastYear`)
+  or a `yyyy-MM-dd` day, where it was an instant, which is now a 400, and absent is today; it
+  takes `accountIds` (brokerages; another account is a 400) and `today`. Each row adds
+  `bucketId`, the security's or the brokerage's id under those groupings, and a Security or
+  Account row is one security or one brokerage, where two with the same label were one row.
+  With one brokerage in `accountIds`, the figures are in its currency.
+- **`GET …/reports/returns-series`** takes `accountIds` (several brokerages) and
+  `showEachAccount`; `accountId` and `includeAccounts` are still read, as a list of one and as
+  `showEachAccount`. A group's combined line has `scope` `accounts` and lists its
+  `accountIds`; the result adds `summary`, the combined line's figures over the series'
+  window, as `GET …/reports/returns` computes them. An id that is not one of the ledger's
+  brokerages, a legacy `accountId` included, is a 400 "accountIds must name the ledger's
+  investment accounts.", where an `accountId` read "accountId is not an investment account of
+  this ledger.". A range that starts after the caller's `today` (the server's UTC date with
+  none), with a `to` or none, answers the combined line with no points and a null `summary`,
+  where it valued its start as its one point (or, with no `to`, read the range as from today
+  to its start). `GET …/reports/returns` is unchanged.
+- **New routes**, each a GET under `…/reports/`, reading the saved report's keys and `today`:
+  `balances`; `portfolio` and `portfolio/lots`; `allocation/holdings`; `gains` and
+  `gains/sales` (paged as `investment-income/lines` is: `offset`, `limit` 1 to 100, and
+  `count`, `offset`, `limit` and `hasMore` in the result, whose `total` is every sale's);
+  `investment-income`, `investment-income/lines` and
+  `investment-income/lines.csv` (the CSV under the same memory gate, 64 MB cap and 422 codes
+  as `lines.csv`); and `loan-schedule`, which answers a loan it cannot list (no terms, paid
+  off, and the rest) with 200, a `state` and no rows.
+- **Accounts:** `PATCH …/accounts/{id}` takes `countsInNetWorth` (absent leaves it as it
+  is); an account's summary and detail carry `countsInNetWorth`. `GET …/overview` leaves an
+  account not counted out of `netWorth`, `totalAssets` and `totalLiabilities`, keeps it in its
+  group's subtotal, and marks it with `countsInNetWorth` false. The sidebar's subtotals and
+  balances are unchanged.
+- **Saved reports** take the new kinds (`net-worth`, `balances`, `portfolio`, `allocation`,
+  `gains`, `investment-income`, `loan-schedule`) and their keys (`asOf`, `grouping`,
+  `securityIds`, `taxTreatments`, `loanAccountId`, `showEachAccount`); a spec a kind's reader
+  cannot read is a 400, as before. A Returns spec names its accounts in `accountIds` and
+  `showEachAccount`.
+
+### MCP
+
+- **`run_saved_report`** runs every kind, returning `netWorth`, `balances`, `portfolio`,
+  `allocation`, `gains`, `investmentIncome` or `loanSchedule`, each what its report's
+  endpoint returns; a saved report that cannot be run is refused with its name. As of presets
+  resolve on the server's UTC date. **`list_saved_reports`** lists every kind, and a Returns
+  report's subtitle now names its accounts.
+- **Several accounts.** `holdings_snapshot`, `allocation`, `investment_income`,
+  `realized_gains`, `returns`, `returns_series` and `returns_cost_estimate` take `accountIds`;
+  `accountId` is still read, added to the list. An id that is not one of the ledger's
+  brokerages is now refused with a message, where `holdings_snapshot` accepted a holdings
+  account and the tools answered an unknown id with nothing; more than 1000 ids are refused.
+- **`holdings_snapshot`** rows add `pricedFrom`; **`allocation`** rows add `bucketId`, and a
+  security row is one security.
+- **`realized_gains`** takes `taxTreatments` and `includeSales` (each sale with its lots, term
+  and tax treatment, adding up to the totals exactly); its rows add `taxTreatments`. **`investment_income`** groups by
+  `category` too, and names a payment with no security "(no security)", where it said
+  "(misc income)". With no `toUtc`, or a later one, both now stop at today, where they
+  counted scheduled sales and payments. `investment_income` counts only payments booked to an
+  income category, where a brokerage's entry booked to an expense or adjustment category (a
+  medical bill paid from a health savings account) counted as negative income.
+- **`returns_series`** takes `showEachAccount` (`includeAccounts` still read) and returns
+  `summary`; a group of brokerages is scope `accounts`. A window that opens after now, with a
+  `toUtc` or none, has no points and a null `summary`, as a saved Returns report's run does,
+  where its `fromUtc` was its one point (or, with no `toUtc`, now was).
+- **`net_worth`** leaves an account not counted in net worth out of its totals but
+  `investmentsValue`, listing it with `countsInNetWorth: false`; **`net_worth_history`** leaves
+  it out of every point and names it in `excludedAccounts`, and its points add `assets`,
+  `liabilities` and `change`, with `previous`. Its `toUtc` stays inclusive. **`list_accounts`**
+  carries `countsInNetWorth`.
+- **`loan_schedule`** (new, read) and **`set_account_counts_in_net_worth`** (new, write,
+  audited like every write) are added. **`merge_securities`** also rewrites saved reports
+  filtered on the merged security to the one it was merged into.
+
+## Every change to a transaction is checked, an in-kind transfer keeps every balance, and a moved lot keeps its date (0.146.0)
+
+Nothing to run by hand, unless you converted a sale and a buy into an in-kind transfer on an
+earlier release (see [Repairing an earlier in-kind convert](#repairing-an-earlier-in-kind-convert)).
+Three migrations run on boot: 309 dates each moved lot by its purchase, 310 adds the records
+that tie an in-kind conversion's rows together, and 311 lets a snapshot carry a check of its
+ledger.
+
+### Before you upgrade
+
+- **The oldest version this release upgrades from is 0.128.0.** Twelve earlier migrations
+  rewrite transaction amounts, and this release checks every such write; an install older than
+  0.128.0 would run them on its data unchecked. Such an install stops at its first start with
+  *"This install is older than Coffer 0.128.0, the oldest version this release upgrades from.
+  Upgrade to 0.145.0 first, start it once so it finishes its own upgrade, then upgrade to this
+  release. Nothing was changed."* in the API's log (`docker compose logs api`). Do exactly
+  that: upgrade to 0.145.0, let it start, then upgrade to this release. A new install is not
+  affected, but a **whole-database backup taken before 0.128.0** is refused at restore for the
+  same reason, and nothing is changed: restore it on 0.145.0, start that once, then upgrade.
+- **Migration 309 dates a moved lot by its purchase.** Shares moved between brokerages by a
+  transfer of shares kept their purchase date in the stored lots, but the FIFO walk dated them
+  by the move, so a later sale could take them after lots bought later and count their holding
+  period from the move. The migration copies each moved lot's purchase date and unit cost onto
+  the transfer from the stored lots, and recomputes every position a transfer touches: a later
+  sale of moved shares may now take different lots, and its gain and its short- or long-term
+  split follow. No cash and no share count changes. It stops the upgrade, changing nothing, if
+  a visible transfer has no stored lot to copy from (*"mig 309: N arriving leg(s) of a transfer
+  of shares do not have exactly one lot row"*); restore your backup on 0.145.0 and report it.
+  A hidden or merged transfer is left without a date, and the consistency check lists it under
+  Transfer lots if it is ever brought back.
+- **Snapshots taken before the upgrade cannot be restored after it**, as for any migration
+  (see [Before you start](#before-you-start)).
+
+### What changes
+
+- **Every change to transactions is checked before it is saved.** Each one is compared,
+  cell by cell, with what it was meant to change: every account's balance on every day, its
+  cleared balance, and every holding's share count. If anything else would move, nothing is
+  saved and the app says *"This change was not saved: the amounts it would have written did
+  not add up. Nothing was changed."* That is never something you did: it is a defect, and the
+  log names what differed.
+- **A line moved to another account loses its cleared mark**, since the new account has not
+  reconciled it; a category or a holdings account cannot be reconciled at all. **Check
+  consistency** under Settings → General → Maintenance lists any cleared marks an earlier
+  version left on such lines, under *Cleared marks*, and Repair removes them.
+- **In-kind transfers.** Converting a sale and its buy on one day (through a connected app)
+  now keeps every account's balance and cleared balance on every day: the two rows are hidden,
+  not deleted, and any cash between them is kept in corrections posted with the transfer, one
+  in each brokerage that has lines to carry (the source's holds the sale's own lines, such as
+  its fee, and the cash between the two brokerages; the destination's holds the buy's own
+  lines, such as its fee, and the cash between them when the sale's cash was not on the
+  source). A
+  sale and a buy on different days convert only when each account's cash, and its cleared
+  cash, nets to zero across them; the cash on the days between goes, as the shares moved on
+  the sale's day. A conversion's rows cannot be edited, merged, moved or deleted on their own;
+  the app says to delete the transfer first, which undoes the conversion. The transfer itself
+  takes memo and tag edits only.
+- **A transfer of shares takes the lots held on its own date**, not those held when it was
+  entered, and the consistency check lists one out of step under *Transfer lots*; Repair plans
+  it again from its own date.
+- **A transfer of shares opens in the editor** with its accounts, security and share count.
+- **Undoing an import is refused** while an in-kind conversion holds one of its rows.
+- **A snapshot checks itself on restore.** A snapshot taken on this release records its
+  ledger, and a restore that would not reproduce it is refused, changing nothing.
+
+### Repairing an earlier in-kind convert
+
+The convert in earlier releases deleted the sale and the buy and wrote the transfer of
+shares. Where the sale's cash had gone to the other brokerage on a row of its own, that row
+stayed and the sale's cash went, so both brokerages' cash balances moved. Take a backup, then
+repair with the app's ordinary features; every step is checked as above:
+
+1. **Lots.** Run **Check consistency** under Settings → General → Maintenance, and repair
+   *Transfer lots* if it is listed.
+2. **Cash the convert dropped.** For each converted transfer, compare each brokerage's cash
+   with your statements on the transfer's date. Where they differ, enter one cash transfer
+   between the two brokerages on that date, for the amount of the sale that was deleted.
+   Only you know that amount; it was the sale's proceeds. A cash transfer entered this way is
+   an ordinary transaction, not tied to the transfer of shares, so deleting the transfer later
+   leaves it in place.
+3. **A sale and a buy never converted.** Convert them with this release's convert, through a
+   connected app, which keeps the cash; or delete both and enter the transfer of shares by hand.
+4. **Several sales and buys that cannot be paired**, for example one per lot through a
+   clearing category: delete them, delete any duplicate transfer of shares, and edit the
+   remaining transfer to move the whole position.
+5. Check consistency again; it should report nothing.
+
+### For anything calling the API directly
+
+- **`POST /api/ledgers/{ledgerId}/in-kind-transfers/convert` is removed.** The app never
+  called it; the connected-app tool remains.
+- **New refusals.** `balance-guard-refused` (500): a write that would have stored something
+  other than it declared. `in-kind-row-locked` (422): a write aimed at a row an in-kind
+  conversion holds, including a bulk selection that names one. `in-kind-transfer-shape-locked`
+  (422): an edit of a converted transfer that changes anything but its memo and tags.
+  `import-holds-in-kind-conversion` (422): an undo of an import one of whose rows a conversion
+  holds, dry run included. `transaction-recon-account-invalid` (422): a cleared status set on a
+  category or holdings account. `snapshot-restore-refused` (500): a restore that did not
+  reproduce its snapshot.
+- **`GET …/transactions/{headerId}/legs`** returns each leg's own `securityId`, `quantity` and
+  `unitPrice`; a leg with no shares of its own carries none, where it used to carry its
+  posting partner's.
+- **The consistency check** has two more projections, `transfer_lots` and
+  `stray_cleared_marks`, each with a repair. **Undo import's** result carries
+  `inKindConverted`. A **merge's candidates** never include a conversion's rows.
+
+### MCP
+
+- **`convert_in_kind_transfer`** takes `sellHeaderId`, `buyHeaderIds` (one or more) and
+  `dryRun`, and returns the lots taken, the corrections (`sourceCorrectionHeaderId`,
+  `destinationCorrectionHeaderId`, and their lines, each naming its `correction`), each
+  account's balance per day before and after, the gains that change, or a refusal with its
+  reason. A dry run writes nothing.
+- **`find_in_kind_transfer_candidates`** lists the buys of each sale, the cash on each side,
+  any fee, the cash transfers between the two brokerages, and whether the pair converts, with
+  the reason when it does not.
+- **`set_transaction_category`** and **`set_split_posting_category`** reject a conversion's
+  rows with `in-kind-row-locked`; **`set_transaction_tags`** refuses them.
+
+## A transfer of shares reads its source from either register, and a lot preview shows the lots its save takes (0.147.1)
+
+Nothing to run by hand. One migration, 312, runs on boot and changes two functions only; no
+row is rewritten.
+
+### Before you upgrade
+
+- **Migration 312 runs on boot and rewrites no row.** It gives the FIFO walk, and the read
+  behind the editor's lot preview, a way to stop at a sale's own place among the transactions
+  at its moment. Every figure the walk gave before is the same, so nothing is recomputed.
+  There is nothing to run by hand. It is a migration, so the backup
+  [Before you start](#before-you-start) asks for is the way back ([Rollback](#rollback)).
+- **Snapshots taken before the upgrade cannot be restored after it**, as for any migration
+  (see [Before you start](#before-you-start)). Migration 312 changes no row, but a snapshot is
+  tied to the schema it was taken on. If a snapshot is doing safety-net duty for you, take a
+  new one after upgrading.
+
+### What changes
+
+- **A transfer of shares opened from the destination's register reads its source.** It names
+  the source under *From*, beside *Transfer shares to*, and its lot preview, the security
+  picker's held-first ordering, the frequent accounts and the currency are the source's, the
+  account the shares leave. Its shares hint reads *positive (shares moved)*. Its memo and tags
+  are the transfer's one value, shown on both registers, so an edit from either register
+  changes what both show. Saved, it stays the source to the destination.
+- **Changed to another action, it is saved on the register you opened it from**, not on the
+  source. A cash transfer it becomes reads from that register to the source, and changing it
+  back to a transfer of shares restores the source.
+- **Duplicate** of such a transfer keeps its source, which *From* names. **Create reminder**
+  opens the register's own reminder; a transfer of shares cannot repeat, so it saves once its
+  action is changed, and is then the register's.
+- **A transfer's lot preview shows the lots its save takes**, the ones held at the transfer's
+  own place among the brokerage's transactions. A new transfer has no place among other
+  transfers of the same shares leaving the same account at the same moment until it is
+  saved; when there is one, the preview says the lots saved may differ from those shown.
+- **A sale's lot preview shows the lots it takes.** Another sale of the same shares on the
+  same moment that comes after it, or a transfer of them then, which always comes after a
+  sale, no longer shrinks the lots shown. A saved sale keeps its place among the sales at its
+  moment, and its time of day when its date is unchanged, so its preview is the lots it takes;
+  a new one has no place among them until it is saved, and when another is there the preview
+  says the lots saved may differ from those shown. The same holds for a saved transfer stored
+  at a time of day other than midnight.
+- **Saving, editing or deleting a buy, a sale, a reinvestment or a transfer of shares keeps
+  the later transfers of those shares in step.** A transfer takes the lots its account holds
+  where it stands, so a row dated before it, or at the same moment where it comes first,
+  changes the lots it should hold. The save, a reminder posted as one of those rows and the
+  in-kind conversion and its undo included, now re-plans each later transfer out of the
+  accounts it touches whose lots changed, in the same save, rather than leaving it for the
+  consistency check's *Transfer lots*. Deleting a row that other rows were merged into
+  counts the merged rows coming back. A transfer that comes before the row is left as it
+  is, and an edit that changes only the memo, payee or tags re-plans nothing.
+  Some cases are still listed under *Transfer lots*, and its Repair re-plans them:
+  - what the bulk actions leave: merging transactions, bulk delete, restore and move;
+  - deleting, from a bank register, a row that a pending row edited into a trade was merged
+    into;
+  - merging one security into another;
+  - turning trade commission on or off for a brokerage, which changes the cost of each lot
+    bought with a fee;
+  - a transfer out of an account whose lots changed because a re-planned transfer brought
+    it other lots.
+
+  A later release re-plans those too. A sync or an undone import changes no shares by itself.
+- **The consistency check's *Cleared marks* is now *Reconciliation marks*.** It lists a
+  reconciliation mark of any status, cleared, reconciling or uncleared, on a line no register
+  reconciles: a category's, or a holdings account's. Holdings lines can carry them because,
+  when status became per account, each transaction's status was copied onto its holdings
+  lines too. Repair removes them, as before.
+- **When an upgrade from the app finishes, reload every other Coffer tab left open.** The page
+  that watched it says so; each other tab still runs the version it loaded
+  ([Upgrading from the app](#upgrading-from-the-app)).
+
+### For anything calling the API directly
+
+- **`GET /api/ledgers/{ledgerId}/accounts/{accountId}/securities/{securityId}/lots`** returns
+  `{ lots, mayDiffer }` instead of an array of lots. `lots` is the array it returned before.
+  From 0.147.2 it does so only when asked with `detail=true`, and returns the array otherwise
+  ([0.147.2](#a-transfer-of-shares-shows-every-share-it-moves-and-a-tab-left-open-across-the-upgrade-keeps-working-01472)).
+  It takes `transfer=true` for a transfer of shares: the lots are then those held at the
+  transfer's place, `exclude_header_id` naming the transfer being edited. Without it, with
+  `as_of`, the lots are those held at a sale's place: after each sale at that moment whose
+  line of shares comes before the edited one's, and before every transfer then. `mayDiffer`
+  is true only for a new transfer (no `exclude_header_id`) when another transfer of the same
+  shares leaves the same account at the same moment, and for a sale with no line of those
+  shares yet (a new one, or one being moved onto them) when another sale of them leaves that
+  account then; otherwise it is false.
+- **Saving, editing or deleting a buy, a sale, a reinvestment or a transfer of shares** can
+  be refused for a reason that belongs to a later transfer of the same shares: when that one
+  must be re-planned and a lot it takes has no exchange rate for its day between two
+  currencies, the save says so with `rate-unavailable`, as it does for its own lots. The
+  in-kind conversion tool refuses it with `transfer-refused`, naming the reason. A delete, or
+  the undo of a conversion, in that case is refused with *"This change was not saved"*, and
+  nothing is changed. A transfer that comes before the row is never judged, so it cannot
+  refuse it, and neither can any transfer when an edit changes only the memo, payee or tags.
+
+## A transfer of shares shows every share it moves, and a tab left open across the upgrade keeps working (0.147.2)
+
+One migration, 313, runs on boot and changes two functions only; no row is rewritten. A
+sale whose cost lands on exactly half a cent may want one Repair afterwards (below).
+
+### Before you upgrade
+
+- **Migration 313 runs on boot and rewrites no row.** The FIFO walk takes a sale's cost
+  exactly, and the read behind the editor's lot preview answers each lot's cost as the walk
+  holds it, where it answered it at 12 places. A transfer of shares is planned as before.
+  It is a migration, so the backup [Before you start](#before-you-start) asks for is the way
+  back ([Rollback](#rollback)).
+- **A sale whose cost was exactly half a cent may be a cent off until it is recomputed.** The
+  walk took such a cost a hair either side of the half, so a sale stored before the upgrade
+  may have rounded it down. Run the consistency check after upgrading: its realized-gains
+  finding lists any such sale, and its Repair stores the figure the walk now gives. A later
+  edit of the position recomputes it too.
+- **Snapshots taken before the upgrade cannot be restored after it**, as for any migration
+  (see [Before you start](#before-you-start)). If a snapshot is doing safety-net duty for you,
+  take a new one after upgrading.
+
+### What changes
+
+- **A transfer of shares that takes several lots shows every share it moves.** Its row on
+  each brokerage's register, and its event in the MCP `activity` tool, showed the shares and
+  cost of the first lot it took only. They now show the whole count, at the moved lots'
+  average cost per share. What is stored, and every holding, lot and basis, is unchanged:
+  only the row's shares and price were wrong.
+- **A transfer of shares that takes many lots opens with its exact count, and its lot
+  preview adds up.** The editor added each lot's shares, and the preview walked the lots, in
+  the browser's binary arithmetic, so a transfer of many lots with fractional counts could
+  open a hair off its count, preview one lot more than it moves (the same day's
+  reinvestment), and warn that it exceeds the position by 0 shares. Every figure in the
+  editor and the preview is now exact, and each basis is rounded where the server rounds it.
+  An untouched save sends the count as stored, so it changes nothing.
+- **The lot preview waits for its lots and lists them as a table.** It says it is loading,
+  and warns of nothing, until the lots arrive, and says so if they cannot be read. It sits at
+  the left of the editor, at most 560px wide: the count and the total basis on one line, any
+  warning right below, then a table of Acquired, Shares, Unit cost and Basis, one line per
+  lot (a lot taken in part reads as the shares taken "of" the lot's shares), each column at
+  one count of places. About ten lots are in view, with the headings kept and a visible
+  scrollbar while the rest scroll, and a line under the table says how many it shows. Each
+  lot's unit cost now prints at a price's places, where it printed at the currency's.
+- **A buy or a sale's amount, price and shares link exactly.** The amount worked out from
+  shares at a price, and the price from an amount over shares, are computed exactly and
+  rounded half away from zero, so a figure that lands on half a cent rounds up, as the
+  server rounds, where the browser's arithmetic could round it down.
+- **A sale whose cost is exactly half a cent stores it rounded half away from zero.** Half a
+  lot bought for an odd number of cents could store a cent less than its cost.
+- **A sale's lot preview totals the basis the save stores.** Each lot's cost was read at 12
+  places, so a lot whose cost runs past them (a basis that does not divide by its shares)
+  could preview a large sale a minor unit off what it stored. Where a sale's lots, each
+  rounded, do not add up to its total, which is rounded once, the preview says so. Its
+  "exceeds the position" warning is read out by a screen reader as an error, and its "may
+  differ" line as a notice.
+- **A share count prints exactly as stored**, every decimal it carries and no trailing
+  zeros: on the investment register's security cell, holdings, the portfolio and gains
+  reports, the match picker and import warnings. It was rounded to 4 places, so a row could
+  show a count other than the one the editor opens.
+- **A tab still running 0.147.0 no longer fails when it opens a sale or a transfer of
+  shares.** Its lot preview read a reply that 0.147.1 had changed under it; the server now
+  answers that tab as before. Reloading the tab still gives it the new version
+  ([Upgrading from the app](#upgrading-from-the-app)).
+
+### For anything calling the API directly
+
+- **`GET /api/ledgers/{ledgerId}/accounts/{accountId}/securities/{securityId}/lots`** returns
+  the array of lots again, as before 0.147.1, unless asked with `detail=true`, which returns
+  `{ lots, mayDiffer }` as 0.147.1 did. `transfer`, `as_of` and `exclude_header_id` are
+  unchanged and apply to both. Asked with `as_of` for a sale, each lot's `unitCost` is the
+  FIFO walk's own, unrounded up to 28 significant digits, and can carry more than 12 places;
+  with `transfer=true` it is at 12, as a transfer moves it.
+- **A register row's `quantity` and `unitPrice` for a transfer of shares**, on
+  `GET /api/ledgers/{ledgerId}/transactions?account_id=` and the entries page, are the
+  transfer's total shares on that brokerage and their weighted average cost per share,
+  rounded half away from zero to the 12 places of the stored unit price, not the first lot's. The MCP `activity` tool's `quantity` and
+  `unitPrice` are the same figures.
+
+## Every change keeps later transfers of shares in step, chains included (0.147.3)
+
+Nothing to run by hand, and no migration: no row is rewritten on boot.
+
+### What changes
+
+- **Every change that moves what an account holds re-plans the later transfers of those
+  shares in the same save**, the cases 0.147.1 still left for the consistency check's
+  *Transfer lots* included:
+  - merging transactions, from either register, when the row kept is a trade, and when it is
+    itself a transfer of shares, which is planned again at the date it takes;
+  - bulk delete, bulk restore of hidden rows (a restored transfer of shares is planned again
+    too) and undoing an import;
+  - deleting, from a bank register, a row that a pending row edited into a trade was merged
+    into;
+  - merging one security into another;
+  - turning trade commission on or off for a brokerage;
+  - changing a brokerage's currency, which changes whether a transfer into or out of it is in
+    one currency, and so the cost its lots carry;
+  - the consistency check's *Category amounts* repair, when the line it corrects is a trade's
+    fee counted in its lots' cost;
+  - the consistency check's *Holdings currency* repair. Where a brokerage's currency was
+    changed under a release before 0.132.0, after its transfers of shares were planned, a
+    transfer planned between two currencies can stand between two in one once the holdings
+    account takes its brokerage's currency: the repair now re-plans it, so *Transfer lots*
+    does not list it afterwards.
+- **A chain is followed.** When a re-planned transfer brings other lots to its destination,
+  each later transfer out of the destination whose lots changed is re-planned too, and so on
+  down the chain, a transfer at the same moment included. *Transfer lots*' Repair follows the
+  chain of each transfer it re-plans the same way. A long chain is re-planned in one pass:
+  holdings, lots, realized gains and balances are worked out again once at the end of the
+  save rather than after each transfer, so a change at the start of a long history with many
+  later transfers takes seconds, not tens of seconds.
+- **Transfers already listed under *Transfer lots* stay listed** until their Repair runs, or
+  a later change re-plans them: a change re-plans only what comes after it. One between two
+  currencies that its Repair cannot price for want of an exchange rate stays listed and never
+  stops an unrelated change from saving, a currency change that puts it between two
+  currencies included.
+- **A change that would leave a later transfer between two currencies needing a rate that
+  is missing is not saved**, and says which rate, for which day, is missing, as saving the
+  transfer itself does. Add the rate, then save the change again.
+- **The *Category amounts* repair no longer fails whole for a missing rate.** When correcting
+  a trade's fee line would change a later transfer between two currencies that needs a
+  missing rate, the repair corrects every other line and lists that trade's line as not
+  repaired, naming the rate and its day. Add the rate and run the repair again.
+- **A brokerage that keeps its shares in another brokerage's holdings account** (a shape an
+  import can leave) no longer stops a change that re-plans one of its transfers with an error:
+  the transfer is re-planned from the brokerage it was entered on.
+- **The lot preview no longer counts the lots it shows.** The "Showing 10 of N lots, scroll
+  for more" line under the table is gone; the box is the same size, and its visible scrollbar
+  says there are more.
+
+### For anything calling the API directly
+
+- **A bulk delete, bulk restore, undo of an import, merge, bank delete, investment delete,
+  undo of an in-kind conversion, security merge, trade-commission switch, currency change or
+  holdings-currency repair** can now be refused with a 422 `rate-unavailable`, where 0.147.1
+  answered a delete and an undo with a 500 `balance-guard-refused`, when a later transfer it
+  must re-plan takes a lot with no exchange rate for its day between two currencies. The body
+  carries `rateUnavailable` (each missing rate and its day, as the investment writers'
+  refusal does) and `transferHeaderId`, the later transfer that needs it. Nothing is changed.
+  Creating or editing an investment row and firing an investment reminder answer that case
+  with `rate-unavailable` as before. An MCP write tool refused so answers an error whose text
+  starts `rate-unavailable:` and names the rates.
+- **`POST /api/ledgers/{ledgerId}/balances/consistency/category_amounts/repair`** answers
+  200 in that case, with each trade line it left in `notRepaired`, `reason`
+  `rate-unavailable` and `field` naming the missing rates.
+
+## Tiny imported trades no longer set prices (0.147.4)
+
+One migration (314). It changes a rule and **rewrites no price**: every price on your install
+is as it was after the upgrade. After upgrading, run Check consistency; Prices from trades may
+list prices set by very small trades. Repair removes or corrects them.
+
+### What changes
+
+- **An imported trade too small for its recorded figures to give its price no longer sets a
+  day's price.** The Moneydance import works a trade's price per share out from the amount and
+  the share count, and when the count is a few units in the last decimal place the security
+  keeps, or the amount is a few units in the last place of its currency, that arithmetic is
+  rounding: the price can be many times the security's real one, and every valuation from that
+  day to the next quote carried it. How small is judged from the places the figures were
+  recorded at, the security's share places and the currency's minor units, so a security kept
+  to many places, or a currency with three, is not read as coarse. Such a trade is still a trade
+  for holdings and cost basis; it just isn't a price.
+- **A trade you entered in Coffer, or one from a bank or brokerage file, is never affected.**
+  Its price is the one you typed or the file gave, not worked out from the amount, so it is
+  never too small to set a price.
+- **Prices from trades lists two kinds of price from before this release.**
+  - *A price set by a trade too small to set one*: the day's trades are all too small, and a
+    trade-set price stands on it. The row is named by the security, the account and the day,
+    says the price stored and that none is expected, and links to the security's page. Repair
+    removes it, so the day takes the security's previous price.
+  - *A price that disagrees with the day's last trade*: a real trade and a later tiny one on
+    the same day, where the tiny one's price won. This is listed as it was before, linking to
+    the real trade, and Repair writes the real trade's price.
+- **Nothing you entered or fetched is touched.** A price you entered by hand, or one from a
+  quote feed, outranks a trade and is never changed by the check or by Repair, on a day of tiny
+  trades or any other.
+- **Prices worth a look does not list them a second time.** A trade-set price on a day of tiny
+  trades is a finding under Prices from trades, not advice. A price whose trades have all been
+  deleted is still listed under Prices worth a look, as before.
+
+### For anything calling the API directly
+
+- The consistency report's `trade_prices` projection can carry a mismatch with `reason`
+  `extra`, `securityId` set and no `accountId` or `headerId`, `field` "price set by a trade too
+  small to set one", `stored` the price and `expected` 0. The trade-prices repair deletes the
+  `trade`-source price it names and no other source's.
+
+## Share decimals is a setting you choose (0.148.0)
+
+No migration, and nothing on your install changes by itself: every security keeps the share
+decimals it has, and every stored trade is as it was.
+
+### What changes
+
+- **Add security and Edit security have a "Share decimals" field.** It is the most decimal
+  places a share count of that security can have when you type it in a trade, from 0 to 12. A
+  new security starts at 4. You can change it on any security, one imported from Moneydance
+  included.
+- **A security with imported trades says what else the setting does.** Under the field: "Coffer
+  also uses this to judge this security's imported trades in Check consistency." That check
+  reads the setting to decide whether an imported trade is too small to set a price (0.147.4),
+  so changing it can change what Check consistency lists. It never changes a stored price or
+  trade; run Check consistency after changing it and Repair what it lists.
+- **The trade editor refuses a share count you type with more places than the security
+  allows.** The message names the security, says how many places it allows, and links to the
+  security's page, which opens in a new tab so what you have typed is kept; raise the setting
+  there and come back, and the message clears without retyping. Trailing zeros are not places. A
+  share count the editor works out itself, from the amount and the price, is not limited, and a
+  stored count you leave as it is saves as it is, whatever the setting now says; the limit applies
+  once you type a different count, or pick another security for it.
+- **The same limit applies everywhere a count is typed.** Creating or editing a trade in any
+  register or from the home screen's Review, accepting an imported row, creating or editing an
+  investment reminder, and posting a reminder with a count you changed all refuse it the same way.
+  Files and feeds are not limited: a bank or brokerage file, a feed and the Moneydance import keep
+  the counts they carry.
+- **Lowering the setting rewrites nothing.** A trade already stored with more places stays as it
+  is and still saves untouched.
+
+### For anything calling the API directly
+
+- A security's list and detail reads return `shareDecimals`; the detail also returns
+  `hasMoneydanceImportedTrades`. Create takes `shareDecimals` (default 4) and PATCH takes it
+  (omitted leaves it). A value that is not a whole number from 0 to 12 is refused with 422 and
+  the code `security-share-decimals-invalid`.
+- Creating or patching an investment transaction, or a reminder's template or occurrence,
+  with a `shares` count that has more places than the security's `shareDecimals` is refused with
+  422 and the code `investment-txn-shares-places-exceed-security`; the problem carries
+  `securityId`, `securityName` and `shareDecimals`. A PATCH that sends the stored count unchanged
+  passes. The request field `sharesDerived` (default false) says the count was worked out from
+  the amount and price, not typed, and is not limited; it is not stored. The MCP tools are
+  unchanged.
+
 ## Rollback
 
 **Schema migrations are not reversible, and retagging the image is not a rollback.**
 Older application code can violate constraints a newer migration added — as one
-example, migration 189 made `txn_headers.transacted_at` NOT NULL, and code that
-predates it does not populate that column, so inserts fail.
+example, migration 189 made `txn_headers.transacted_at` NOT NULL (until migration 305
+dropped it), and code that predated 189 did not populate that column, so its inserts
+failed.
 
 So the real rollback is: restore the backup you took, running the version it came
 from. Which is why the first step of this document is taking one.

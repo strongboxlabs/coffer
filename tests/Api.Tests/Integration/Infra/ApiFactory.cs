@@ -1,5 +1,10 @@
+using System.Diagnostics;
+using System.Globalization;
+
 using Coffer.Api.Auth;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
@@ -61,6 +66,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
     protected override IHost CreateHost(IHostBuilder builder)
     {
+        // From the host's build to its start returning: what a host costs before a test's
+        // first request (HostTimings). Measured only; nothing here depends on it.
+        var started = Stopwatch.GetTimestamp();
         var host = base.CreateHost(builder);
         try
         {
@@ -81,21 +89,32 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             finally { host.Dispose(); }
             throw;
         }
+        HostTimings.Booted(Stopwatch.GetElapsedTime(started));
         return host;
     }
 
+    /// <summary>1 once a dispose of this factory has begun: the framework's sync and async
+    /// disposes call each other, and only the outermost is timed (HostTimings).</summary>
+    private int _disposeTimed;
+
     public override async ValueTask DisposeAsync()
     {
+        var started = Stopwatch.GetTimestamp();
+        var outermost = Interlocked.Exchange(ref _disposeTimed, 1) == 0;
         Undisposed.TryRemove(this, out _);
         await base.DisposeAsync().ConfigureAwait(false);
         ReleaseProcessWideHolders();
+        if (outermost) HostTimings.Disposed(Stopwatch.GetElapsedTime(started));
     }
 
     protected override void Dispose(bool disposing)
     {
+        var started = Stopwatch.GetTimestamp();
+        var outermost = disposing && Interlocked.Exchange(ref _disposeTimed, 1) == 0;
         if (disposing) Undisposed.TryRemove(this, out _);
         base.Dispose(disposing);
         if (disposing) ReleaseProcessWideHolders();
+        if (outermost) HostTimings.Disposed(Stopwatch.GetElapsedTime(started));
     }
 
     /// <summary>
@@ -301,6 +320,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        _webHostConfigured = true;
+
         // Belt-and-suspenders: the env var above pinned env to Development
         // for Program.cs's eager read. UseEnvironment additionally signals
         // it via IWebHostBuilder for any host-time consumer.
@@ -363,6 +384,166 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
         {
             foreach (var apply in _serviceOverrides)
                 apply(services);
+
+            // After the overrides, so a test that replaces the job handlers keeps this one.
+            services.AddScoped<Coffer.Api.Scheduling.IScheduledJobHandler>(_ => new BootPassSignal(_bootPass));
+
+            // First of all startup filters, ahead of any a test adds: the endpoint sources are
+            // wrapped before any composite is made over them, and the first request is timed
+            // from the outermost middleware.
+            var endpointBuild = new SharedEndpointBuild();
+            services.AddSingleton(endpointBuild);
+            if (_sharedEndpointBuild)
+                services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter>(new SharedEndpointBuildStartupFilter(endpointBuild)));
+            services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter>(new FirstRequestTimer()));
         });
+    }
+
+    /// <summary>Off only for <c>SharedEndpointBuildTests</c>' production comparison.</summary>
+    private bool _sharedEndpointBuild = true;
+
+    /// <summary>Set once the host is being built, after which a setting read by
+    /// <see cref="ConfigureWebHost"/> no longer takes effect.</summary>
+    private bool _webHostConfigured;
+
+    /// <summary>
+    /// Host this factory without <see cref="SharedEndpointBuild"/>: its endpoints are built
+    /// as production builds them, once per reader. For the guard test's comparison only; every
+    /// other host shares one build. Throws once the host is built, when it would do nothing.
+    /// </summary>
+    internal ApiFactory WithoutSharedEndpointBuild()
+    {
+        if (_webHostConfigured)
+            throw new InvalidOperationException(
+                $"{nameof(WithoutSharedEndpointBuild)} was called after the host was built, so it would have no effect.");
+        _sharedEndpointBuild = false;
+        return this;
+    }
+
+    /// <summary>Set when this factory's host has finished its scheduler's first tick.</summary>
+    private readonly TaskCompletionSource _bootPass = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>How long <see cref="WaitForBootPassAsync"/> waits by default.</summary>
+    internal static readonly TimeSpan BootPassTimeout = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// Start the host if it has not started, then wait until its scheduler has finished the
+    /// tick it runs at start (see <see cref="BootPassSignal"/>), so nothing that tick writes
+    /// is still to come.
+    /// </summary>
+    /// <remarks>
+    /// The next tick is <see cref="Coffer.Api.Scheduling.SchedulerService.TickInterval"/>
+    /// away, so a test that waits first sets up and asserts on settled state for the rest of
+    /// its run. Fails the test, naming the cause, when the tick does not end within
+    /// <paramref name="timeout"/> (<see cref="BootPassTimeout"/> by default): a host whose
+    /// scheduler is not running never reports one.
+    /// </remarks>
+    public async Task WaitForBootPassAsync(TimeSpan? timeout = null)
+    {
+        _ = Services;
+        var limit = timeout ?? BootPassTimeout;
+        try
+        {
+            await _bootPass.Task.WaitAsync(limit).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new Xunit.Sdk.XunitException(
+                $"The test host's scheduler did not finish its first tick within {limit.TotalSeconds:0} s: "
+                + "it is not running, the tick is stuck, or the tick failed before it resolved its job handlers "
+                + "(SchedulerService.TickAsync; the host's log has the error).");
+        }
+    }
+}
+
+/// <summary>
+/// Times each host's first request, from its entry into the outermost middleware to its
+/// response, into <see cref="HostTimings"/>. That request pays what a host defers past its
+/// start: the routing middleware's endpoint read and route table, and the JIT of what the
+/// request runs.
+/// </summary>
+/// <remarks>Measured in the server's pipeline, not in a client handler: a test's client can
+/// come from <c>Server.CreateClient()</c>, which no factory hook sees, and the time between
+/// creating a client and sending on it is the test's, not the host's.</remarks>
+internal sealed class FirstRequestTimer : IStartupFilter
+{
+    private int _seen;
+
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (HttpContext context, RequestDelegate inner) =>
+        {
+            if (Interlocked.Exchange(ref _seen, 1) != 0)
+            {
+                await inner(context).ConfigureAwait(false);
+                return;
+            }
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                await inner(context).ConfigureAwait(false);
+            }
+            finally
+            {
+                HostTimings.FirstRequest(Stopwatch.GetElapsedTime(started));
+            }
+        });
+        next(app);
+    };
+}
+
+/// <summary>
+/// What this process's test hosts cost: how many <see cref="ApiFactory"/> hosts were booted and
+/// the seconds from each one's build to its start returning, how many hosts served a first
+/// request and the seconds those first requests took (<see cref="FirstRequestTimer"/>), and how
+/// many factories were disposed and the seconds that took. Summed across the process and
+/// written as one line at the end of the run (<see cref="PostgresFixture.DisposeAsync"/>), which
+/// scripts/ci-dotnet-shards.sh prints for each shard.
+/// </summary>
+/// <remarks>A measurement only: no test reads it, and recording never throws.</remarks>
+internal static class HostTimings
+{
+    /// <summary>The line's first words, which scripts/ci-dotnet-shards.sh looks for.</summary>
+    public const string Marker = "HOST TIMINGS:";
+
+    private static long _boots;
+    private static long _bootTicks;
+    private static long _firstRequests;
+    private static long _firstRequestTicks;
+    private static long _disposes;
+    private static long _disposeTicks;
+
+    public static void Booted(TimeSpan elapsed)
+    {
+        Interlocked.Increment(ref _boots);
+        Interlocked.Add(ref _bootTicks, elapsed.Ticks);
+    }
+
+    public static void FirstRequest(TimeSpan elapsed)
+    {
+        Interlocked.Increment(ref _firstRequests);
+        Interlocked.Add(ref _firstRequestTicks, elapsed.Ticks);
+    }
+
+    public static void Disposed(TimeSpan elapsed)
+    {
+        Interlocked.Increment(ref _disposes);
+        Interlocked.Add(ref _disposeTicks, elapsed.Ticks);
+    }
+
+    /// <summary>The process's line: counts, total seconds and the mean in milliseconds.</summary>
+    public static string Summary()
+    {
+        var boots = Interlocked.Read(ref _boots);
+        var boot = TimeSpan.FromTicks(Interlocked.Read(ref _bootTicks));
+        var firsts = Interlocked.Read(ref _firstRequests);
+        var first = TimeSpan.FromTicks(Interlocked.Read(ref _firstRequestTicks));
+        var disposes = Interlocked.Read(ref _disposes);
+        var dispose = TimeSpan.FromTicks(Interlocked.Read(ref _disposeTicks));
+        var bootMean = boots == 0 ? 0 : boot.TotalMilliseconds / boots;
+        var firstMean = firsts == 0 ? 0 : first.TotalMilliseconds / firsts;
+        var disposeMean = disposes == 0 ? 0 : dispose.TotalMilliseconds / disposes;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{Marker} boots={boots} boot_s={boot.TotalSeconds:F1} boot_mean_ms={bootMean:F0} first_requests={firsts} first_request_s={first.TotalSeconds:F1} first_request_mean_ms={firstMean:F0} disposes={disposes} dispose_s={dispose.TotalSeconds:F1} dispose_mean_ms={disposeMean:F0}");
     }
 }

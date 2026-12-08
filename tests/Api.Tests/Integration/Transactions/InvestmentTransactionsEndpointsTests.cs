@@ -362,7 +362,6 @@ public sealed class InvestmentTransactionsEndpointsTests : DatabaseTest
             feedRow.ProviderKey = "simplefin";
             feedRow.Payee = "YOU BOUGHT ACME INDEX FUND S&P 500 ETF (ETFA) Cash";
             feedRow.PostedAt = new DateTime(2026, 5, 22, 12, 0, 0, DateTimeKind.Utc);
-            feedRow.TransactedAt = new DateTime(2026, 5, 22, 12, 0, 0, DateTimeKind.Utc);
             feedRow.IsPending = false;
             feedRow.NeedsReview = true;
             feedRow.IngestActionHint = "buy";
@@ -469,7 +468,6 @@ public sealed class InvestmentTransactionsEndpointsTests : DatabaseTest
             feedRow.ProviderKey = "simplefin";      // feed-imported
             feedRow.Payee = "ACME BALANCED FUND CL A";
             feedRow.PostedAt = new DateTime(2026, 5, 22, 12, 0, 0, DateTimeKind.Utc);
-            feedRow.TransactedAt = new DateTime(2026, 5, 22, 12, 0, 0, DateTimeKind.Utc);
             feedRow.NeedsReview = true;
             // NOTE: NO ingest_action_hint — classifier didn't match.
             db.TxnHeaders.Add(feedRow);
@@ -539,7 +537,6 @@ public sealed class InvestmentTransactionsEndpointsTests : DatabaseTest
             var header = TxnHeaderRow.NewTransaction(bankHeaderId, seed.Ledger.LedgerId, seed.BrokerageId);
             header.Payee = "Coffee shop";
             header.PostedAt = new DateTime(2026, 5, 22, 12, 0, 0, DateTimeKind.Utc);
-            header.TransactedAt = new DateTime(2026, 5, 22, 12, 0, 0, DateTimeKind.Utc);
             // NOTE: NO ingest_action_hint set.
             db.TxnHeaders.Add(header);
             db.TxnLegs.Add(new TxnLegRow
@@ -877,30 +874,89 @@ public sealed class InvestmentTransactionsEndpointsTests : DatabaseTest
 
     // ---------- GET lots ----------
 
-    [Fact]
-    public async Task Get_lots_returns_open_lots_ordered_ascending_by_acquired_at()
+    /// <summary>Two open lots at a boundary magnitude (engineering standards 5.2.1): a
+    /// fractional count at a twelve-place unit cost, each read back exactly as stored, and
+    /// as text a JavaScript number carries exactly, so the lot preview sums and multiplies
+    /// what was stored.</summary>
+    private async Task<(Guid Older, Guid Newer, decimal OlderQty, decimal NewerQty, decimal OlderCost, decimal NewerCost)>
+        SeedTwoLotsAsync(InvestmentSeed seed, Boundary.Position p)
+    {
+        var olderQty = p.Quantity * 5m;
+        var newerQty = p.Quantity * 2.5m;
+        var olderCost = p.BuyPrice + 0.000123456789m;
+        var newerCost = p.SellPrice + 0.000987654321m;
+        var older = await SeedOpenLotAsync(seed,
+            quantity: olderQty, unitCost: olderCost,
+            acquiredAt: new DateTime(2023, 1, 15, 0, 0, 0, DateTimeKind.Utc));
+        var newer = await SeedOpenLotAsync(seed,
+            quantity: newerQty, unitCost: newerCost,
+            acquiredAt: new DateTime(2024, 6, 10, 0, 0, 0, DateTimeKind.Utc));
+        return (older, newer, olderQty, newerQty, olderCost, newerCost);
+    }
+
+    /// <summary>A lot's figure as the reply's text: the decimal stored, and one a double
+    /// reads back as the same decimal.</summary>
+    private static decimal ExactFigure(JsonElement e)
+    {
+        var raw = e.GetRawText();
+        var value = decimal.Parse(raw, System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Equal(value, (decimal)double.Parse(raw, System.Globalization.CultureInfo.InvariantCulture));
+        return value;
+    }
+
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Get_lots_returns_open_lots_ordered_ascending_by_acquired_at(Boundary.Position p)
     {
         var seed = await SeedAsync();
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, seed.Ledger);
 
-        var older = await SeedOpenLotAsync(seed,
-            quantity: 50m, unitCost: 600m,
-            acquiredAt: new DateTime(2023, 1, 15, 0, 0, 0, DateTimeKind.Utc));
-        var newer = await SeedOpenLotAsync(seed,
-            quantity: 25m, unitCost: 650m,
-            acquiredAt: new DateTime(2024, 6, 10, 0, 0, 0, DateTimeKind.Utc));
+        var (older, newer, olderQty, newerQty, olderCost, newerCost) = await SeedTwoLotsAsync(seed, p);
 
-        var response = await client.GetAsync(
-            $"/api/ledgers/{seed.Ledger.LedgerId}/accounts/{seed.BrokerageId}/securities/{seed.SecurityId}/lots");
+        var url = $"/api/ledgers/{seed.Ledger.LedgerId}/accounts/{seed.BrokerageId}/securities/{seed.SecurityId}/lots";
+
+        // Opted in: the lots with mayDiffer.
+        var response = await client.GetAsync($"{url}?detail=true");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.False(doc.RootElement.GetProperty("mayDiffer").GetBoolean());
+        var lots = doc.RootElement.GetProperty("lots").EnumerateArray().ToList();
+        Assert.Equal(2, lots.Count);
+        // Oldest first, each exactly as stored.
+        Assert.Equal(older, lots[0].GetProperty("lotId").GetGuid());
+        Assert.Equal(newer, lots[1].GetProperty("lotId").GetGuid());
+        Assert.Equal((olderQty, olderCost),
+            (ExactFigure(lots[0].GetProperty("quantity")), ExactFigure(lots[0].GetProperty("unitCost"))));
+        Assert.Equal((newerQty, newerCost),
+            (ExactFigure(lots[1].GetProperty("quantity")), ExactFigure(lots[1].GetProperty("unitCost"))));
+    }
 
-        var lots = await response.Content.ReadFromJsonAsync<InvestmentLotDto[]>();
-        Assert.NotNull(lots);
-        Assert.Equal(2, lots!.Length);
-        // Oldest first.
-        Assert.Equal(older, lots[0].LotId);
-        Assert.Equal(newer, lots[1].LotId);
+    /// <summary>
+    /// Without the opt-in the reply is the plain array it was before mayDiffer, so an app
+    /// left open across an upgrade keeps reading it (ADR-0119 D14).
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Get_lots_without_the_opt_in_answers_the_plain_array(Boundary.Position p)
+    {
+        var seed = await SeedAsync();
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, seed.Ledger);
+
+        var (older, newer, olderQty, newerQty, _, _) = await SeedTwoLotsAsync(seed, p);
+        var url = $"/api/ledgers/{seed.Ledger.LedgerId}/accounts/{seed.BrokerageId}/securities/{seed.SecurityId}/lots";
+
+        foreach (var query in new[] { "", "?transfer=true", "?detail=false" })
+        {
+            var response = await client.GetAsync(url + query);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(JsonValueKind.Array, doc.RootElement.ValueKind);
+            var lots = doc.RootElement.Deserialize<List<InvestmentLotDto>>(JsonSerializerOptions.Web)!;
+            Assert.Equal([older, newer], lots.Select(l => l.LotId));
+            Assert.Equal([olderQty, newerQty], lots.Select(l => l.Quantity));
+        }
     }
 
     [Fact]
@@ -1170,9 +1226,11 @@ public sealed class InvestmentTransactionsEndpointsTests : DatabaseTest
         var header = TxnHeaderRow.NewTransaction(headerId, seed.Ledger.LedgerId, seed.BrokerageId);
         header.Action = "buy";
         header.PostedAt = asOf;
-        header.TransactedAt = asOf;
         db.TxnHeaders.Add(header);
         var legId = Guid.NewGuid();
+        // The cost at the brokerage's places, as every writer stores it (ADR-0114 D15): a
+        // fractional count at a twelve-place unit cost has a product finer than a cent.
+        var cost = CurrencyMinorUnits.RoundAwayFromZero(quantity * unitCost, "USD");
         db.TxnLegs.Add(new TxnLegRow
         {
             Id = legId,
@@ -1180,7 +1238,7 @@ public sealed class InvestmentTransactionsEndpointsTests : DatabaseTest
             LedgerId = seed.Ledger.LedgerId,
             AccountId = seed.HoldingsId,
             PostingIndex = 0,
-            Amount = quantity * unitCost,
+            Amount = cost,
             SecurityId = seed.SecurityId,
             Quantity = quantity,
             UnitPrice = unitCost,
@@ -1194,7 +1252,7 @@ public sealed class InvestmentTransactionsEndpointsTests : DatabaseTest
             LedgerId = seed.Ledger.LedgerId,
             AccountId = seed.BrokerageId,
             PostingIndex = 0,
-            Amount = -quantity * unitCost,
+            Amount = -cost,
             PostingRole = "security",
             CreatedAt = DateTime.UtcNow,
         });

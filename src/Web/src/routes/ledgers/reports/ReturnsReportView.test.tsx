@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from '@tanstack/react-router';
 
-import { stubFetch, type FetchStub } from '@/lib/annotations/fetchStub';
+import { problem, stubFetch, type FetchStub } from '@/lib/annotations/fetchStub';
 import type { RateUnavailable } from '@/lib/types';
 import type { ReturnsReason, ReturnsSeries, ReturnsSeriesPoint, ReturnsSeriesResult } from '@/types/report';
 
@@ -47,7 +47,7 @@ function seriesOf(
             benchmarkRateUnavailable: [],
         };
     });
-    return { scope, accountId: id, accountName: name, currencyCode: currency, points };
+    return { scope, accountIds: null, accountId: id, accountName: name, currencyCode: currency, points };
 }
 
 const LEDGER_SERIES = seriesOf('ledger', null, null, 'USD', [
@@ -79,7 +79,7 @@ const STEADY = seriesOf('account', 'Brokerage B', 'acct-b', 'EUR', [
 function resultOf(series: ReturnsSeries[]): ReturnsSeriesResult {
     return {
         from: '2026-01-01T00:00:00Z', to: '2026-06-30T00:00:00Z', interval: 'month', series, benchmark: null,
-        computedAt: '2026-07-01T00:00:00Z', engineVersion: 'test',
+        computedAt: '2026-07-01T00:00:00Z', engineVersion: 'test', summary: null,
     };
 }
 
@@ -119,6 +119,8 @@ const legendEntry = (figure: Element, name: string) => [...figure.querySelectorA
     .find((e) => e.textContent?.includes(name))!;
 const legendValue = (figure: Element, name: string) =>
     legendEntry(figure, name).querySelector('[data-legend-value]')!.textContent;
+/** A table row's cells in column order: the period end that heads the row, then its figures. */
+const cellsOf = (row: HTMLElement) => [within(row).getByRole('rowheader'), ...within(row).getAllByRole('cell')];
 /** The value axis's tick labels, top to bottom (ValueAxis: one hidden rule per tick). */
 const valueAxisLabels = (figure: Element) => [...figure.querySelectorAll('div[aria-hidden].border-t > span')]
     .map((s) => s.textContent ?? '');
@@ -130,7 +132,9 @@ describe('the Returns view: the request', () => {
 
         const q = lastQuery(stub);
         expect(q.get('interval')).toBe('month');
-        expect(q.get('includeAccounts')).toBe('true');
+        // Absent, Show each account is off (ADR-0118); the old key is never sent.
+        expect(q.get('showEachAccount')).toBe('false');
+        expect(q.has('includeAccounts')).toBe(false);
         expect(q.get('today')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         // Since inception: no window parameters at all.
         expect(q.has('windowCount')).toBe(false);
@@ -147,8 +151,10 @@ describe('the Returns view: the request', () => {
 
         const q = lastQuery(stub);
         expect(q.get('interval')).toBe('quarter');
-        expect(q.get('accountId')).toBe('acct-a');
-        expect(q.get('includeAccounts')).toBe('false');
+        // An old link's one account is the one-account list (ADR-0118).
+        expect(q.getAll('accountIds')).toEqual(['acct-a']);
+        expect(q.get('showEachAccount')).toBe('false');
+        expect(q.has('accountId')).toBe(false);
         expect(q.get('dateMode')).toBe('Sliding');
         expect(q.get('windowCount')).toBe('3');
         expect(q.get('windowUnit')).toBe('Year');
@@ -167,24 +173,30 @@ describe('the Returns view: the request', () => {
         expect(screen.getByRole('button', { name: 'Since inception' })).toBeInTheDocument();
     });
 
-    it('lists the investment accounts, and not the others, in the accounts selector', async () => {
+    it('has no accounts selector: the Filter offers the investment accounts, and not the others', async () => {
+        const user = userEvent.setup();
         renderReturns('kind=returns', resultOf([LEDGER_SERIES]));
-        const select = await screen.findByLabelText('Accounts');
-        await screen.findByRole('option', { name: 'Brokerage A' });
+        await screen.findByRole('img');
+        expect(screen.queryByLabelText('Accounts')).toBeNull();
 
-        expect(within(select).getAllByRole('option').map((o) => o.textContent))
-            .toEqual(['All, plus each', 'All accounts', 'Brokerage A', 'Brokerage B']);
+        await user.click(screen.getByRole('button', { name: 'Filter' }));
+        await user.click(within(screen.getByRole('group', { name: 'Filters' })).getByRole('searchbox', { name: 'Search accounts' }));
+        expect(screen.getByRole('checkbox', { name: /^Brokerage A/ })).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: /^Brokerage B/ })).toBeInTheDocument();
+        expect(screen.queryByRole('checkbox', { name: /^Checking/ })).toBeNull();
     });
 
-    it('choosing an account asks for that account alone', async () => {
+    it('choosing an account in the Filter asks for that account alone', async () => {
         const user = userEvent.setup();
         const stub = renderReturns('kind=returns', resultOf([LEDGER_SERIES, GAPPED]));
-        await screen.findByRole('option', { name: 'Brokerage A' });
+        await screen.findByRole('img');
 
-        await user.selectOptions(screen.getByLabelText('Accounts'), 'acct-a');
+        await user.click(screen.getByRole('button', { name: 'Filter' }));
+        await user.click(within(screen.getByRole('group', { name: 'Filters' })).getByRole('searchbox', { name: 'Search accounts' }));
+        await user.click(screen.getByRole('checkbox', { name: /^Brokerage A/ }));
 
-        await waitFor(() => expect(lastQuery(stub).get('accountId')).toBe('acct-a'));
-        expect(lastQuery(stub).get('includeAccounts')).toBe('false');
+        await waitFor(() => expect(lastQuery(stub).getAll('accountIds')).toEqual(['acct-a']));
+        expect(lastQuery(stub).get('showEachAccount')).toBe('false');
     });
 });
 
@@ -267,6 +279,21 @@ describe('the Returns view: the index chart', () => {
 
         expect(await screen.findByText('No invested balance in this window')).toBeInTheDocument();
     });
+
+    it.each(['chart', 'table'])(
+        'says nothing is in the range, with no summary strip, when the line has no point (a range after today, ADR-0118 D2): %s',
+        async (view) => {
+            const none: ReturnsSeries = { ...seriesOf('ledger', null, null, 'USD', []), points: [] };
+            renderReturns(`kind=returns&view=${view}&dateMode=Static&from=2027-01-01T00:00:00Z`, resultOf([none]));
+
+            expect(await screen.findByText('Nothing in this range. Widen the range.')).toBeInTheDocument();
+            expect(screen.queryByText('No invested balance in this window')).toBeNull();
+            expect(screen.queryByRole('group', { name: 'Summary of the range' })).toBeNull();
+            expect(screen.queryByText('Start value')).toBeNull();
+            expect(screen.queryByRole('img')).toBeNull();
+            expect(screen.queryByRole('table')).toBeNull();
+        },
+    );
 });
 
 describe('the Returns view: the gain chart', () => {
@@ -322,7 +349,7 @@ describe('the Returns view: visual fixes', () => {
 
         const table = await screen.findByRole('table');
         const rows = within(table).getAllByRole('row');
-        const first = within(rows[1]!).getAllByRole('cell');
+        const first = cellsOf(rows[1]!);
         // Date, the figures, and the short reason never wrap; only the Note may.
         for (const i of [0, 1, 2, 3, 4, 5]) expect(first[i]!.className, `cell ${i}`).toContain('whitespace-nowrap');
         expect(first[6]!.className).not.toContain('whitespace-nowrap');
@@ -393,6 +420,32 @@ describe('the Returns view: lighting a line', () => {
 
         fireEvent.mouseOut(entry);
         for (const key of ['ledger', 'acct:acct-a', 'acct:acct-b']) expect(lit(figure, key)).toBe(true);
+    });
+
+    it('lights a line from the keyboard as hovering does: focus on its entry lights it, leaving lets go', async () => {
+        const user = userEvent.setup();
+        renderReturns('kind=returns', resultOf([LEDGER_SERIES, GAPPED, STEADY]));
+        const figure = (await screen.findByRole('img', { name: /Ledger time-weighted return index/ })).closest('figure')!;
+
+        const entry = legendEntry(figure, 'Brokerage A') as HTMLElement;
+        act(() => entry.focus());
+        expect(entry).toHaveFocus();
+        expect(lit(figure, 'acct:acct-a')).toBe(true);
+        expect(lit(figure, 'ledger')).toBe(false);
+        expect(lit(figure, 'acct:acct-b')).toBe(false);
+        expect(figure.querySelector('[data-lit-copy="acct:acct-a"]')).toBeInTheDocument();
+        expect(legendEntry(figure, 'Brokerage B')).toHaveClass('opacity-40');
+        expect(entry).not.toHaveClass('opacity-40');
+
+        // The next entry is the next stop, and the light moves with focus.
+        await user.tab();
+        expect(legendEntry(figure, 'Brokerage B')).toHaveFocus();
+        expect(lit(figure, 'acct:acct-b')).toBe(true);
+        expect(lit(figure, 'acct:acct-a')).toBe(false);
+
+        act(() => (document.activeElement as HTMLElement).blur());
+        for (const key of ['ledger', 'acct:acct-a', 'acct:acct-b']) expect(lit(figure, key)).toBe(true);
+        expect(figure.querySelector('[data-lit-copy]')).toBeNull();
     });
 
     it('lights a line under the pointer, with its legend entry, and names the nearest period end and its value', async () => {
@@ -486,21 +539,21 @@ describe('the Returns view: the table', () => {
         // Header, then six period ends.
         expect(rows).toHaveLength(7);
 
-        const first = within(rows[1]!).getAllByRole('cell').map((c) => c.textContent);
+        const first = cellsOf(rows[1]!).map((c) => c.textContent);
         expect(first[0]).toBe('2026-01-31');
         expect(first.slice(1, 4)).toEqual(['—', '—', '—']);
         expect(first[5]).toBe('under a year covered');
         expect(first[6]).toBe('Nothing is invested yet, so there is no return to measure.');
 
-        const second = within(rows[2]!).getAllByRole('cell').map((c) => c.textContent);
+        const second = cellsOf(rows[2]!).map((c) => c.textContent);
         expect(second.slice(0, 4)).toEqual(['2026-02-28', '100.0', '—', '60']);
         expect(second[6]).toBe('First invested point.');
 
-        const third = within(rows[3]!).getAllByRole('cell').map((c) => c.textContent);
+        const third = cellsOf(rows[3]!).map((c) => c.textContent);
         expect(third.slice(1, 3)).toEqual(['104.0', '+4.0%']);
 
         // A year that opened invested: its money-weighted rate shows, not a reason.
-        const last = within(rows[6]!).getAllByRole('cell').map((c) => c.textContent);
+        const last = cellsOf(rows[6]!).map((c) => c.textContent);
         expect([...last.slice(1, 4), last[5]]).toEqual(['112.4', '+2.2%', '180', '7.1%']);
     });
 
@@ -532,16 +585,16 @@ describe('the Returns view: the table', () => {
         renderReturns('kind=returns&view=table', resultOf([LEDGER_SERIES, STEADY]));
 
         const table = await screen.findByRole('table');
-        const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent);
-        const named = heads.filter((h) => h !== 'All accounts (ledger)' && !h?.startsWith('Brokerage'));
+        // The series headings head rows, not columns, so these are the columns alone.
+        const named = within(table).getAllByRole('columnheader').map((h) => h.textContent);
         expect(named).toEqual(['Period end', 'Index', 'Period return', 'Days covered', 'Gain', 'Money-weighted, 12 mo', 'Note']);
 
         const gainCol = named.indexOf('Gain');
         const rowFor = (end: string, nth: number) => within(table).getAllByRole('row')
             .filter((r) => r.textContent?.startsWith(end))[nth]!;
         // Ledger is first in the table, the euro account second; both end on 2026-06-30.
-        const ledgerLast = within(rowFor('2026-06-30', 0)).getAllByRole('cell')[gainCol]!;
-        const euroLast = within(rowFor('2026-06-30', 1)).getAllByRole('cell')[gainCol]!;
+        const ledgerLast = cellsOf(rowFor('2026-06-30', 0))[gainCol]!;
+        const euroLast = cellsOf(rowFor('2026-06-30', 1))[gainCol]!;
         expect(ledgerLast.textContent).toBe('$1,240.00');
         expect(euroLast.textContent).toBe('€460.00');
     });
@@ -550,7 +603,7 @@ describe('the Returns view: the table', () => {
         renderReturns('kind=returns&view=table', resultOf([LEDGER_SERIES]));
 
         const table = await screen.findByRole('table');
-        const cell = within(within(table).getAllByRole('row')[1]!).getAllByRole('cell')[4]!;
+        const cell = cellsOf(within(table).getAllByRole('row')[1]!)[4]!;
         expect(cell.textContent).toBe('—No invested balance at this point; the index resumes from its last value when money returns.');
         expect(cell).toHaveAttribute('title', 'No invested balance at this point; the index resumes from its last value when money returns.');
     });
@@ -563,7 +616,7 @@ describe('the Returns view: the table', () => {
         renderReturns('kind=returns&view=table', resultOf([one]));
 
         const table = await screen.findByRole('table');
-        const cells = within(within(table).getAllByRole('row')[2]!).getAllByRole('cell').map((c) => c.textContent);
+        const cells = cellsOf(within(table).getAllByRole('row')[2]!).map((c) => c.textContent);
         // seriesOf derives periodReturn as the index ratio less one (a fraction, up to float noise).
         expect(cells[2]).toBe('+3.4%');
         expect(cells[5]).toBe('7.1%');
@@ -575,10 +628,10 @@ describe('the Returns view: the table', () => {
 
         const table = await screen.findByRole('table');
         const rows = within(table).getAllByRole('row');
-        const resumed = within(rows[5]!).getAllByRole('cell').map((c) => c.textContent);
+        const resumed = cellsOf(rows[5]!).map((c) => c.textContent);
         expect(resumed[0]).toBe('2026-05-31');
         expect(resumed[6]).toContain('Resumes after a gap');
-        const stopped = within(rows[3]!).getAllByRole('cell').map((c) => c.textContent);
+        const stopped = cellsOf(rows[3]!).map((c) => c.textContent);
         expect(stopped[1]).toBe('—');
         expect(stopped[6]).toBe('No invested balance at this point; the index resumes from its last value when money returns.');
     });
@@ -602,6 +655,83 @@ describe('the Returns view: the table', () => {
         await user.click(screen.getByRole('button', { name: 'Table' }));
 
         expect(await screen.findByRole('table')).toBeInTheDocument();
+    });
+});
+
+describe('the Returns view: the Export menu', () => {
+    // A failed export is of the question it was asked for. Once the reader asks another,
+    // the menu no longer says it.
+    it('drops a failed table export once the question changes', async () => {
+        const user = userEvent.setup();
+        vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        const stub = renderReturns('kind=returns', resultOf([LEDGER_SERIES]));
+        await screen.findByRole('img', { name: /Ledger time-weighted return index/ });
+        // The quarterly read is held, then refused; every other answers.
+        let refuse: (() => void) | null = null;
+        stub.on('GET', /\/reports\/returns-series$/, (call: { search: URLSearchParams }) => (
+            call.search.get('interval') === 'quarter'
+                ? new Promise((resolve) => {
+                    refuse = () => resolve(problem(422, 'Ledger not found or not visible to this user.', 'ledger-not-visible'));
+                })
+                : resultOf([LEDGER_SERIES])));
+        const menuAlert = () => screen.queryAllByRole('alert')
+            .find((a) => a.parentElement?.contains(screen.getByRole('button', { name: 'Export' })));
+
+        // While the quarterly read runs, the table's file waits on it, and is refused with it.
+        await user.selectOptions(screen.getByLabelText('Period'), 'Quarter');
+        await waitFor(() => expect(lastQuery(stub).get('interval')).toBe('quarter'));
+        await user.click(screen.getByRole('button', { name: 'Export' }));
+        await user.click(within(screen.getByRole('menu', { name: 'Export' })).getByRole('menuitem', { name: 'Table as CSV' }));
+        act(() => refuse!());
+        await waitFor(() => expect(menuAlert()).toHaveTextContent('Ledger not found or not visible to this user.'));
+
+        await user.selectOptions(screen.getByLabelText('Period'), 'Year');
+
+        await waitFor(() => expect(lastQuery(stub).get('interval')).toBe('year'));
+        expect(await screen.findByRole('img', { name: /Ledger time-weighted return index/ })).toBeInTheDocument();
+        expect(menuAlert()).toBeUndefined();
+    });
+
+    // An export holds the button until it settles, whatever changes on screen meanwhile,
+    // so one press is one file. Its failure is of the question it was asked of: one that
+    // arrives once the reader has asked another is not said.
+    it('keeps the Export button busy across a change of question until the file settles, and does not say a failure of the question left', async () => {
+        const user = userEvent.setup();
+        vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        const stub = renderReturns('kind=returns', resultOf([LEDGER_SERIES]));
+        await screen.findByRole('img', { name: /Ledger time-weighted return index/ });
+        // The quarterly read is held, then refused; every other answers.
+        let refuse: (() => void) | null = null;
+        stub.on('GET', /\/reports\/returns-series$/, (call: { search: URLSearchParams }) => (
+            call.search.get('interval') === 'quarter'
+                ? new Promise((resolve) => {
+                    refuse = () => resolve(problem(422, 'Ledger not found or not visible to this user.', 'ledger-not-visible'));
+                })
+                : resultOf([LEDGER_SERIES])));
+        const exportButton = () => screen.getByRole('button', { name: 'Export' });
+        const menuAlert = () => screen.queryAllByRole('alert').find((a) => a.parentElement?.contains(exportButton()));
+
+        // The table's file waits on the quarterly read.
+        await user.selectOptions(screen.getByLabelText('Period'), 'Quarter');
+        await waitFor(() => expect(lastQuery(stub).get('interval')).toBe('quarter'));
+        await user.click(exportButton());
+        await user.click(within(screen.getByRole('menu', { name: 'Export' })).getByRole('menuitem', { name: 'Table as CSV' }));
+        await waitFor(() => expect(exportButton()).toHaveAttribute('aria-busy', 'true'));
+
+        await user.selectOptions(screen.getByLabelText('Period'), 'Year');
+        await waitFor(() => expect(lastQuery(stub).get('interval')).toBe('year'));
+        expect(await screen.findByRole('img', { name: /Ledger time-weighted return index/ })).toBeInTheDocument();
+
+        // The first file is still waiting: the button is held, and a press opens nothing.
+        expect(exportButton()).toHaveAttribute('aria-busy', 'true');
+        expect(exportButton()).toHaveAttribute('aria-disabled', 'true');
+        await user.click(exportButton());
+        expect(screen.queryByRole('menu', { name: 'Export' })).toBeNull();
+
+        act(() => refuse!());
+        await waitFor(() => expect(exportButton()).not.toHaveAttribute('aria-busy'));
+        // The failure was of the quarterly question; the yearly one is on screen.
+        expect(menuAlert()).toBeUndefined();
     });
 });
 

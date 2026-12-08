@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Domain.Annotations;
 using Coffer.Domain.Investment;
 using Coffer.Domain.Money;
@@ -58,7 +59,7 @@ namespace Coffer.Api.Db.Repositories;
 /// writers of one ledger take turns. Approving writes only <c>needs_review</c>, which
 /// no recompute reads, and takes no lock.</para>
 /// </remarks>
-public sealed class InvestmentTransactionsRepository
+public sealed partial class InvestmentTransactionsRepository
 {
     private readonly AppDbContext _db;
     private readonly TimeProvider _clock;
@@ -134,26 +135,42 @@ public sealed class InvestmentTransactionsRepository
         // acquisition day has no derived rate (ADR-0114 D13). Its FailureDetail names
         // each missing stored leg and its day.
         RateUnavailable,
+        // A typed or changed share count with more decimal places than the security's
+        // share_decimals (ADR-0120). Its FailureDetail names the security and its places.
+        SharesPlacesExceedSecurity,
     }
 
     /// <summary>
-    /// What a refusal names beyond its <see cref="CreateFailure"/> code, for the two
+    /// What a refusal names beyond its <see cref="CreateFailure"/> code, for the three
     /// refusals whose reason is data: the currency and request field of
-    /// <see cref="CreateFailure.AmountPlacesExceedCurrency"/> (ADR-0114 D15), and each
-    /// missing stored leg of <see cref="CreateFailure.RateUnavailable"/> (ADR-0114 D13).
+    /// <see cref="CreateFailure.AmountPlacesExceedCurrency"/> (ADR-0114 D15), each
+    /// missing stored leg of <see cref="CreateFailure.RateUnavailable"/> (ADR-0114 D13),
+    /// and the security and places of <see cref="CreateFailure.SharesPlacesExceedSecurity"/>
+    /// (ADR-0120).
     /// </summary>
     /// <param name="CurrencyCode">The currency the refused figure lands in.</param>
     /// <param name="Field">The request field's wire name.</param>
     /// <param name="MissingRates">Each missing stored leg, in the direction it is stored
     /// (account currency into the reporting currency), with its day.</param>
+    /// <param name="SecurityId">The security whose places the share count exceeds.</param>
+    /// <param name="SecurityName">Its name.</param>
+    /// <param name="ShareDecimals">The places it allows.</param>
     public sealed record FailureDetail(
         string? CurrencyCode = null,
         string? Field = null,
-        IReadOnlyList<RateUnavailable>? MissingRates = null)
+        IReadOnlyList<RateUnavailable>? MissingRates = null,
+        Guid? SecurityId = null,
+        string? SecurityName = null,
+        int? ShareDecimals = null)
     {
         /// <summary>The places refusal of a figure in <paramref name="currencyCode"/> sent
         /// as <paramref name="field"/>.</summary>
         public static FailureDetail Places(string currencyCode, string field) => new(currencyCode, field);
+
+        /// <summary>The places refusal of a share count of the security
+        /// <paramref name="securityId"/>, which allows <paramref name="shareDecimals"/>.</summary>
+        public static FailureDetail ForShares(Guid securityId, string securityName, int shareDecimals) =>
+            new(Field: "shares", SecurityId: securityId, SecurityName: securityName, ShareDecimals: shareDecimals);
     }
 
     /// <summary>
@@ -277,15 +294,24 @@ public sealed class InvestmentTransactionsRepository
         // stamped to its series + slot. Null = a normal live investment create.
         Guid? recurringTransactionId = null,
         DateOnly? occurrenceDate = null,
-        // Bypass the inactive-account gate. Only convert_in_kind_transfer
-        // sets this (a historical correction on since-closed accounts); every live
-        // create keeps the guard. See ValidateAndResolveAsync.
-        bool allowInactiveAccounts = false,
+        // The accounts the write may post to while they are inactive: the in-kind
+        // conversion passes the accounts its originals already sit on, so nothing new
+        // lands on a closed account (ADR-0065 D4 amended). Null gates every account, as
+        // every other create does. See ValidateAndResolveAsync.
+        IReadOnlySet<Guid>? alreadyPresent = null,
         CancellationToken cancellationToken = default,
         // The event's notes when they come from somewhere other than the body: the
         // in-kind transfer that replaces a sell and a buy joins theirs. Given the
         // event's shape; null plans the body's memo and tags.
-        Func<TxnShape, AnnotationPlan<Guid>>? notesFor = null)
+        Func<TxnShape, AnnotationPlan<Guid>>? notesFor = null,
+        // The new header's id, when the caller must know it before the write (the
+        // in-kind conversion declares it to the balance guard). Null makes one.
+        Guid? headerIdOverride = null,
+        // The header whose legs hold the share counts the body may resend without the
+        // places rule judging them (ADR-0120): a reminder fire passes its template, whose
+        // saved count was accepted when it was saved. Only the counts; the body's amounts
+        // stay checked as typed. Null judges every typed count.
+        Guid? sharesStoredOn = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -297,34 +323,57 @@ public sealed class InvestmentTransactionsRepository
         // which took it first, this does nothing and the caller commits; a refusal
         // returns without committing, so in both cases nothing is kept.
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        // Made first: a new transfer of shares stands among the transfers at its instant by
+        // its id.
+        var headerId = headerIdOverride ?? Guid.NewGuid();
+        // A row of shares changes the lots every later transfer of the same shares out of
+        // the accounts it touches should hold, from its place in the walk on: each is
+        // re-planned after the write, its basis free, and so is each later transfer out of
+        // their destinations that their re-planned arrivals change (ADR-0119 D13).
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                await WalkPlaces.OfRequestAsync(_db, ledgerId, request, headerId, cancellationToken).ConfigureAwait(false),
+                [headerId], null, cancellationToken)
+            .ConfigureAwait(false);
+        // A create adds one transaction and touches nothing that exists but the basis of
+        // those transfers (ADR-0119). Inside a reminder fire's or a conversion's
+        // transaction, that caller's guard covers it, so each declares and runs a set that
+        // holds this one, and this one is empty.
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.Create,
+                BalanceEffect.Inserts(1) + later.Effect, cancellationToken)
+            .ConfigureAwait(false);
 
         // Validate the action × field matrix + resolve accounts/security +
         // build the posting pairs. Shared verbatim with PATCH and the
         // recurring-template path (ADR-0047) — see ValidateAndResolveAsync.
+        var storedShares = sharesStoredOn is { } sharesSource
+            ? StoredFigures.OfSharesOnly(
+                await _db.TxnLegs.AsNoTracking()
+                    .Where(l => l.HeaderId == sharesSource)
+                    .ToListAsync(cancellationToken).ConfigureAwait(false))
+            : null;
         var resolved = await ValidateAndResolveAsync(
-            ledgerId, request, allowInactiveAccounts, alreadyPresent: null, stored: null, cancellationToken).ConfigureAwait(false);
+            ledgerId, request, allowInactiveAccounts: false, alreadyPresent, storedShares, cancellationToken).ConfigureAwait(false);
         if (resolved.Failure is { } f) return CreateResult.Fail(f, resolved.Detail);
         var (holdingsAccountId, postings, destHoldingsAccountId) =
             (resolved.HoldingsAccountId, resolved.Postings, resolved.DestHoldingsAccountId);
 
         // Resolved values for the header + lot side of the write.
-        var headerId = Guid.NewGuid();
         var action = request.Action;
         var postedAt = request.PostedAt;
         var totalCommission = request.FeeAmount ?? 0m;
 
         // transfer_shares (in-kind, ADR-0065): compute the source FIFO lots to
-        // move + build the per-lot postings. On a fresh create the source lots
-        // already reflect the correct pre-transfer state (this transfer doesn't
-        // exist yet), so the plan can be read before the write. Each lot's basis is
+        // move + build the per-lot postings. The plan is the lots the position held
+        // where this transfer will stand (its instant and its new header id), so it
+        // can be read before the write. Each lot's basis is
         // priced for the destination before anything is written, so a lot with no
         // rate refuses the whole move (ADR-0114 D13).
         var transferPlan = (IReadOnlyList<MovedLot>)Array.Empty<MovedLot>();
         if (action == LedgerActions.TransferShares)
         {
             var (planFail, plan) = await BuildTransferSharesPlanAsync(
-                ledgerId, holdingsAccountId, request.SecurityId!.Value,
-                request.Shares!.Value, cancellationToken).ConfigureAwait(false);
+                holdingsAccountId, request.SecurityId!.Value,
+                request.Shares!.Value, postedAt, headerId, cancellationToken).ConfigureAwait(false);
             if (planFail is { } pf) return CreateResult.Fail(pf);
             var (missing, priced) = await PriceMovedLotsAsync(
                 ledgerId, plan, resolved.BrokerageCurrency, resolved.DestCurrency!, cancellationToken).ConfigureAwait(false);
@@ -371,8 +420,8 @@ public sealed class InvestmentTransactionsRepository
         header.Payee = HeaderText.Normalize(request.Payee);
         header.CheckNumber = HeaderText.Normalize(request.CheckNumber);
         header.PostedAt = postedAt;
-        // NOT NULL since mig 189 — see TransactionsRepository.
-        header.TransactedAt = request.TransactedAt ?? postedAt;
+        // Stored as entered, NULL = not entered (ADR-0116) — see TransactionsRepository.
+        header.TransactedAt = request.TransactedAt;
         header.Action = action;
         // Adjust-at-post fire stamps the occurrence to its series + slot
         // (null for a normal live create).
@@ -433,6 +482,7 @@ public sealed class InvestmentTransactionsRepository
         // the multi-posting counts are corrected from DEFAULT 1. No
         // explicit recompute call needed. The planned notes land in the same save.
         var legRows = legs.Select(ToTxnLegRow).ToList();
+        if (transferDestLegIds is not null) StampCarriedLots(legRows, transferDestLegIds, transferPlan);
         _db.TxnLegs.AddRange(legRows);
         await AnnotationWriter.ApplyAsync(_db, header, legRows, notesPlan, cancellationToken).ConfigureAwait(false);
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -510,6 +560,21 @@ public sealed class InvestmentTransactionsRepository
         if (await ShortfallWorsenedAsync(shortfallBefore, cancellationToken).ConfigureAwait(false))
             return CreateResult.Fail(CreateFailure.InsufficientShares);
 
+        // A transfer of shares holds exactly the lots its source held where it stands
+        // (ADR-0065 D3): re-derived from the walk after the write, so a writer that stores
+        // anything but its plan is refused here and rolls back.
+        if (action == LedgerActions.TransferShares)
+            await TransferLots.AssertWrittenAsync(_db, ledgerId, headerId, cancellationToken).ConfigureAwait(false);
+
+        // The later transfers whose lots it changed, re-planned in the walk's order, each
+        // checked as it is written (ADR-0119 D13).
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+        {
+            if (refused.Result.CreateFail is { } cf) return CreateResult.Fail(cf, refused.Result.Detail);
+            throw LaterTransfers.Refused(refused);
+        }
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         return CreateResult.Ok(headerId);
@@ -536,6 +601,10 @@ public sealed class InvestmentTransactionsRepository
         // visible, non-loser header. One 422; the SPA never legitimately
         // produces it.
         MergeSourceInvalid,
+        // The transfer of shares an in-kind conversion wrote takes memo, tag and header
+        // field edits only (ADR-0065 D4 amended): a new date, account, security or share
+        // count would leave its corrections behind. Undo it and convert again instead.
+        InKindTransferShape,
     }
 
     public readonly record struct PatchResult(
@@ -545,6 +614,8 @@ public sealed class InvestmentTransactionsRepository
         FailureDetail? Detail = null)
     {
         public static PatchResult Ok() => new(null, null);
+        /// <summary>Nothing refused the edit.</summary>
+        public bool Succeeded => PatchFail is null && CreateFail is null && Refusal is null;
         public static PatchResult Fail(PatchFailure f) => new(f, null);
         public static PatchResult Fail(CreateFailure f, FailureDetail? detail = null) => new(null, f, null, detail);
         /// <summary>The write primitive refused the event's notes; nothing is written.</summary>
@@ -584,12 +655,29 @@ public sealed class InvestmentTransactionsRepository
     /// interceptor does not see: the acquisition lot added after the leg
     /// save, and a fee leg's amount, which the walk folds into basis.</para>
     /// </remarks>
-    public async Task<PatchResult> PatchAsync(
+    public Task<PatchResult> PatchAsync(
         Guid ledgerId,
         Guid headerId,
         PatchInvestmentTransactionRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PatchCoreAsync(ledgerId, headerId, request, replan: false, cancellationToken);
+
+    /// <param name="replan">Re-plan a transfer of shares even when the edit leaves its
+    /// shape as it is: the Transfer lots repair's re-plan. An ordinary edit passes false, and
+    /// an unchanged transfer keeps its slices.</param>
+    /// <param name="walked">A re-plan's walk at the transfer's place, taken when the later
+    /// transfers' step judged it: the plan and the check after the write read it rather than
+    /// walking again, since the re-plan writes only the transfer's own rows, which the walk
+    /// leaves out. Each uses it only when it answers exactly the place it asks.</param>
+    private async Task<PatchResult> PatchCoreAsync(
+        Guid ledgerId,
+        Guid headerId,
+        PatchInvestmentTransactionRequest request,
+        bool replan,
+        CancellationToken cancellationToken,
+        TransferLots.WalkedPlace? walked = null)
     {
+        if (!replan) walked = null;
         ArgumentNullException.ThrowIfNull(request);
 
         // ONE transaction for the whole method, opened before the first read —
@@ -612,7 +700,9 @@ public sealed class InvestmentTransactionsRepository
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
         // A merged-away header is not found by an edit (MergedAway). The merge reads it as
-        // it is: its own gate below refuses a tombstone at either end.
+        // it is: its own gate below refuses a tombstone at either end. An original or a
+        // correction of an in-kind conversion is refused to both (InKindLinks).
+        await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
         var headers = request.MergeFromHeaderId is null ? _db.TxnHeaders.NotMergedAway() : _db.TxnHeaders;
         var existing = await headers
             .FirstOrDefaultAsync(
@@ -640,9 +730,13 @@ public sealed class InvestmentTransactionsRepository
                 || mergeWinnerId == headerId)
                 return PatchResult.Fail(PatchFailure.MergeSourceInvalid);
 
-            var winner = await _db.TxnHeaders
+            // Neither end may belong to an in-kind conversion (InKindLinks): a transfer a
+            // conversion wrote takes memo and tag edits only.
+            var winner = await _db.TxnHeaders.NotInKindLinked(_db)
                 .FirstOrDefaultAsync(h => h.Id == mergeWinnerId && h.LedgerId == ledgerId,
                     cancellationToken).ConfigureAwait(false);
+            if (await InKindLinks.OfTransfer(_db, headerId).AnyAsync(cancellationToken).ConfigureAwait(false))
+                return PatchResult.Fail(PatchFailure.MergeSourceInvalid);
             // Candidate must be settled + visible + not itself a loser.
             // Winners ARE allowed (multi-source collapse keeps a one-hop graph).
             // A reminder's template is no transaction (ADR-0047), as on the bank
@@ -654,6 +748,27 @@ public sealed class InvestmentTransactionsRepository
                 || winner.IsHidden
                 || winner.IsRecurringTemplate)
                 return PatchResult.Fail(PatchFailure.MergeSourceInvalid);
+
+            // The loser's legs of shares leave their places (a pending row edited into a
+            // trade holds shares) and the winner's move to the loser's date: the later
+            // transfers out of those positions, from the earliest of the places on, are
+            // re-planned after the merge, and so is the winner itself when it is a transfer
+            // of shares, whose own plan its new place changes (ADR-0119 D13).
+            var mergedAt = request.PostedAt ?? existing.PostedAt;
+            var mergeLater = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                    [
+                        .. await WalkPlaces.OfHeadersAsync(_db, [headerId, winner.Id], comingBack: false, cancellationToken).ConfigureAwait(false),
+                        .. await WalkPlaces.OfHeaderMovedToAsync(_db, winner.Id, mergedAt, cancellationToken).ConfigureAwait(false),
+                    ],
+                    [headerId], winner.Action == LedgerActions.TransferShares ? [winner.Id] : null, cancellationToken)
+                .ConfigureAwait(false);
+
+            // The loser leaves every live sum; the winner moves, unchanged, to the loser's
+            // date; the reconciling bump below moves no cleared sum (ADR-0119).
+            var mergeGuard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.InvestmentMerge,
+                    BalanceEffect.NotLive(headerId) + BalanceEffect.MovesTo(winner.Id, mergedAt) + mergeLater.Effect,
+                    cancellationToken)
+                .ConfigureAwait(false);
 
             existing.IsMergedInto = winner.Id;   // editor row → loser
             winner.IsMergeWinner = true;          // candidate → winner (idempotent)
@@ -735,8 +850,24 @@ public sealed class InvestmentTransactionsRepository
                 }
             }
 
+            if (await mergeLater.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } mergeRefused)
+                throw LaterTransfers.Refused(mergeRefused);
+            await mergeGuard.VerifyAsync(cancellationToken).ConfigureAwait(false);
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             return PatchResult.Ok();
+        }
+
+        // A transfer of shares the edit leaves on its date, accounts, security and share
+        // count is not re-planned (ADR-0065 D3): its header fields, memo and tags are
+        // written and its slices are kept. A conversion's transfer takes no other edit
+        // (ADR-0065 D4 amended).
+        if (existing.Action == LedgerActions.TransferShares && !replan)
+        {
+            if (await TransferShapeUnchangedAsync(existing, request, cancellationToken).ConfigureAwait(false))
+                return await PatchTransferHeaderAndNotesAsync(write, ledgerId, existing, request, cancellationToken)
+                    .ConfigureAwait(false);
+            if (await InKindLinks.OfTransfer(_db, headerId).AnyAsync(cancellationToken).ConfigureAwait(false))
+                return PatchResult.Fail(PatchFailure.InKindTransferShape);
         }
 
         // ADR-0031 Phase 3d.2 + gap-fix: PATCH allows converting a
@@ -769,7 +900,9 @@ public sealed class InvestmentTransactionsRepository
         // A date on the stored day keeps the stored timestamp (HeaderDates): the
         // editor sends midnight UTC of the picked day, and the FIFO walk orders by
         // posted_at, so overwriting the time of day on an untouched date would
-        // re-sort the event among its same-day neighbours.
+        // re-sort the event among its same-day neighbours. The tax date follows the
+        // same rule against the stored tax date; onto a row with none (NULL = not
+        // entered) a carried date is an entry, and an omitted one means not entered.
         var asCreate = new CreateInvestmentTransactionRequest
         {
             BrokerageAccountId = request.BrokerageAccountId ?? Guid.Empty,
@@ -784,6 +917,7 @@ public sealed class InvestmentTransactionsRepository
                                      : null,
             SecurityId         = request.SecurityId,
             Shares             = request.Shares,
+            SharesDerived      = request.SharesDerived,
             Price              = request.Price,
             Amount             = request.Amount,
             CategoryAccountId  = request.CategoryAccountId,
@@ -804,7 +938,7 @@ public sealed class InvestmentTransactionsRepository
             await _db.TxnLegs.AsNoTracking()
                 .Where(l => l.HeaderId == headerId)
                 .ToListAsync(cancellationToken).ConfigureAwait(false),
-            asCreate.BrokerageAccountId);
+            asCreate.BrokerageAccountId).WithIngestShares(existing.IngestShares);
 
         // Same validation + resolution + posting build as CreateAsync (the
         // PATCH body IS the new state of the world per ADR-0025). For
@@ -850,11 +984,46 @@ public sealed class InvestmentTransactionsRepository
             .Where(l => l.HeaderId == headerId && l.SecurityId != null && l.Quantity != null)
             .Select(l => new { l.AccountId, SecurityId = l.SecurityId!.Value })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
-        var shortfallBefore = await ShortfallsAsync(
-            ShortfallPairs(
-                priorPairs.Select(p => (p.AccountId, p.SecurityId)),
-                holdingsAccountId, destHoldingsAccountId, asCreate.SecurityId),
-            cancellationToken).ConfigureAwait(false);
+        // A re-plan (replan) keeps the transfer's accounts, security and shares: it moves no
+        // share count, so no position's shortfall can change, and the two walks per position
+        // before and after are not run (ADR-0119 D13, its cost).
+        var shortfallBefore = replan
+            ? null
+            : await ShortfallsAsync(
+                ShortfallPairs(
+                    priorPairs.Select(p => (p.AccountId, p.SecurityId)),
+                    holdingsAccountId, destHoldingsAccountId, asCreate.SecurityId),
+                cancellationToken).ConfigureAwait(false);
+
+        // The edit takes the row's shares from the places they stood and puts them where it
+        // says, which changes the lots every later transfer of the same shares out of those
+        // accounts should hold, from the earlier of the two places on: each is re-planned
+        // after the write, its basis free, and so is each later transfer out of a
+        // destination whose arrivals a re-plan changes (ADR-0119 D13). A re-plan (the
+        // Transfer lots repair) runs inside its own caller's guard, which follows its chain,
+        // so this finds nothing there.
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                [
+                    .. await WalkPlaces.OfHeadersAsync(_db, [headerId], comingBack: false, cancellationToken).ConfigureAwait(false),
+                    .. await WalkPlaces.OfRequestAsync(_db, ledgerId, asCreate, headerId, cancellationToken).ConfigureAwait(false),
+                ],
+                [headerId], null, cancellationToken)
+            .ConfigureAwait(false);
+        // What the walk reads of the row, before the edit: an edit that leaves all of it as
+        // it was (a memo, a payee, a tag) changes no later transfer's lots, so none is judged.
+        var walkInputsBefore = later.Declared.Count == 0
+            ? null
+            : await WalkInputsAsync(headerId, cancellationToken).ConfigureAwait(false);
+
+        // The header's legs become what the action table gives for this request
+        // (InvestmentPatchRule, ADR-0119); a transfer of shares' basis is the in-kind
+        // checks' to pin, and so is that of the later transfers. Inside a caller's guard
+        // (the re-plan repair), that guard covers it.
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.InvestmentPatch,
+                BalanceEffect.Replace(headerId, new InvestmentPatchRule(request, existing.Action))
+                    + later.Effect,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         var totalCommission = asCreate.FeeAmount ?? 0m;
 
@@ -874,9 +1043,13 @@ public sealed class InvestmentTransactionsRepository
             .Where(lot => oldLegIds.Contains(lot.LegId))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
         _db.Lots.RemoveRange(oldLots);
-        var oldLegs = await _db.TxnLegs
-            .Where(l => l.HeaderId == headerId)
-            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        // In posting order, then by id, so which stored leg a new one keeps is fixed: the
+        // balance guard's rule states the same match (InvestmentPatchRule).
+        var oldLegs = (await _db.TxnLegs
+                .Where(l => l.HeaderId == headerId)
+                .ToListAsync(cancellationToken).ConfigureAwait(false))
+            .OrderBy(l => l.PostingIndex).ThenBy(l => l.Id)
+            .ToList();
         // NOT removed yet — which legs survive is decided below, once the new
         // specs exist to match against.
 
@@ -890,10 +1063,10 @@ public sealed class InvestmentTransactionsRepository
         existing.Payee        = HeaderText.Normalize(asCreate.Payee);
         existing.CheckNumber  = HeaderText.Normalize(asCreate.CheckNumber);
         existing.PostedAt     = asCreate.PostedAt;
-        // NOT NULL since mig 189: a null request value means "no distinct tax
-        // date", stored as the posted date. This is the in-place UPDATE path — the
-        // one the create-path coalesce above does not cover.
-        existing.TransactedAt = asCreate.TransactedAt ?? asCreate.PostedAt;
+        // Stored as entered, NULL = not entered (ADR-0116), wholesale like the
+        // shape: an omitted or null tax date means not entered. A posted-date
+        // move leaves an entered tax date where it is.
+        existing.TransactedAt = asCreate.TransactedAt;
         existing.Action       = asCreate.Action;
         // Approve only when ASKED to, matching the bank PATCH.
         //
@@ -994,6 +1167,11 @@ public sealed class InvestmentTransactionsRepository
                 match.Amount      = spec.Leg.Amount;
                 match.Quantity    = spec.Leg.Quantity;
                 match.UnitPrice   = spec.Leg.UnitPrice;
+                // Only an arriving leg of a transfer of shares carries a lot, and a
+                // transfer's legs are never reused (above): a leg kept from one that
+                // was a transfer's arrival is now a trade's.
+                match.CarriedAcquiredAt = null;
+                match.CarriedUnitCost   = null;
                 reusedLegIds.Add(match.Id);
                 // The lot binds to the holdings leg by id, so the spec has to
                 // carry the id that actually survived.
@@ -1068,8 +1246,8 @@ public sealed class InvestmentTransactionsRepository
         if (asCreate.Action == LedgerActions.TransferShares)
         {
             var (planFail, plan) = await BuildTransferSharesPlanAsync(
-                ledgerId, holdingsAccountId, asCreate.SecurityId!.Value,
-                asCreate.Shares!.Value, cancellationToken).ConfigureAwait(false);
+                holdingsAccountId, asCreate.SecurityId!.Value,
+                asCreate.Shares!.Value, asCreate.PostedAt, headerId, cancellationToken, walked).ConfigureAwait(false);
             if (planFail is { } pf) return PatchResult.Fail(pf);  // await using rolls back
             // Priced as the create prices them, so a PATCH of the move and the create
             // store the same figures (ADR-0114 D13).
@@ -1122,7 +1300,9 @@ public sealed class InvestmentTransactionsRepository
                     leg.PostingIndex = finalIndex;
             }
         }
-        _db.TxnLegs.AddRange(legsToInsert.Select(ToTxnLegRow));
+        var insertedRows = legsToInsert.Select(ToTxnLegRow).ToList();
+        if (transferDestLegIds is not null) StampCarriedLots(insertedRows, transferDestLegIds, transferPlan);
+        _db.TxnLegs.AddRange(insertedRows);
         // Every leg is in place at its final posting: store the planned notes and
         // owner with them.
         await AnnotationWriter.ApplyAsync(
@@ -1210,20 +1390,209 @@ public sealed class InvestmentTransactionsRepository
                 .Select(x => (x.Leg.AccountId, SecurityId: x.Leg.SecurityId!.Value)))
             .Distinct()
             .ToList();
-        if (touchedPairs.Count > 0)
+        // A re-plan's pairs are its source and destination, which the transfer branch above
+        // has just recomputed with the new lots: a second recompute of them changes nothing.
+        if (touchedPairs.Count > 0 && !(replan && asCreate.Action == LedgerActions.TransferShares))
         {
             await new HoldingsRecomputeService(_db)
                 .RecomputeAsync(touchedPairs, cancellationToken).ConfigureAwait(false);
         }
 
         // `await using` rolls the whole edit back on this return.
-        if (await ShortfallWorsenedAsync(shortfallBefore, cancellationToken).ConfigureAwait(false))
+        if (shortfallBefore is not null && await ShortfallWorsenedAsync(shortfallBefore, cancellationToken).ConfigureAwait(false))
             return PatchResult.Fail(CreateFailure.InsufficientShares);
 
+        // As on create: the transfer holds exactly the lots its source held where it
+        // stands, or the edit is refused and rolls back (ADR-0065 D3).
+        if (asCreate.Action == LedgerActions.TransferShares)
+            await TransferLots.AssertWrittenAsync(_db, ledgerId, headerId, cancellationToken, walked).ConfigureAwait(false);
+
+        // The later transfers whose lots it changed, re-planned in the walk's order, each
+        // checked as it is written (ADR-0119 D13). Not when the walk reads the row as it did:
+        // their lots are what they were, and one already out of step from an older cause is
+        // left for the finding rather than re-planned, or refused, by an unrelated edit.
+        var movedNothing = walkInputsBefore is not null
+            && walkInputsBefore.SequenceEqual(await WalkInputsAsync(headerId, cancellationToken).ConfigureAwait(false));
+        if (await later.ReplanAsync(cancellationToken, writeMovedNothing: movedNothing).ConfigureAwait(false) is { } refused)
+        {
+            if (refused.Result.CreateFail is { } cf) return PatchResult.Fail(cf, refused.Result.Detail);
+            throw LaterTransfers.Refused(refused);
+        }
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         return PatchResult.Ok();
     }
+
+    /// <summary>
+    /// Re-plan one transfer of shares from its own date and place in the FIFO walk's
+    /// order (the Transfer lots repair, ADR-0065 D3): the edit path, with every field the
+    /// transfer already holds, so its date, accounts, security, shares, payee, tax date,
+    /// memo and tags stay as they are and only its slices are planned again. In a
+    /// transaction of its own, opened by the ledger write lock before the transfer is
+    /// read; run so, it follows its own chain: the later transfers out of its destination
+    /// its re-planned arrivals change. Inside a writer's transaction
+    /// (<see cref="LaterTransfers.ReplanAsync"/>) it joins that transaction and that
+    /// writer's guard, whose set holds the chain, and commits nothing. Not
+    /// <see cref="PatchResult.Succeeded"/> when it is no live transfer of shares
+    /// (<see cref="PatchFailure.HeaderNotFound"/>), or the edit refuses.
+    /// </summary>
+    /// <param name="walked">The walk at the transfer's place the caller judged it from (the
+    /// later transfers' step), handed to the plan and its check (see
+    /// <see cref="TransferLots.WalkedPlace"/>); null walks.</param>
+    internal async Task<PatchResult> ReplanTransferSharesAsync(
+        Guid ledgerId, Guid headerId, CancellationToken cancellationToken, TransferLots.WalkedPlace? walked = null)
+    {
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+
+        var header = await _db.TxnHeaders.AsNoTracking().NotMergedAway()
+            .Where(h => h.Id == headerId && h.LedgerId == ledgerId
+                     && h.Action == LedgerActions.TransferShares
+                     && !h.IsRecurringTemplate && !h.IsHidden)
+            .Select(h => new { h.PostedAt, h.TransactedAt, h.Payee, h.CheckNumber })
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (header is null) return PatchResult.Fail(PatchFailure.HeaderNotFound);
+
+        var all = await _db.TxnLegs.AsNoTracking()
+            .Where(l => l.HeaderId == headerId)
+            .Select(l => new { l.AccountId, l.PostingIndex, l.SecurityId, l.Quantity })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var legs = all.Where(l => l.SecurityId != null && l.Quantity != null)
+            .Select(l => new { l.AccountId, l.PostingIndex, SecurityId = l.SecurityId!.Value, Quantity = l.Quantity!.Value })
+            .ToList();
+        var sources = legs.Where(l => l.Quantity < 0m).Select(l => l.AccountId).Distinct().ToList();
+        var arrivals = legs.Where(l => l.Quantity > 0m).Select(l => l.AccountId).Distinct().ToList();
+        var securities = legs.Select(l => l.SecurityId).Distinct().ToList();
+        if (sources.Count != 1 || arrivals.Count != 1 || securities.Count != 1) return PatchResult.Fail(PatchFailure.HeaderNotFound);
+
+        // The source and destination brokerages are the ones the transfer was written for:
+        // each posting pairs a holdings leg with its brokerage's zero cash leg
+        // (BuildTransferSharesPostings). Not "the brokerage that names the holdings account":
+        // two brokerages may name one (HoldingsAccountCurrency), and each still names its own
+        // currency, which the plan is priced in. A brokerage that no longer names the
+        // holdings account its leg sits on is no transfer this re-plan can rebuild.
+        var cash = all.Where(l => l.SecurityId == null).ToList();
+        List<Guid> BrokeragesOf(bool leaving) => legs
+            .Where(l => leaving ? l.Quantity < 0m : l.Quantity > 0m)
+            .SelectMany(h => cash.Where(c => c.PostingIndex == h.PostingIndex).Select(c => c.AccountId))
+            .Distinct()
+            .ToList();
+        var sourceBrokerages = BrokeragesOf(leaving: true);
+        var destBrokerages = BrokeragesOf(leaving: false);
+        if (sourceBrokerages.Count == 0 || destBrokerages.Count == 0)
+        {
+            // A row with no cash legs beside its shares (none this release writes): the one
+            // brokerage that names each holdings account, when only one does.
+            var naming = await _db.Accounts.AsNoTracking()
+                .Where(a => a.LedgerId == ledgerId && (a.HoldingsAccountId == sources[0] || a.HoldingsAccountId == arrivals[0]))
+                .Select(a => new { a.Id, HoldingsAccountId = a.HoldingsAccountId!.Value })
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            if (sourceBrokerages.Count == 0)
+                sourceBrokerages = [.. naming.Where(b => b.HoldingsAccountId == sources[0]).Select(b => b.Id)];
+            if (destBrokerages.Count == 0)
+                destBrokerages = [.. naming.Where(b => b.HoldingsAccountId == arrivals[0]).Select(b => b.Id)];
+        }
+        if (sourceBrokerages.Count != 1 || destBrokerages.Count != 1) return PatchResult.Fail(PatchFailure.HeaderNotFound);
+        var named = await _db.Accounts.AsNoTracking()
+            .Where(a => a.LedgerId == ledgerId
+                     && ((a.Id == sourceBrokerages[0] && a.HoldingsAccountId == sources[0])
+                         || (a.Id == destBrokerages[0] && a.HoldingsAccountId == arrivals[0])))
+            .Select(a => a.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        if (!named.Contains(sourceBrokerages[0]) || !named.Contains(destBrokerages[0])) return PatchResult.Fail(PatchFailure.HeaderNotFound);
+        var source = new { Id = sourceBrokerages[0] };
+        var dest = new { Id = destBrokerages[0] };
+
+        // Its arrival is a place in its destination's walk: a re-plan that changes the lots it
+        // brings changes what every later transfer out of the destination should hold, and
+        // those are re-planned after it, a chain followed from there (ADR-0119 D13). Inside a
+        // writer's step this finds nothing: that writer's set holds the chain.
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                [WalkPlace.At(arrivals[0], securities[0], header.PostedAt, null)],
+                [headerId], null, cancellationToken)
+            .ConfigureAwait(false);
+
+        // A re-plan moves no cash and no share count: only the transfer's own holdings legs'
+        // basis is free, which its lot checks pin, and the later transfers' (ADR-0119,
+        // ADR-0065 D3).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.TransferReplan,
+                BalanceEffect.FreeBasis(headerId) + later.Effect, cancellationToken)
+            .ConfigureAwait(false);
+
+        var result = await PatchCoreAsync(ledgerId, headerId, replan: true, request: new PatchInvestmentTransactionRequest
+        {
+            BrokerageAccountId = source.Id,
+            Action = LedgerActions.TransferShares,
+            SecurityId = securities[0],
+            Shares = legs.Where(l => l.Quantity > 0m).Sum(l => l.Quantity),
+            TransferAccountId = dest.Id,
+            PostedAt = header.PostedAt,
+            TransactedAt = header.TransactedAt,
+            Payee = header.Payee,
+            CheckNumber = header.CheckNumber,
+        }, cancellationToken: cancellationToken, walked: walked).ConfigureAwait(false);
+        if (!result.Succeeded) return result;
+
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused) return refused.Result;
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>
+    /// The rates a re-plan of the stored transfer <paramref name="subject"/> would need and
+    /// cannot find, read without writing (the plan leaves the transfer's own header out of
+    /// the walk): null when it is in one currency, its source holds too few shares there,
+    /// or every lot it would take can be priced. The later transfers' step asks this before
+    /// re-planning a transfer that was out of step before the write (ADR-0119 D13).
+    /// </summary>
+    internal async Task<FailureDetail?> ReplanMissingRatesAsync(
+        Guid ledgerId, TransferLots.Subject subject, CancellationToken cancellationToken,
+        TransferLots.WalkedPlace? walked = null)
+    {
+        ArgumentNullException.ThrowIfNull(subject);
+        if (string.Equals(subject.SourceCurrency, subject.DestCurrency, StringComparison.Ordinal)) return null;
+        var (fail, plan) = await BuildTransferSharesPlanAsync(
+                subject.SourceHoldingsId, subject.SecurityId, subject.Arrivals.Sum(a => a.Quantity),
+                subject.PostedAt, subject.HeaderId, cancellationToken, walked)
+            .ConfigureAwait(false);
+        if (fail is not null) return null;
+        var (missing, _) = await PriceMovedLotsAsync(ledgerId, plan, subject.SourceCurrency, subject.DestCurrency, cancellationToken)
+            .ConfigureAwait(false);
+        return missing;
+    }
+
+    // ----------------------------------------------------------------
+    // Transfers after a write's place in the walk (ADR-0119 D13)
+    // ----------------------------------------------------------------
+
+    /// <summary>One leg of a row as the FIFO walk reads it (migrations 309, 312): the row's
+    /// instant and action, and the leg's account, security, shares, amount, role (a fee leg
+    /// folds into basis) and carried lot. Not the leg's id, which orders only disposals
+    /// that are not transfers, and the lots left after them do not depend on that order.</summary>
+    private readonly record struct WalkInput(
+        DateTime PostedAt, string? Action, Guid AccountId, Guid? SecurityId, decimal? Quantity,
+        decimal Amount, string? PostingRole, DateTime? CarriedAcquiredAt, decimal? CarriedUnitCost);
+
+    /// <summary>
+    /// What the walk reads of the stored row <paramref name="headerId"/>, every leg, in a
+    /// fixed order: two reads of it are equal exactly when every position's walk sees the
+    /// row as it did, so an edit that leaves them equal changes no transfer's lots.
+    /// </summary>
+    private async Task<List<WalkInput>> WalkInputsAsync(Guid headerId, CancellationToken cancellationToken) =>
+        (await (
+                from l in _db.TxnLegs.AsNoTracking()
+                join h in _db.TxnHeaders.AsNoTracking() on l.HeaderId equals h.Id
+                where h.Id == headerId
+                select new WalkInput(h.PostedAt, h.Action, l.AccountId, l.SecurityId, l.Quantity,
+                    l.Amount, l.PostingRole, l.CarriedAcquiredAt, l.CarriedUnitCost))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false))
+        .OrderBy(i => i.AccountId).ThenBy(i => i.SecurityId).ThenBy(i => i.PostingRole, StringComparer.Ordinal)
+        .ThenBy(i => i.Quantity).ThenBy(i => i.Amount).ThenBy(i => i.CarriedAcquiredAt).ThenBy(i => i.CarriedUnitCost)
+        .ToList();
 
     // ----------------------------------------------------------------
     // Shortfall guard (migration 256)
@@ -1352,14 +1721,47 @@ public sealed class InvestmentTransactionsRepository
         // recompute asked for the lock, which the database refuses.
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
-        // A merged-away header is not found (MergedAway). Deleting a winner still
-        // un-merges its losers below.
+        // A merged-away header is not found (MergedAway). An original or a correction of an
+        // in-kind conversion is refused: only the conversion's undo removes it (InKindLinks).
+        // Deleting a winner still un-merges its losers below.
+        await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
         var header = await _db.TxnHeaders.NotMergedAway()
             .FirstOrDefaultAsync(
                 h => h.Id == headerId && h.LedgerId == ledgerId,
                 cancellationToken).ConfigureAwait(false);
         if (header is null) return DeleteOutcome.HeaderNotFound;
         if (header.Action is null) return DeleteOutcome.HeaderNotInvestment;
+
+        // Deleting a conversion's transfer is its undo (ADR-0065 D4 amended).
+        if (await UndoConversionAsync(write, ledgerId, headerId, cancellationToken).ConfigureAwait(false))
+        {
+            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return DeleteOutcome.HardDeleted;
+        }
+
+        // A row of shares that leaves its place changes the lots every later transfer of the
+        // same shares out of its accounts should hold: each is re-planned after the delete,
+        // its basis free (ADR-0119 D13). So does each row merged into it that a hard delete
+        // brings back: an imported row edited into a trade while it awaits review keeps its
+        // legs of shares when it is merged, and they return to the walk at its own place.
+        // A soft hide leaves its losers merged.
+        var deletesOutright = header.DeletesOutright();
+        var returningLosers = await WalkPlaces.LosersAsync(_db, deletesOutright ? [headerId] : [], cancellationToken)
+            .ConfigureAwait(false);
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                [
+                    .. await WalkPlaces.OfHeadersAsync(_db, [headerId], comingBack: false, cancellationToken).ConfigureAwait(false),
+                    .. await WalkPlaces.OfHeadersAsync(_db, returningLosers, comingBack: true, cancellationToken).ConfigureAwait(false),
+                ],
+                [headerId], returningLosers, cancellationToken)
+            .ConfigureAwait(false);
+
+        // The row leaves every live sum, shares included; a hard delete of a merge winner
+        // brings its losers back on their own day (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.InvestmentDelete,
+                BalanceEffect.NotLive(headerId) + BalanceEffect.Losers(headerId) + later.Effect,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         // A fired reminder occurrence is NOT hard-deleted, exactly as on the bank
         // side. GetUpcomingAsync decides "already fired" from the (series, slot)
@@ -1370,7 +1772,7 @@ public sealed class InvestmentTransactionsRepository
         // the bulk unhide is the undo. The rule is TxnHeaderRow.IsDeletedOutright,
         // shared with the bank delete.
         DeleteOutcome outcome;
-        if (header.DeletesOutright())
+        if (deletesOutright)
         {
             // Hard delete cascades through txn_legs. Both interceptors
             // (mig 102 balance + mig 104 holdings) read the doomed
@@ -1399,6 +1801,9 @@ public sealed class InvestmentTransactionsRepository
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+            throw LaterTransfers.Refused(refused);
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         return outcome;
@@ -1568,6 +1973,12 @@ public sealed class InvestmentTransactionsRepository
                 && !rv.IsHidden
                 && rv.PostedAt >= windowStart
                 && rv.PostedAt <= windowEnd
+                // No row an in-kind conversion names is a merge's winner, so none is
+                // offered as one (InKindLinks; the merge's own gate refuses it too).
+                && !_db.InKindConversionOriginals.Any(o => o.HeaderId == rv.HeaderId)
+                && !_db.InKindConversions.Any(c => c.TransferHeaderId == rv.HeaderId
+                                                   || c.SourceCorrectionHeaderId == rv.HeaderId
+                                                   || c.DestinationCorrectionHeaderId == rv.HeaderId)
             select rv;
 
         // (A) Bank's rule, applied to the brokerage: the same effective cash on
@@ -1788,7 +2199,7 @@ public sealed class InvestmentTransactionsRepository
 
     /// <summary>
     /// Set ONLY <c>posted_at</c> on a header, capturing its original first
-    /// (migration 230). Used by the merge branch of <see cref="PatchAsync"/> so
+    /// (migration 230). Used by the merge branch of <see cref="PatchCoreAsync"/> so
     /// the surviving winner adopts the imported loser's date.
     /// </summary>
     /// <remarks>
@@ -1826,7 +2237,9 @@ public sealed class InvestmentTransactionsRepository
         Guid headerId,
         CancellationToken cancellationToken = default)
     {
-        // A merged-away header is not found (MergedAway).
+        // A merged-away header is not found (MergedAway). A row an in-kind conversion locks
+        // is refused (InKindLinks).
+        await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
         var header = await _db.TxnHeaders.NotMergedAway()
             .FirstOrDefaultAsync(h => h.Id == headerId && h.LedgerId == ledgerId,
                 cancellationToken)
@@ -1841,186 +2254,7 @@ public sealed class InvestmentTransactionsRepository
         return ApproveOutcome.Ok;
     }
 
-    // ----------------------------------------------------------------
-    // Convert a sell+buy pair to an in-kind transfer_shares (ADR-0065 D4)
-    // ----------------------------------------------------------------
-
-    public enum ConvertInKindResult
-    {
-        Ok,
-        SellNotFound,
-        BuyNotFound,
-        NotAValidPair,
-    }
-
-    public readonly record struct ConvertInKindOutcome(
-        ConvertInKindResult Result,
-        CreateFailure? CreateFail,
-        Guid HeaderId,
-        FailureDetail? Detail = null)
-    {
-        public static ConvertInKindOutcome Ok(Guid id) => new(ConvertInKindResult.Ok, null, id);
-        public static ConvertInKindOutcome Fail(ConvertInKindResult r) => new(r, null, Guid.Empty);
-        public static ConvertInKindOutcome Fail(CreateFailure f, FailureDetail? detail = null) =>
-            new(ConvertInKindResult.NotAValidPair, f, Guid.Empty, detail);
-    }
-
-    private sealed record HoldingsLeg(Guid SecurityId, decimal Quantity, Guid SiblingAccountId, DateTime PostedAt);
-
-    /// <summary>
-    /// Convert a (sell/sellx) + (buy/buyx) pair that is really an in-kind transfer
-    /// into a single <c>transfer_shares</c> (ADR-0065 D4). Validates the pair (same
-    /// security, same calendar date, equal qty, distinct investment accounts), then
-    /// in ONE transaction deletes both headers and creates the transfer. The delete
-    /// flush restores the source holding's lots (the sell's consumption undone), so
-    /// <see cref="CreateAsync"/>'s FIFO plan reads the correct pre-transfer state;
-    /// CreateAsync joins this open transaction (does not commit) since it sees a
-    /// current transaction. Any fee/cash legs on the original pair are dropped (an
-    /// in-kind transfer moves no cash) — the candidate review surfaces that. The
-    /// transaction is opened by the ledger write lock (<see cref="LedgerWriteLock"/>,
-    /// migration 275), before the pair is read and validated.
-    /// </summary>
-    public async Task<ConvertInKindOutcome> ConvertInKindTransferAsync(
-        Guid ledgerId,
-        Guid sellHeaderId,
-        Guid buyHeaderId,
-        CancellationToken cancellationToken = default)
-    {
-        // The ledger write lock (migration 275), first: the delete save and the
-        // transfer's saves recompute balances and holdings, which the database refuses
-        // in a transaction that wrote without it, and the pair read here is the pair
-        // deleted below. CreateAsync takes it again inside this transaction, which does
-        // nothing.
-        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
-
-        var sell = await LoadDisposalOrAcquisitionLegAsync(
-            ledgerId, sellHeaderId, disposal: true, cancellationToken).ConfigureAwait(false);
-        if (sell is null) return ConvertInKindOutcome.Fail(ConvertInKindResult.SellNotFound);
-
-        var buy = await LoadDisposalOrAcquisitionLegAsync(
-            ledgerId, buyHeaderId, disposal: false, cancellationToken).ConfigureAwait(false);
-        if (buy is null) return ConvertInKindOutcome.Fail(ConvertInKindResult.BuyNotFound);
-
-        // Same security, same calendar date, equal share count.
-        if (sell.SecurityId != buy.SecurityId
-            || sell.PostedAt.Date != buy.PostedAt.Date
-            || buy.Quantity != -sell.Quantity)
-            return ConvertInKindOutcome.Fail(ConvertInKindResult.NotAValidPair);
-
-        // Resolve each holdings sibling back to its (distinct) brokerage.
-        var sourceBrokerage = await BrokerageForSiblingAsync(ledgerId, sell.SiblingAccountId, cancellationToken).ConfigureAwait(false);
-        var destBrokerage = await BrokerageForSiblingAsync(ledgerId, buy.SiblingAccountId, cancellationToken).ConfigureAwait(false);
-        if (sourceBrokerage is not { } sourceId || destBrokerage is not { } destId || sourceId == destId)
-            return ConvertInKindOutcome.Fail(ConvertInKindResult.NotAValidPair);
-
-        // Hard-delete both headers. The DB cascades header → legs → lots
-        // (mig 123), and HoldingsRecomputeInterceptor snapshots the doomed
-        // legs' (account, security) pairs before the cascade, so both holdings
-        // reconcile on this save — restoring the source lots the sell consumed.
-        var headers = await _db.TxnHeaders
-            .Where(h => h.LedgerId == ledgerId && (h.Id == sellHeaderId || h.Id == buyHeaderId))
-            .ToListAsync(cancellationToken).ConfigureAwait(false);
-        // Read both events' notes before they go: the transfer joins them.
-        var sellNotes = await AnnotationWriter.LoadAsync(_db, headers.Single(h => h.Id == sellHeaderId), cancellationToken)
-            .ConfigureAwait(false);
-        var buyNotes = await AnnotationWriter.LoadAsync(_db, headers.Single(h => h.Id == buyHeaderId), cancellationToken)
-            .ConfigureAwait(false);
-        // Either can be a merge winner, and deleting it un-merges its losers; tracked
-        // first, the save recomputes them (MergeLosers).
-        await MergeLosers.TrackAsync(_db, [.. headers.Select(h => h.Id)], cancellationToken).ConfigureAwait(false);
-        _db.TxnHeaders.RemoveRange(headers);
-        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-
-        // Create the in-kind transfer. CreateAsync sees the open transaction and
-        // joins it (no nested commit); its FIFO plan reads the restored source lots.
-        var createResult = await CreateAsync(
-            ledgerId,
-            new CreateInvestmentTransactionRequest
-            {
-                BrokerageAccountId = sourceId,
-                Action = LedgerActions.TransferShares,
-                SecurityId = sell.SecurityId,
-                Shares = -sell.Quantity,          // positive qty to move
-                TransferAccountId = destId,
-                PostedAt = sell.PostedAt,
-            },
-            // A historical in-kind correction operates on the already-existing
-            // sell+buy — the source/destination brokerage is often since-closed
-            // (e.g. a rolled-over 401k). Bypass the inactive-account write gate.
-            allowInactiveAccounts: true,
-            cancellationToken: cancellationToken,
-            // The transfer's notes: what each event's register showed, the sell's
-            // first, joined, and their tags unioned. A system merge: never capped.
-            notesFor: transfer => AnnotationPlanner.ConvertInKind(
-                sellNotes.Shape, sellNotes.Notes, buyNotes.Shape, buyNotes.Notes, transfer)).ConfigureAwait(false);
-        if (createResult.Failure is { } f)
-            return ConvertInKindOutcome.Fail(f, createResult.Detail);   // await using rolls back
-        if (createResult.Refusal is not null)
-            throw new InvalidOperationException("An in-kind transfer's joined notes were refused.");
-
-        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return ConvertInKindOutcome.Ok(createResult.HeaderId);
-    }
-
-    /// <summary>
-    /// Load the single holdings-side security leg of a sell/sellx (when
-    /// <paramref name="disposal"/>) or buy/buyx (otherwise) header, verifying it's
-    /// a live (non-hidden, non-merged) investment header with the matching qty
-    /// sign. Returns null when the header isn't that shape.
-    /// </summary>
-    private async Task<HoldingsLeg?> LoadDisposalOrAcquisitionLegAsync(
-        Guid ledgerId, Guid headerId, bool disposal, CancellationToken cancellationToken)
-    {
-        var actions = disposal
-            ? new[] { LedgerActions.Sell, LedgerActions.SellXfr }
-            : new[] { LedgerActions.Buy, LedgerActions.BuyXfr };
-
-        // Date and visibility must be the ones the detector that OFFERS the pair
-        // (FindInKindCandidates, over resolved_transactions) sees. This read decides
-        // whether a pair is convertible, and the caller compares the two sides'
-        // dates; if the two read different dates they disagree about the same pair
-        // in both directions — a pair whose displayed dates match is offered and
-        // then rejected as NotAValidPair, and a pair a user deliberately dated apart
-        // can still convert. Since mig 230 the header holds the one date, so they
-        // cannot drift.
-        //
-        // The leg columns come off txn_legs on purpose: resolved_transactions
-        // COALESCEs security_id and quantity across a posting's sibling legs, so
-        // reading them from the view would make the cash leg indistinguishable
-        // from the holdings leg this must find.
-        var row = await (
-            from l in _db.TxnLegs.AsNoTracking()
-            // A merged-away header is not found (MergedAway).
-            join h in _db.TxnHeaders.AsNoTracking().NotMergedAway() on l.HeaderId equals h.Id
-            where l.HeaderId == headerId
-                  && l.LedgerId == ledgerId
-                  && l.PostingRole == PostingRoles.Security
-                  && l.SecurityId != null
-                  && l.Quantity != null
-                  && h.Action != null && actions.Contains(h.Action)
-            select new
-            {
-                SecurityId = l.SecurityId!.Value,
-                Quantity = l.Quantity!.Value,
-                l.AccountId,
-                h.IsHidden,
-                h.PostedAt,
-            })
-            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
-
-        if (row is null || row.IsHidden) return null;
-        if (disposal && row.Quantity >= 0m) return null;
-        if (!disposal && row.Quantity <= 0m) return null;
-        return new HoldingsLeg(
-            row.SecurityId, row.Quantity, row.AccountId, row.PostedAt);
-    }
-
-    private Task<Guid?> BrokerageForSiblingAsync(
-        Guid ledgerId, Guid siblingAccountId, CancellationToken cancellationToken) =>
-        _db.Accounts.AsNoTracking()
-            .Where(a => a.LedgerId == ledgerId && a.HoldingsAccountId == siblingAccountId)
-            .Select(a => (Guid?)a.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+    // The in-kind convert (ADR-0065 D4 amended) is in InvestmentTransactionsRepository.InKind.cs.
 
     // ----------------------------------------------------------------
     // Validation
@@ -2113,10 +2347,25 @@ public sealed class InvestmentTransactionsRepository
         // Security lookup (per-ledger).
         if (request.SecurityId is { } secId)
         {
-            var secExists = await _db.Securities.AsNoTracking()
-                .AnyAsync(s => s.Id == secId && s.LedgerId == ledgerId, cancellationToken)
+            var security = await _db.Securities.AsNoTracking()
+                .Where(s => s.Id == secId && s.LedgerId == ledgerId)
+                .Select(s => new { s.Name, s.ShareDecimals })
+                .FirstOrDefaultAsync(cancellationToken)
                 .ConfigureAwait(false);
-            if (!secExists) return Resolution.Fail(CreateFailure.SecurityNotInLedger);
+            if (security is null) return Resolution.Fail(CreateFailure.SecurityNotInLedger);
+
+            // A typed or changed share count, at the security's places (ADR-0120). Not one
+            // the request marks derived (the editor worked it out from the amount and the
+            // price), and not one resent equal to a count the edit replaces on the same
+            // security: a stored count that no longer fits is kept, but another security's
+            // limit applies to it. Before the in-kind branch below, which carries a
+            // count too.
+            if (request.Shares is { } typedShares
+                && !request.SharesDerived
+                && !SharePlaces.Fits(typedShares, security.ShareDecimals)
+                && !(stored?.HoldsShares(typedShares, secId) ?? false))
+                return Resolution.Fail(CreateFailure.SharesPlacesExceedSecurity,
+                    FailureDetail.ForShares(secId, security.Name, security.ShareDecimals));
         }
 
         // transfer_shares (in-kind, ADR-0065): the destination is another
@@ -2226,8 +2475,45 @@ public sealed class InvestmentTransactionsRepository
         Guid BrokerageAccountId,
         IReadOnlySet<decimal> Amounts,
         IReadOnlySet<decimal> Fees,
-        PostingLegPair.StoredPair? TransferPair)
+        PostingLegPair.StoredPair? TransferPair,
+        IReadOnlySet<decimal> Shares)
     {
+        /// <summary>The share counts the stored legs carry, by magnitude (a sale's are
+        /// negative): each leg's quantity, and the total of each sign's, which is the count
+        /// of a transfer of shares that is stored as one slice per lot (ADR-0120). A count
+        /// resent equal to one of them is unchanged, so it passes the places rule.</summary>
+        private static IReadOnlySet<decimal> SharesOf(IReadOnlyList<TxnLegRow> legs)
+        {
+            var quantities = legs.Where(l => l.Quantity is not null).Select(l => l.Quantity!.Value).ToList();
+            var counts = quantities.Select(Math.Abs).ToHashSet();
+            if (quantities.Count > 0)
+            {
+                counts.Add(quantities.Where(q => q < 0).Sum(q => -q));
+                counts.Add(quantities.Where(q => q > 0).Sum());
+            }
+            return counts;
+        }
+
+        /// <summary>Only the stored share counts of <paramref name="legs"/>, no amount or
+        /// fee: what a fire of a reminder compares its body's count with, the template's
+        /// own legs, while its amounts stay checked as typed (ADR-0114 D15).</summary>
+        public static StoredFigures OfSharesOnly(IReadOnlyList<TxnLegRow> legs) =>
+            new(Guid.Empty, new HashSet<decimal>(), new HashSet<decimal>(), null, SharesOf(legs))
+            {
+                ShareSecurities = SecuritiesOf(legs),
+            };
+
+        /// <summary>The securities the stored legs hold. A count is only unchanged for the
+        /// security it was stored on: another security's limit applies to it (ADR-0120).</summary>
+        public IReadOnlySet<Guid> ShareSecurities { get; init; } = new HashSet<Guid>();
+
+        /// <summary>The count a feed or file import carried on the row, whichever security
+        /// the row is then given.</summary>
+        public IReadOnlySet<decimal> IngestCounts { get; init; } = new HashSet<decimal>();
+
+        private static IReadOnlySet<Guid> SecuritiesOf(IReadOnlyList<TxnLegRow> legs) =>
+            legs.Where(l => l.SecurityId is not null).Select(l => l.SecurityId!.Value).ToHashSet();
+
         public static StoredFigures Of(IReadOnlyList<TxnLegRow> legs, Guid brokerageAccountId)
         {
             var onBrokerage = legs.Where(l => l.AccountId == brokerageAccountId).ToList();
@@ -2241,8 +2527,22 @@ public sealed class InvestmentTransactionsRepository
                 brokerageAccountId,
                 onBrokerage.Where(l => l.PostingRole != PostingRoles.Fee).Select(l => Math.Abs(l.Amount)).ToHashSet(),
                 onBrokerage.Where(l => l.PostingRole == PostingRoles.Fee).Select(l => Math.Abs(l.Amount)).ToHashSet(),
-                transferPair);
+                transferPair,
+                SharesOf(legs))
+            {
+                ShareSecurities = SecuritiesOf(legs),
+            };
         }
+
+        public bool HoldsShares(decimal value, Guid securityId) =>
+            IngestCounts.Contains(Math.Abs(value))
+            || (ShareSecurities.Contains(securityId) && Shares.Contains(Math.Abs(value)));
+
+        /// <summary>These figures and the count a feed or file import carried on the row
+        /// (<c>ingest_shares</c>): accepting an imported row sends the broker's own count, which
+        /// keeps its places however few the security allows (ADR-0120).</summary>
+        public StoredFigures WithIngestShares(decimal? ingestShares) =>
+            ingestShares is { } carried ? this with { IngestCounts = new HashSet<decimal> { Math.Abs(carried) } } : this;
 
         public bool HoldsAmount(Guid brokerageAccountId, decimal value) =>
             brokerageAccountId == BrokerageAccountId && Amounts.Contains(Math.Abs(value));
@@ -2608,32 +2908,38 @@ public sealed class InvestmentTransactionsRepository
 
     /// <summary>
     /// Compute the FIFO consumption plan on the SOURCE holding for an in-kind
-    /// transfer of <paramref name="qtyToMove"/> shares: walk the source's open
-    /// lots oldest-first and slice off lots until the quantity is satisfied.
-    /// Fails with <see cref="CreateFailure.TransferSharesInsufficientShares"/>
-    /// when the source doesn't currently hold that many. Performs NO writes.
+    /// transfer of <paramref name="qtyToMove"/> shares: the lots the position held
+    /// where the transfer stands in the FIFO walk's order (migration 309), taken in the
+    /// order a disposal consumes them until the quantity is satisfied. The walk is the
+    /// planner's only source, so a transfer's slices are the lots the walk itself takes
+    /// for it: every event before its instant, and at its instant every acquisition,
+    /// every other disposal and every transfer whose header sorts before it, with the
+    /// transfer's own header left out (ADR-0065 D3). Fails with
+    /// <see cref="CreateFailure.TransferSharesInsufficientShares"/> when the source did
+    /// not hold that many there. Performs NO writes.
     /// </summary>
+    /// <param name="postedAt">The transfer's posted instant, as its header stores it.</param>
+    /// <param name="transferHeaderId">The transfer's header id, existing or about to be
+    /// inserted: its place among transfers at the same instant.</param>
+    /// <param name="walked">The walk at this place already taken (the later transfers' step
+    /// judged the transfer from it): used when it answers exactly this place, walked afresh
+    /// otherwise (<see cref="TransferLots.WalkedPlace"/>).</param>
     private async Task<(CreateFailure? Failure, IReadOnlyList<MovedLot> Plan)>
         BuildTransferSharesPlanAsync(
-            Guid ledgerId,
             Guid sourceHoldingsAccountId,
             Guid securityId,
             decimal qtyToMove,
-            CancellationToken cancellationToken)
+            DateTime postedAt,
+            Guid transferHeaderId,
+            CancellationToken cancellationToken,
+            TransferLots.WalkedPlace? walked = null)
     {
-        var lots = await _db.Lots.AsNoTracking()
-            .Where(l => l.LedgerId == ledgerId
-                     && !l.IsClosed
-                     && l.Quantity > 0
-                     && _db.Holdings.Any(h => h.Id == l.HoldingId
-                                           && h.AccountId == sourceHoldingsAccountId
-                                           && h.SecurityId == securityId
-                                           && h.LedgerId == ledgerId))
-            .OrderBy(l => l.AcquiredAt)
-            .ThenBy(l => l.Id)
-            .Select(l => new { l.Quantity, l.UnitCost, l.AcquiredAt })
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var asOf = DateTime.SpecifyKind(postedAt.ToUniversalTime(), DateTimeKind.Utc);
+        var lots = (walked is not null && walked.Answers(sourceHoldingsAccountId, securityId, asOf, transferHeaderId)
+                ? walked
+                : await TransferLots.WalkAsync(_db, sourceHoldingsAccountId, securityId, asOf, transferHeaderId, cancellationToken)
+                    .ConfigureAwait(false))
+            .Lots;
 
         var available = lots.Sum(l => l.Quantity);
         if (available < qtyToMove)
@@ -2768,6 +3074,26 @@ public sealed class InvestmentTransactionsRepository
     }
 
     /// <summary>
+    /// Stamp each arriving leg of an in-kind transfer with the lot it moves (migration
+    /// 309, ADR-0065 D2): its purchase instant and its destination unit cost, which the
+    /// FIFO walk opens the destination lot at. <paramref name="destLegIds"/> are in plan
+    /// order, one per moved lot.
+    /// </summary>
+    private static void StampCarriedLots(
+        IReadOnlyList<TxnLegRow> rows, IReadOnlyList<Guid> destLegIds, IReadOnlyList<MovedLot> plan)
+    {
+        if (destLegIds.Count != plan.Count)
+            throw new InvalidOperationException("An in-kind transfer has one arriving leg per moved lot.");
+        var byId = rows.ToDictionary(r => r.Id);
+        for (var i = 0; i < plan.Count; i++)
+        {
+            var leg = byId[destLegIds[i]];
+            leg.CarriedAcquiredAt = DateTime.SpecifyKind(plan[i].AcquiredAt, DateTimeKind.Utc);
+            leg.CarriedUnitCost = plan[i].DestUnitCost;
+        }
+    }
+
+    /// <summary>
     /// Create the destination lot rows for an in-kind transfer — one per moved
     /// lot, each bound to its destination leg, carrying the inherited
     /// <see cref="MovedLot.AcquiredAt"/> + its <see cref="MovedLot.DestUnitCost"/> so the
@@ -2783,6 +3109,12 @@ public sealed class InvestmentTransactionsRepository
         CancellationToken cancellationToken)
     {
         if (plan.Count == 0) return;
+
+        // Inside the later transfers' step the leg save above deferred its recompute, which
+        // creates a position's holdings row on its first trade: asked for here.
+        if (_db.DeferredRecompute is not null)
+            await new HoldingsRecomputeService(_db).EnsureHoldingAsync(destHoldingsAccountId, securityId, cancellationToken)
+                .ConfigureAwait(false);
 
         var holdingId = await GetHoldingIdAsync(
             destHoldingsAccountId, securityId, ledgerId, cancellationToken)
@@ -2922,10 +3254,11 @@ public sealed class InvestmentTransactionsRepository
 
     public readonly record struct LotsLookupResult(
         LotsLookupFailure? Failure,
-        IReadOnlyList<InvestmentLotDto> Lots)
+        IReadOnlyList<InvestmentLotDto> Lots,
+        bool MayDiffer = false)
     {
-        public static LotsLookupResult Ok(IReadOnlyList<InvestmentLotDto> lots) =>
-            new(null, lots);
+        public static LotsLookupResult Ok(IReadOnlyList<InvestmentLotDto> lots, bool mayDiffer = false) =>
+            new(null, lots, mayDiffer);
         public static LotsLookupResult Fail(LotsLookupFailure f) =>
             new(f, Array.Empty<InvestmentLotDto>());
     }
@@ -2948,6 +3281,25 @@ public sealed class InvestmentTransactionsRepository
     /// sale on a since-closed account it said "no open lots", and the preview
     /// warned on every historical edit. The editor always sends the sale's
     /// date.</para>
+    ///
+    /// <para>With <paramref name="transfer"/>, the draft is a transfer of shares, and
+    /// the answer is the planner's own (<see cref="BuildTransferSharesPlanAsync"/>):
+    /// the lots held where the transfer stands in the walk's order (migration 309),
+    /// with <paramref name="excludeHeaderId"/> as the transfer's place. A transfer
+    /// leaving at the same instant as another of the same shares takes its lots before
+    /// or after it by header id. A new transfer has no id until it is saved, so it is
+    /// shown after every other one, and <see cref="LotsLookupResult.MayDiffer"/> says
+    /// so whenever another exists there; with none there, the lots shown are the lots
+    /// saved (ADR-0119, Settled by Claude).</para>
+    ///
+    /// <para>Without it, the draft is a sale, and the answer is the lots its save takes:
+    /// those held where its leg of shares stands in the walk's order (migration 312), after
+    /// the sales at its instant whose leg sorts before it and before every transfer there,
+    /// with <paramref name="excludeHeaderId"/> left out. An edit keeps that leg
+    /// (<see cref="KeptSaleLegAsync"/>), so its place is known. A new sale, or an edit that
+    /// writes a new leg of shares, is shown after every other sale at its instant, and
+    /// <see cref="LotsLookupResult.MayDiffer"/> says so whenever another is there, as for a
+    /// new transfer (ADR-0119, Settled by Claude).</para>
     /// </remarks>
     public async Task<LotsLookupResult> GetOpenLotsAsync(
         Guid ledgerId,
@@ -2955,6 +3307,7 @@ public sealed class InvestmentTransactionsRepository
         Guid securityId,
         DateTime? asOf = null,
         Guid? excludeHeaderId = null,
+        bool transfer = false,
         CancellationToken cancellationToken = default)
     {
         var brokerage = await _db.Accounts.AsNoTracking()
@@ -2977,21 +3330,92 @@ public sealed class InvestmentTransactionsRepository
 
         if (asOf is { } instant)
         {
+            var at = DateTime.SpecifyKind(instant.ToUniversalTime(), DateTimeKind.Utc);
+            // An edit's instant is the one its save keeps: the editor sends midnight UTC of
+            // the picked day, and a save on the stored day keeps the stored time of day
+            // (HeaderDates, as PatchCoreAsync resolves it). Previewed at midnight, a row
+            // stored later that day would leave out what stands before it at its instant.
+            if (excludeHeaderId is { } editedId
+                && await _db.TxnHeaders.AsNoTracking()
+                        .Where(h => h.Id == editedId && h.LedgerId == ledgerId)
+                        .Select(h => (DateTime?)h.PostedAt)
+                        .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false) is { } storedPostedAt)
+                at = DateTime.SpecifyKind(HeaderDates.Resolve(storedPostedAt, at).ToUniversalTime(), DateTimeKind.Utc);
+            // A transfer of shares: exactly the planner's call, the lots held at its place
+            // in the order (migration 309). A sale: the lots held at its own leg's place,
+            // without it (migration 312); a new one, or one whose save writes a new leg,
+            // after every other sale at its instant.
+            Guid? exclude, before, beforeLeg = null;
+            var mayDiffer = false;
+            if (transfer)
+            {
+                (exclude, before) = (null, excludeHeaderId);
+            }
+            else
+            {
+                (exclude, before) = (excludeHeaderId, null);
+                var kept = excludeHeaderId is { } saleId
+                    ? await KeptSaleLegAsync(saleId, holdingsAccountId, securityId, cancellationToken).ConfigureAwait(false)
+                    : null;
+                beforeLeg = kept ?? AfterEverySale;
+                // Its place among the sales at its instant is its new leg's id, unknown
+                // until the save.
+                mayDiffer = kept is null
+                    && await (
+                            from l in _db.TxnLegs.AsNoTracking()
+                            join h in _db.TxnHeaders.AsNoTracking() on l.HeaderId equals h.Id
+                            where l.AccountId == holdingsAccountId
+                                  && l.SecurityId == securityId
+                                  && l.Quantity < 0m
+                                  && h.Action != LedgerActions.TransferShares
+                                  && h.PostedAt == at
+                                  && h.Id != excludeHeaderId
+                                  && !h.IsRecurringTemplate
+                                  && !h.IsHidden
+                                  && h.IsMergedInto == null
+                            select l.Id)
+                        .AnyAsync(cancellationToken)
+                        .ConfigureAwait(false);
+            }
             // Keyed by the acquiring leg: a derived lot has no lots-row id, and
             // the caller only uses it to tell lots apart.
-            var walked = await _db.HoldingsFifoOpenLots(
-                    holdingsAccountId, securityId,
-                    DateTime.SpecifyKind(instant.ToUniversalTime(), DateTimeKind.Utc),
-                    excludeHeaderId)
+            var open = await _db.HoldingsFifoOpenLots(
+                    holdingsAccountId, securityId, at, exclude, before, beforeLeg)
                 // Re-stated here: an ORDER BY inside a function is not a promise
                 // the outer query keeps, and the preview's FIFO walk is
-                // order-dependent. Same tie-break the walk itself uses.
-                .OrderBy(l => l.AcquiredAt)
-                .ThenBy(l => l.LegId)
-                .Select(l => new InvestmentLotDto(l.LegId, l.AcquiredAt, l.Quantity, l.UnitCost))
+                // order-dependent. The walk's own consumption order (mig 309).
+                .OrderBy(l => l.Ord)
+                .Select(l => new { l.LegId, l.AcquiredAt, l.Quantity, l.UnitCost, l.LotUnitCost })
                 .ToListAsync(cancellationToken)
                 .ConfigureAwait(false);
-            return LotsLookupResult.Ok(walked);
+            // Each lot at the cost its save takes it at (migration 313): a sale at the
+            // walk's own cost, as its cost basis sold is summed; a transfer at the 12
+            // places the planner moves it at.
+            var walked = open
+                .Select(l => new InvestmentLotDto(l.LegId, l.AcquiredAt, l.Quantity,
+                    transfer ? l.LotUnitCost : l.UnitCost))
+                .ToList();
+
+            // A new transfer is shown after every transfer leaving at its instant; its
+            // saved place among them is its id's, unknown until the save. The walk's
+            // events are this holdings account's legs of this security.
+            if (transfer)
+                mayDiffer = excludeHeaderId is null
+                && await (
+                        from l in _db.TxnLegs.AsNoTracking()
+                        join h in _db.TxnHeaders.AsNoTracking() on l.HeaderId equals h.Id
+                        where l.AccountId == holdingsAccountId
+                              && l.SecurityId == securityId
+                              && l.Quantity < 0m
+                              && h.Action == LedgerActions.TransferShares
+                              && h.PostedAt == at
+                              && !h.IsRecurringTemplate
+                              && !h.IsHidden
+                              && h.IsMergedInto == null
+                        select l.Id)
+                    .AnyAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            return LotsLookupResult.Ok(walked, mayDiffer);
         }
 
         var lots = await _db.Lots.AsNoTracking()
@@ -3011,4 +3435,29 @@ public sealed class InvestmentTransactionsRepository
         return LotsLookupResult.Ok(lots);
     }
 
+    /// <summary>A leg id no stored leg sorts after: a sale's place after every other sale
+    /// at its instant, where a new one is previewed (migration 312).</summary>
+    private static readonly Guid AfterEverySale = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
+
+    /// <summary>
+    /// The leg of shares an edit of <paramref name="headerId"/> into a sale on
+    /// (<paramref name="holdingsAccountId"/>, <paramref name="securityId"/>) keeps, so the
+    /// sale's place in the walk is that leg's: the first of the header's legs on that
+    /// holdings account, security and role in the order <see cref="PatchCoreAsync"/>
+    /// matches them (posting, then id). Null when it has none there, and the save writes a
+    /// new one.
+    /// </summary>
+    private async Task<Guid?> KeptSaleLegAsync(
+        Guid headerId, Guid holdingsAccountId, Guid securityId, CancellationToken cancellationToken)
+    {
+        var legs = await _db.TxnLegs.AsNoTracking()
+            .Where(l => l.HeaderId == headerId
+                     && l.AccountId == holdingsAccountId
+                     && l.SecurityId == securityId
+                     && l.PostingRole == PostingRoles.Security)
+            .Select(l => new { l.Id, l.PostingIndex })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return legs.OrderBy(l => l.PostingIndex).ThenBy(l => l.Id).Select(l => (Guid?)l.Id).FirstOrDefault();
+    }
 }

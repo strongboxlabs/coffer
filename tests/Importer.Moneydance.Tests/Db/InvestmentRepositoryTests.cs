@@ -364,9 +364,9 @@ public sealed class InvestmentRepositoryTests : DatabaseTest
 
         var headerId = Guid.NewGuid();
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, action, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+            VALUES (@Id, @LedgerId, 'manual', NOW(),
                 false, false, 'misc', NOW(), @Brokerage);",
             new { Id = headerId, LedgerId = ledgerId, Brokerage = brokerage });
 
@@ -409,9 +409,9 @@ public sealed class InvestmentRepositoryTests : DatabaseTest
         {
             // Legless, so no originating account (mig 263).
             var ex = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => conn.ExecuteAsync(@"
-                INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+                INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                     is_pending, is_hidden, action, created_at, originating_account_id)
-                VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+                VALUES (@Id, @LedgerId, 'manual', NOW(),
                     false, false, @Action, NOW(), NULL);",
                 new { Id = Guid.NewGuid(), LedgerId = TestLedger.Id, Action = oldAction }));
             Assert.Equal("23514", ex.SqlState);
@@ -430,9 +430,9 @@ public sealed class InvestmentRepositoryTests : DatabaseTest
         {
             // Legless, so no originating account (mig 263).
             await conn.ExecuteAsync(@"
-                INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+                INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                     is_pending, is_hidden, action, created_at, originating_account_id)
-                VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+                VALUES (@Id, @LedgerId, 'manual', NOW(),
                     false, false, @Action, NOW(), NULL);",
                 new { Id = Guid.NewGuid(), LedgerId = TestLedger.Id, Action = newAction });
         }
@@ -797,9 +797,9 @@ public sealed class InvestmentRepositoryTests : DatabaseTest
 
         // Legless, so no originating account (mig 263).
         var ex = await Assert.ThrowsAsync<PostgresException>(() => conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, action, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+            VALUES (@Id, @LedgerId, 'manual', NOW(),
                 false, false, 'split', NOW(), NULL);",
             new { Id = Guid.NewGuid(), LedgerId = TestLedger.Id }));
         Assert.Equal("23514", ex.SqlState);    // check_violation
@@ -901,9 +901,9 @@ public sealed class InvestmentRepositoryTests : DatabaseTest
         var action = quantity > 0 ? "buy" : "sell";
 
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, action, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', @PostedAt,@PostedAt,
+            VALUES (@Id, @LedgerId, 'manual', @PostedAt,
                 false, false, @Action, @PostedAt, @BrokerageId);",
             new { Id = headerId, LedgerId = ledgerId, PostedAt = posted, Action = action, BrokerageId = brokerageId });
 
@@ -990,9 +990,9 @@ public sealed class InvestmentRepositoryTests : DatabaseTest
         var cashAmount = -holdingsAmount;
 
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, action, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', @PostedAt,@PostedAt,
+            VALUES (@Id, @LedgerId, 'manual', @PostedAt,
                 false, false, 'buy', @PostedAt, @BrokerageId);",
             new { Id = headerId, LedgerId = ledgerId, PostedAt = posted, BrokerageId = brokerageId });
 

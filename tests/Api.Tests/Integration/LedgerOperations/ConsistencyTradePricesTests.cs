@@ -352,7 +352,7 @@ public sealed class ConsistencyTradePricesTests : DatabaseTest
         await ledger.AddInvestmentBuyAsync(
             brokerage.Id, holdings, security, 400m, 25.1234m, Utc(2024, 3, 15));
         await ledger.AddInvestmentBuyAsync(
-            brokerage.Id, holdings, security, 0.125m, 0.5678m, Utc(2024, 3, 15));
+            brokerage.Id, holdings, security, 0.25m, 41.5678m, Utc(2024, 3, 15));
 
         await using var db = Db.NewDbContext();
 
@@ -362,7 +362,7 @@ public sealed class ConsistencyTradePricesTests : DatabaseTest
 
         var stored = Assert.Single(await db.SecurityPrices.AsNoTracking()
             .Where(p => p.SecurityId == security).ToListAsync());
-        Assert.Equal(0.5678m, stored.Price);
+        Assert.Equal(41.5678m, stored.Price);
 
         // And the checker agrees with what the writer wrote — which is the whole
         // point. Before 234 these two disagreed by construction.
@@ -484,6 +484,300 @@ public sealed class ConsistencyTradePricesTests : DatabaseTest
             .Where(p => p.SecurityId == security).ToListAsync());
         Assert.Equal(88.4321m, stored.Price);
         Assert.Equal(PriceSource.Trade, stored.Source);
+    }
+
+    /// <summary>
+    /// The Moneydance importer's marker on a header (<c>txn_headers.import_source</c>): the one
+    /// thing that says a trade's unit price was derived by division (migration 314).</summary>
+    private const string Imported = "moneydance_export";
+
+    /// <summary>
+    /// The product's own writer, for one security and day.
+    /// </summary>
+    private static Task ReseedAsync(AppDbContext db, Guid ledgerId, Guid security, DateTime day) =>
+        new TradePriceRecomputeService(db).ReseedAsync(
+            [(ledgerId, security, DateOnly.FromDateTime(day))]);
+
+    /// <summary>
+    /// An imported trade too small for its recorded figures to give its price prices no day
+    /// (migration 314, ADR-0084 D7), through the product's own writer: a dust trade alone
+    /// stores nothing, beside a real execution that sorts BEFORE it the real execution's
+    /// price stands, and the same tiny trade typed in Coffer (its price was not derived)
+    /// prices its day. Over the boundary matrix.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task An_imported_trade_too_small_to_price_a_day_leaves_the_real_trades_price_and_a_typed_one_prices_it(
+        Boundary.Position position)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var mixed = await ledger.AddSecurityAsync("Mixed Fund", "MIXD");
+        var dustOnly = await ledger.AddSecurityAsync("Dust Fund", "DUST");
+        var typed = await ledger.AddSecurityAsync("Typed Fund", "TYPD");
+        var day = Utc(2024, 3, 15);
+
+        await ledger.AddInvestmentBuyAsync(
+            brokerage.Id, holdings, mixed, position.Quantity, position.BuyPrice, day,
+            importSource: Imported);
+        // A ten-thousandth of a share at a price whose cent amount is rounding, later by seq.
+        await ledger.AddInvestmentSellAsync(
+            brokerage.Id, holdings, mixed, 0.0001m, 700m, day, importSource: Imported);
+        await ledger.AddInvestmentSellAsync(
+            brokerage.Id, holdings, dustOnly, 0.0001m, 700m, day, importSource: Imported);
+        // The same figures entered in Coffer: its user typed the price.
+        await ledger.AddInvestmentSellAsync(brokerage.Id, holdings, typed, 0.0001m, 700m, day);
+
+        await using var db = Db.NewDbContext();
+        foreach (var security in new[] { mixed, dustOnly, typed })
+            await ReseedAsync(db, ledger.LedgerId, security, day);
+
+        var prices = await db.SecurityPrices.AsNoTracking()
+            .Where(p => p.LedgerId == ledger.LedgerId).ToListAsync();
+        Assert.Equal(2, prices.Count);
+        Assert.Equal(position.BuyPrice, Assert.Single(prices, p => p.SecurityId == mixed).Price);
+        Assert.Equal(700m, Assert.Single(prices, p => p.SecurityId == typed).Price);
+        Assert.DoesNotContain(prices, p => p.SecurityId == dustOnly);
+
+        var trade = TradePrices(await Consistency(db).CheckAsync(ledger.LedgerId));
+        Assert.True(trade.Healthy, "a dust trade was reported against a priced day: " + Describe(trade));
+    }
+
+    /// <summary>
+    /// The quantity's resolution is the security's share_decimals: an imported trade of a few
+    /// thousandths of a unit at a high price, of a security kept to eight places, prices its
+    /// day, as the same figures do not at four places.
+    /// </summary>
+    [Fact]
+    public async Task An_imported_trade_of_a_security_kept_to_more_places_prices_its_day()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var eight = await ledger.AddSecurityAsync("Eight Place Fund", "EGHT", shareDecimals: 8);
+        var four = await ledger.AddSecurityAsync("Four Place Fund", "FOUR", shareDecimals: 4);
+        var day = Utc(2024, 3, 15);
+
+        await using var db = Db.NewDbContext();
+        foreach (var security in new[] { eight, four })
+            await ledger.AddInvestmentBuyAsync(
+                brokerage.Id, holdings, security, 0.005m, 20000m, day, importSource: Imported);
+        foreach (var security in new[] { eight, four })
+            await ReseedAsync(db, ledger.LedgerId, security, day);
+
+        var prices = await db.SecurityPrices.AsNoTracking()
+            .Where(p => p.LedgerId == ledger.LedgerId).ToListAsync();
+        Assert.Equal(20000m, Assert.Single(prices).Price);
+        Assert.Equal(eight, prices[0].SecurityId);
+        Assert.True(TradePrices(await Consistency(db).CheckAsync(ledger.LedgerId)).Healthy);
+    }
+
+    /// <summary>
+    /// The amount's resolution is the minor units of its currency: an imported share at a low
+    /// price prices its day in a currency with three places and not in one with none, a share
+    /// at a price of one fails at two, and a hundred shares at a hundredth of a unit fail at two
+    /// (a trade of a share or more is not exempt).
+    /// </summary>
+    [Fact]
+    public async Task An_imported_trades_amount_is_judged_at_its_currencys_minor_units()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var yen = await ledger.AddInvestmentAccountAsync("Brokerage Zero", currencyCode: "JPY");
+        var dinar = await ledger.AddInvestmentAccountAsync("Brokerage Three", currencyCode: "KWD");
+        var dollar = await ledger.AddInvestmentAccountAsync("Brokerage Two");
+        var inYen = await ledger.AddSecurityAsync("Fund Yen", "YEN");
+        var inDinar = await ledger.AddSecurityAsync("Fund Dinar", "DNR");
+        var oneDollar = await ledger.AddSecurityAsync("Fund One", "ONE");
+        var cents = await ledger.AddSecurityAsync("Fund Cents", "CNT");
+        var day = Utc(2024, 3, 15);
+
+        await ledger.AddInvestmentBuyAsync(yen.Id, yen.HoldingsAccountId!.Value, inYen, 1m, 50m, day, importSource: Imported);
+        await ledger.AddInvestmentBuyAsync(dinar.Id, dinar.HoldingsAccountId!.Value, inDinar, 1m, 1m, day, importSource: Imported);
+        await ledger.AddInvestmentBuyAsync(dollar.Id, dollar.HoldingsAccountId!.Value, oneDollar, 1m, 1m, day, importSource: Imported);
+        await ledger.AddInvestmentBuyAsync(dollar.Id, dollar.HoldingsAccountId!.Value, cents, 100m, 0.01m, day, importSource: Imported);
+
+        await using var db = Db.NewDbContext();
+        foreach (var security in new[] { inYen, inDinar, oneDollar, cents })
+            await ReseedAsync(db, ledger.LedgerId, security, day);
+
+        var prices = await db.SecurityPrices.AsNoTracking()
+            .Where(p => p.LedgerId == ledger.LedgerId).ToListAsync();
+        var priced = Assert.Single(prices);
+        Assert.Equal((inDinar, 1m, "KWD"), (priced.SecurityId, priced.Price, priced.CurrencyCode));
+        Assert.True(TradePrices(await Consistency(db).CheckAsync(ledger.LedgerId)).Healthy);
+    }
+
+    /// <summary>
+    /// The amount's resolution is the BROKERAGE's currency (the importer scales the amount by
+    /// the brokerage), never the holdings account's, which can drift from it (the
+    /// holdings_currency check reports that). A dollar brokerage whose holdings account is in
+    /// a currency with no minor unit judges a share at a low price at two places and prices
+    /// its day; a brokerage with none whose holdings account is in dollars judges it at none
+    /// and prices nothing.
+    /// </summary>
+    [Fact]
+    public async Task An_imported_trade_is_judged_at_its_brokerages_currency_not_its_holdings_accounts()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var dollarBrokerage = await ledger.AddInvestmentAccountAsync("Brokerage Dollar");
+        var yenBrokerage = await ledger.AddInvestmentAccountAsync("Brokerage Yen", currencyCode: "JPY");
+        var judgedAtTwo = await ledger.AddSecurityAsync("Fund Two", "TWO");
+        var judgedAtNone = await ledger.AddSecurityAsync("Fund None", "NON");
+        var day = Utc(2024, 3, 15);
+
+        // The drift an earlier edit left: the holdings account kept the code it had.
+        await using var db = Db.NewDbContext();
+        await db.Accounts.Where(a => a.Id == dollarBrokerage.HoldingsAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.CurrencyCode, "JPY"));
+        await db.Accounts.Where(a => a.Id == yenBrokerage.HoldingsAccountId)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.CurrencyCode, "USD"));
+
+        await ledger.AddInvestmentBuyAsync(
+            dollarBrokerage.Id, dollarBrokerage.HoldingsAccountId!.Value, judgedAtTwo, 1m, 50m, day,
+            importSource: Imported);
+        await ledger.AddInvestmentBuyAsync(
+            yenBrokerage.Id, yenBrokerage.HoldingsAccountId!.Value, judgedAtNone, 1m, 50m, day,
+            importSource: Imported);
+        foreach (var security in new[] { judgedAtTwo, judgedAtNone })
+            await ReseedAsync(db, ledger.LedgerId, security, day);
+
+        var priced = Assert.Single(await db.SecurityPrices.AsNoTracking()
+            .Where(p => p.LedgerId == ledger.LedgerId).ToListAsync());
+        Assert.Equal((judgedAtTwo, 50m, "USD"), (priced.SecurityId, priced.Price, priced.CurrencyCode));
+        Assert.True(TradePrices(await Consistency(db).CheckAsync(ledger.LedgerId)).Healthy);
+    }
+
+    /// <summary>
+    /// An imported trade edited in Coffer keeps the importer's marker, so the rule still reads
+    /// it as imported (ADR-0084 D7: nothing in the row says its price was retyped). Pushed
+    /// through the investment edit endpoint down to a tiny quantity at a high price, it prices
+    /// no day, where the same edit of a trade typed in Coffer prices its day.
+    /// </summary>
+    [Fact]
+    public async Task An_imported_trade_edited_in_coffer_keeps_its_marker_and_is_still_judged_as_imported()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var importedFund = await ledger.AddSecurityAsync("Imported Fund", "IMPT");
+        var typedFund = await ledger.AddSecurityAsync("Typed Fund", "TYPD");
+        var day = Utc(2024, 3, 15);
+
+        var importedLeg = await ledger.AddInvestmentBuyAsync(
+            brokerage.Id, holdings, importedFund, 10m, 180m, day, importSource: Imported);
+        var typedLeg = await ledger.AddInvestmentBuyAsync(brokerage.Id, holdings, typedFund, 10m, 180m, day);
+
+        await using var db = Db.NewDbContext();
+        async Task<Guid> HeaderOf(Guid legId) =>
+            await db.TxnLegs.AsNoTracking().Where(l => l.Id == legId).Select(l => l.HeaderId).SingleAsync();
+        var importedHeader = await HeaderOf(importedLeg);
+        var typedHeader = await HeaderOf(typedLeg);
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        var cookie = await ledger.IssueSessionCookieAsync();
+        using var client = factory.CreateClient(
+            new WebApplicationFactoryClientOptions { HandleCookies = false });
+        client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
+
+        foreach (var (header, security) in new[] { (importedHeader, importedFund), (typedHeader, typedFund) })
+        {
+            // The body is the row's new state, as the editor sends it.
+            var patch = await client.PatchAsJsonAsync(
+                $"/api/ledgers/{ledger.LedgerId}/investment-transactions/{header}",
+                new PatchInvestmentTransactionRequest
+                {
+                    BrokerageAccountId = brokerage.Id, PostedAt = day, Action = "buy",
+                    SecurityId = security, Shares = 0.0001m, Price = 700m,
+                });
+            Assert.True(patch.IsSuccessStatusCode, await patch.Content.ReadAsStringAsync());
+        }
+
+        Assert.Equal(Imported,
+            (await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == importedHeader)).ImportSource);
+        Assert.Null((await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == typedHeader)).ImportSource);
+        var prices = await db.SecurityPrices.AsNoTracking()
+            .Where(p => p.LedgerId == ledger.LedgerId).ToListAsync();
+        Assert.Equal(typedFund, Assert.Single(prices).SecurityId);
+        Assert.True(TradePrices(await Consistency(db).CheckAsync(ledger.LedgerId)).Healthy);
+    }
+
+    /// <summary>
+    /// A share movement (<c>ShrsIn</c>) on a day of imported dust is no execution: the day
+    /// prices nothing, and nothing is reported.
+    /// </summary>
+    [Fact]
+    public async Task A_share_movement_on_a_day_of_dust_prices_nothing()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var counter = await ledger.AddBankAccountAsync("Transfers");   // the movement's counter account
+        var security = await ledger.AddSecurityAsync("Dust Fund", "DUST");
+        var day = Utc(2024, 3, 15);
+
+        await ledger.AddInvestmentSellAsync(
+            brokerage.Id, holdings, security, 0.0001m, 700m, day, importSource: Imported);
+        // The movement carries its basis per share as a unit price, as an imported one does.
+        await ledger.AddSharesInAsync(
+            brokerage.Id, holdings, counter.Id, security, 100m, 5000m, day, carryUnitPrice: true);
+
+        await using var db = Db.NewDbContext();
+        await ReseedAsync(db, ledger.LedgerId, security, day);
+
+        Assert.Empty(await db.SecurityPrices.AsNoTracking()
+            .Where(p => p.LedgerId == ledger.LedgerId).ToListAsync());
+        Assert.True(TradePrices(await Consistency(db).CheckAsync(ledger.LedgerId)).Healthy);
+    }
+
+    /// <summary>
+    /// A price whose trades are all gone stays in the advisory, as before, even when the
+    /// trade that left was dust: a hidden execution of any size stands behind nothing. Not a
+    /// finding, and the repair leaves it.
+    /// </summary>
+    [Fact]
+    public async Task A_price_whose_only_trade_was_deleted_stays_advisory_when_that_trade_was_dust()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var security = await ledger.AddSecurityAsync("Dust Fund", "DUST");
+        var day = Utc(2024, 3, 15);
+
+        // An imported row (it carries an external id), so the product's delete hides it.
+        var legId = await ledger.AddInvestmentSellAsync(
+            brokerage.Id, holdings, security, 0.0001m, 700m, day,
+            importSource: Imported, externalId: "ext-dust-1");
+        // The price the trade seeded before it was deleted (a delete does not retract, ADR-0084 D4).
+        await ledger.AddSecurityPriceAsync(security, 700m, day, PriceSource.Trade);
+
+        await using var db = Db.NewDbContext();
+        var headerId = await db.TxnLegs.AsNoTracking()
+            .Where(l => l.Id == legId).Select(l => l.HeaderId).SingleAsync();
+
+        // The delete an imported row takes: the investment endpoint soft-hides it.
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        var cookie = await ledger.IssueSessionCookieAsync();
+        using var client = factory.CreateClient(
+            new WebApplicationFactoryClientOptions { HandleCookies = false });
+        client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
+        var delete = await client.DeleteAsync(
+            $"/api/ledgers/{ledger.LedgerId}/investment-transactions/{headerId}");
+        Assert.Equal(HttpStatusCode.OK, delete.StatusCode);
+        Assert.True((await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == headerId)).IsHidden,
+            "the delete did not hide the imported row");
+
+        var consistency = Consistency(db);
+        var report = await consistency.CheckAsync(ledger.LedgerId);
+        Assert.True(TradePrices(report).Healthy);
+        var advisory = Assert.Single(report.UnbackedPrices);
+        Assert.Equal(security, advisory.SecurityId);
+        Assert.Equal(1, advisory.Count);
+
+        _ = await consistency.RepairAsync(ledger.LedgerId, ConsistencyProjections.TradePrices);
+        var stored = Assert.Single(await db.SecurityPrices.AsNoTracking()
+            .Where(p => p.SecurityId == security).ToListAsync());
+        Assert.Equal(700m, stored.Price);
     }
 
     /// <summary>

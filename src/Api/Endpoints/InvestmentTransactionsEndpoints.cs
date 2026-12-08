@@ -50,13 +50,8 @@ public static class InvestmentTransactionsEndpoints
         // survives with its own fields.
         group.MapGet("/{headerId:guid}/merge-candidates", MergeCandidatesAsync);
 
-        // In-kind transfer scrub (ADR-0065 D4): convert a detected sell+buy pair
-        // into a single transfer_shares. Detection is the read-only MCP tool
-        // find_in_kind_transfer_candidates; this is the explicit per-pair apply.
-        routes.MapGroup("/api/ledgers/{ledgerId:guid}/in-kind-transfers")
-            .RequireAuthorization()
-            .RequireLedgerAccess()
-            .MapPost("/convert", ConvertInKindAsync);
+        // The in-kind convert (ADR-0065 D4) is the MCP tool convert_in_kind_transfer; the app
+        // never called a route for it, so none is mapped (ADR-0065 D4 amended).
 
         // FIFO lot preview for the editor's Sell / SellX popover.
         // Lives under /accounts/.../securities/.../lots — separate
@@ -380,53 +375,6 @@ public static class InvestmentTransactionsEndpoints
         };
     }
 
-    /// <summary>
-    /// <c>POST /api/ledgers/{ledgerId}/in-kind-transfers/convert</c> (ADR-0065 D4).
-    /// Replace a detected sell+buy pair (really an in-kind transfer) with a single
-    /// <c>transfer_shares</c> — zero realized gain, original cost basis carried.
-    /// Atomic (deletes both, creates one). The pair comes from the read-only
-    /// <c>find_in_kind_transfer_candidates</c> MCP detection; the user reviews each
-    /// against a brokerage statement before calling this.
-    /// </summary>
-    private static async Task<IResult> ConvertInKindAsync(
-        Guid ledgerId,
-        ConvertInKindTransferRequest request,
-        ICurrentUserAccessor currentUser,
-        LedgersRepository ledgers,
-        InvestmentTransactionsRepository investmentTxns,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        var visible = await ledgers.GetVisibleByIdAsync(
-            currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
-        if (visible is null)
-            return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
-                "Ledger not found or not visible to this user.");
-
-        var outcome = await investmentTxns.ConvertInKindTransferAsync(
-            ledgerId, request.SellHeaderId, request.BuyHeaderId, cancellationToken).ConfigureAwait(false);
-
-        if (outcome.CreateFail is { } cf) return MapFailureProblem(cf, outcome.Detail);
-        return outcome.Result switch
-        {
-            InvestmentTransactionsRepository.ConvertInKindResult.Ok =>
-                Results.Created(
-                    $"/api/ledgers/{ledgerId}/investment-transactions/{outcome.HeaderId}",
-                    new CreateInvestmentTransactionResponse(outcome.HeaderId)),
-            InvestmentTransactionsRepository.ConvertInKindResult.SellNotFound =>
-                BusinessError.Problem(BusinessError.Codes.InKindTransferSellNotFound,
-                    "sellHeaderId is not a live sell/sellx investment header in this ledger."),
-            InvestmentTransactionsRepository.ConvertInKindResult.BuyNotFound =>
-                BusinessError.Problem(BusinessError.Codes.InKindTransferBuyNotFound,
-                    "buyHeaderId is not a live buy/buyx investment header in this ledger."),
-            InvestmentTransactionsRepository.ConvertInKindResult.NotAValidPair =>
-                BusinessError.Problem(BusinessError.Codes.InKindTransferNotAValidPair,
-                    "The two headers are not a valid in-kind pair (need the same security, same date, equal quantity, and two distinct investment accounts)."),
-            _ => Results.Problem("Unknown convert-in-kind result.", statusCode: 500),
-        };
-    }
-
     private static (string Code, string Message) MapPatchFailure(
         InvestmentTransactionsRepository.PatchFailure failure) => failure switch
     {
@@ -439,6 +387,9 @@ public static class InvestmentTransactionsEndpoints
         InvestmentTransactionsRepository.PatchFailure.MergeSourceInvalid =>
             (BusinessError.Codes.MergeSourceInvalid,
              "The row you're merging is no longer a fresh review row, or the chosen match isn't a settled, visible transaction."),
+        InvestmentTransactionsRepository.PatchFailure.InKindTransferShape =>
+            (BusinessError.Codes.InKindTransferShapeLocked,
+             "This transfer came from an in-kind conversion: change its memo or tags here, or delete it to undo the conversion and convert again."),
         _ => (BusinessError.Codes.TransactionNotInLedger, "Patch failed."),
     };
 
@@ -446,7 +397,7 @@ public static class InvestmentTransactionsEndpoints
     /// <c>GET /api/ledgers/{ledgerId}/accounts/{accountId}/securities/{securityId}/lots</c>.
     /// Returns open lots ordered ascending by <c>acquired_at</c> —
     /// the order FIFO consumption walks. Used by the editor's Sell /
-    /// SellX preview popover (ADR-0029).
+    /// SellX / Transfer shares preview popover (ADR-0029).
     /// </summary>
     /// <remarks>
     /// <paramref name="accountId"/> is the user-visible brokerage's
@@ -457,6 +408,20 @@ public static class InvestmentTransactionsEndpoints
     /// and <c>&amp;exclude_header_id=</c> leaves the transaction being edited
     /// out of it (migration 256). Together they answer the preview's real
     /// question: what was available to THIS sale, when it happened.
+    ///
+    /// <c>&amp;transfer=true</c> says the draft is a transfer of shares: the lots are
+    /// the planner's, held where the transfer stands, <c>exclude_header_id</c> being
+    /// the transfer's own place (migration 309), and <c>mayDiffer</c> is set for a new
+    /// one whose place among other transfers at its instant is not known until it is
+    /// saved (ADR-0119). Without it the draft is a sale: the lots held where its leg of
+    /// shares stands among the sales at its instant, before every transfer there
+    /// (migration 312), and <c>mayDiffer</c> is set for one whose save writes a new leg
+    /// when another sale is there.
+    ///
+    /// <c>&amp;detail=true</c> asks for the reply as <see cref="OpenLotsDto"/>, the
+    /// lots with <c>mayDiffer</c>. Without it the reply is the plain array of lots it
+    /// was before <c>mayDiffer</c> existed, so an app left open across an upgrade keeps
+    /// reading it (ADR-0119 D14).
     /// </remarks>
     private static async Task<IResult> GetOpenLotsAsync(
         Guid ledgerId,
@@ -464,6 +429,8 @@ public static class InvestmentTransactionsEndpoints
         Guid securityId,
         DateTime? as_of,
         Guid? exclude_header_id,
+        bool? transfer,
+        bool? detail,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         InvestmentTransactionsRepository investmentTxns,
@@ -477,7 +444,7 @@ public static class InvestmentTransactionsEndpoints
 
         var result = await investmentTxns
             .GetOpenLotsAsync(ledgerId, accountId, securityId, as_of, exclude_header_id,
-                cancellationToken)
+                transfer ?? false, cancellationToken)
             .ConfigureAwait(false);
 
         if (result.Failure is { } failure)
@@ -486,7 +453,11 @@ public static class InvestmentTransactionsEndpoints
             return BusinessError.Problem(code, message);
         }
 
-        return Results.Ok(result.Lots);
+        // The reply's shape changes only behind an opt-in (ADR-0119 D14): a tab still
+        // running an app from before mayDiffer reads the plain array it always read.
+        return detail == true
+            ? Results.Ok(new OpenLotsDto(result.Lots, result.MayDiffer))
+            : Results.Ok(result.Lots);
     }
 
     private static (string Code, string Message) MapLotsFailure(
@@ -608,8 +579,9 @@ public static class InvestmentTransactionsEndpoints
         // edited down, or a sale moved earlier, leaves a LATER sale short too.
         InvestmentTransactionsRepository.CreateFailure.InsufficientShares =>
             (BusinessError.Codes.InvestmentTxnInsufficientShares,
-             "Not enough shares: this would leave a sale taking more shares than the account "
-             + "held at that point. Reduce the shares, or check the purchases before it."),
+             "This change would leave a later sale or transfer out with more shares than the "
+             + "account holds. Fix that later row first, or correct the earlier buys (a buy that "
+             + "is too small, or a missing one), then save this one."),
         // A transfer between currencies records both amounts (ADR-0114 D13, ADR-0029).
         InvestmentTransactionsRepository.CreateFailure.TransferAmountRequired =>
             (BusinessError.Codes.InvestmentTxnTransferAmountRequired,
@@ -631,6 +603,10 @@ public static class InvestmentTransactionsEndpoints
             (BusinessError.Codes.RateUnavailable,
              "A lot being moved has no exchange rate for the day it was acquired, so its cost "
              + "cannot be converted. Nothing was moved."),
+        // Without its FailureDetail (MapFailureProblem names the security and its places).
+        InvestmentTransactionsRepository.CreateFailure.SharesPlacesExceedSecurity =>
+            (BusinessError.Codes.InvestmentTxnSharesPlacesExceedSecurity,
+             "The share count carries more decimal places than the security allows."),
         _ => (BusinessError.Codes.InvestmentTxnActionInvalid,
               "Invalid investment transaction request."),
     };
@@ -653,6 +629,20 @@ public static class InvestmentTransactionsEndpoints
             case InvestmentTransactionsRepository.CreateFailure.AmountPlacesExceedCurrency
                 when detail is { CurrencyCode: { } currency, Field: { } field }:
                 return MoneyPlaces.Refusal(currency, field);
+            case InvestmentTransactionsRepository.CreateFailure.SharesPlacesExceedSecurity
+                when detail is { SecurityId: { } securityId, SecurityName: { } securityName, ShareDecimals: { } places }:
+                return BusinessError.Problem(
+                    BusinessError.Codes.InvestmentTxnSharesPlacesExceedSecurity,
+                    $"{securityName} allows {places} decimal {(places == 1 ? "place" : "places")} in shares. "
+                    + "Change it on the security's page.",
+                    title: null,
+                    extra: new Dictionary<string, object?>
+                    {
+                        ["field"] = "shares",
+                        ["securityId"] = securityId,
+                        ["securityName"] = securityName,
+                        ["shareDecimals"] = places,
+                    });
             case InvestmentTransactionsRepository.CreateFailure.RateUnavailable
                 when detail is { MissingRates: { Count: > 0 } missing }:
                 return BusinessError.Problem(

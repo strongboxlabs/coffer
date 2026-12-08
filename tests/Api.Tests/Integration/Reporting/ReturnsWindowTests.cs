@@ -130,7 +130,7 @@ public sealed class ReturnsWindowTests : DatabaseTest
         });
 
         var r = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
+            ledger.LedgerId, accountIds: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
 
         // The anchor: the dividend reached the end value at all.
         Assert.Equal(ValueBeforeTheWindow + dividend, r.EndValue);
@@ -166,14 +166,14 @@ public sealed class ReturnsWindowTests : DatabaseTest
         await ContributeAsync(client, ledger, p.BankId, p.BrokerageId, contribution, end);
 
         var after = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: end, toUtc: null, today: WindowLastDay);
+            ledger.LedgerId, accountIds: null, fromUtc: end, toUtc: null, today: WindowLastDay);
         // The anchor: the contribution is real, and the window starting at it has it.
         Assert.Equal(contribution, after.NetContributions);
         Assert.Equal(ValueBeforeTheWindow, after.StartValue);
         Assert.Equal(ValueBeforeTheWindow + contribution, after.EndValue);
 
         var before = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: WindowStart, toUtc: end, today: WindowLastDay);
+            ledger.LedgerId, accountIds: null, fromUtc: WindowStart, toUtc: end, today: WindowLastDay);
         Assert.Equal(end, before.EndDate);
         Assert.Equal(ValueBeforeTheWindow, before.EndValue);
         Assert.Equal(0m, before.NetContributions);
@@ -201,7 +201,7 @@ public sealed class ReturnsWindowTests : DatabaseTest
         await ContributeAsync(client, ledger, p.BankId, p.BrokerageId, contribution, end);
 
         var returns = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: WindowStart, toUtc: end, today: WindowLastDay);
+            ledger.LedgerId, accountIds: null, fromUtc: WindowStart, toUtc: end, today: WindowLastDay);
 
         // The anchor: allocation at the end itself holds the contribution dated there.
         var atEnd = await NewRepo().AllocationAsync(ledger.LedgerId, asOfUtc: end);
@@ -227,7 +227,7 @@ public sealed class ReturnsWindowTests : DatabaseTest
         await ContributeAsync(client, ledger, p.BankId, p.BrokerageId, contribution, WindowStart);
 
         var r = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
+            ledger.LedgerId, accountIds: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
 
         Assert.Equal(ValueBeforeTheWindow + contribution, r.EndValue);
         Assert.Equal(contribution, r.NetContributions);
@@ -306,7 +306,7 @@ public sealed class ReturnsWindowTests : DatabaseTest
         await ledger.AddSecurityPriceAsync(security, endPrice, Utc(2026, 9, 15));
 
         var r = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
+            ledger.LedgerId, accountIds: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
 
         var startMarketValue = ReportingScale.MarketValue(p.Quantity, startPrice);
         var endMarketValue = ReportingScale.MarketValue(p.Quantity, endPrice);
@@ -339,7 +339,7 @@ public sealed class ReturnsWindowTests : DatabaseTest
         await ContributeAsync(client, ledger, p.BankId, p.BrokerageId, contribution, lastCounted);
 
         var r = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
+            ledger.LedgerId, accountIds: null, fromUtc: WindowStart, toUtc: null, today: WindowLastDay);
 
         // The anchor: the end is that instant, and the contribution is valued into it.
         Assert.Equal(lastCounted, r.EndDate);

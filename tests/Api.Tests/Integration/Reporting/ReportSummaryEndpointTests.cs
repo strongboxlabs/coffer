@@ -14,10 +14,12 @@ namespace Coffer.Api.Tests.Integration.Reporting;
 /// </summary>
 /// <remarks>
 /// A GET with query parameters rather than a POST with a spec body: every
-/// <c>ReportSpec</c> field is a scalar, so a report stays a URL you can link
-/// and reload. These tests are therefore also about the PARSING — the spec
-/// arrives as a dozen strings, and a silently-defaulted field would produce a
-/// plausible report answering a question nobody asked.
+/// <c>ReportSpec</c> field is a scalar or a repeated key, so a report stays a URL
+/// you can link and reload. These tests are therefore also about the PARSING — the
+/// spec arrives as a few dozen strings, and a silently-defaulted field would produce
+/// a plausible report answering a question nobody asked. A key that is absent takes
+/// the one default set (a sliding twelve months, by month), so the tests over fixed
+/// dates say <c>dateMode=Static</c>.
 /// </remarks>
 [Collection(ApiCollection.Name)]
 public sealed class ReportSummaryEndpointTests : DatabaseTest
@@ -53,7 +55,7 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
         await using var factory = new ApiFactory(Db);
         using var client = await ClientAsync(factory, ledger);
 
-        var response = await client.GetAsync(Url(ledger.LedgerId, "measure=Spending&groupBy=Category"));
+        var response = await client.GetAsync(Url(ledger.LedgerId, "measure=Spending&groupBy=Category&bucket=None&dateMode=Static"));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
@@ -77,7 +79,7 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
         using var client = await ClientAsync(factory, ledger);
 
         var body = await client.GetFromJsonAsync<JsonElement>(
-            Url(ledger.LedgerId, "measure=Spending&groupBy=Tag"));
+            Url(ledger.LedgerId, "measure=Spending&groupBy=Tag&dateMode=Static"));
 
         var names = body.GetProperty("rows").EnumerateArray()
             .Select(r => r.GetProperty("groupName").GetString()).ToList();
@@ -98,7 +100,7 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
         using var client = await ClientAsync(factory, ledger);
 
         var body = await client.GetFromJsonAsync<JsonElement>(
-            Url(ledger.LedgerId, "dateMode=Sliding&windowCount=3&windowUnit=Month"));
+            Url(ledger.LedgerId, "dateMode=Sliding&windowCount=3&windowUnit=Month&windowAlign=false&bucket=None"));
 
         // Only the recent spend, not both — the window reached the repository rather than being
         // dropped somewhere in the parse.
@@ -111,6 +113,25 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
     [InlineData("bucket=Fortnight")]
     [InlineData("windowCount=lots")]
     [InlineData("from=whenever")]
+    // A number or a comma-joined pair reads as SOME value of an enum to Enum.TryParse;
+    // neither is a name the caller gave.
+    [InlineData("measure=1")]
+    [InlineData("measure=Spending,Income")]
+    [InlineData("measure=Spending&measure=Income")]
+    [InlineData("dateBasis=Settled")]
+    [InlineData("compare=Yesterday")]
+    [InlineData("cleared=Maybe")]
+    [InlineData("minAmount=-5")]
+    [InlineData("maxAmount=lots")]
+    [InlineData("accountIds=00000000-0000-0000-0000-000000000001&accountIds=first")]
+    [InlineData("categoryIds=first")]
+    [InlineData("tagIds=first")]
+    [InlineData("tagId=first")]
+    [InlineData("text=one&text=two")]
+    // Complete periods are a sliding, aligned window's; on any other they would read as
+    // a different range.
+    [InlineData("dateMode=Static&windowComplete=true")]
+    [InlineData("windowAlign=false&windowComplete=true")]
     public async Task A_parameter_it_cannot_read_is_refused_rather_than_defaulted(string query)
     {
         // The alternative — fall back to the default — returns a confident,
@@ -149,7 +170,8 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
         // A report with no cut is read as it always was: no rest, and rows that carry
         // neither drawn nor isDirect, in the order the SPA and saved callers know. Each row
         // names the currency its amount is in, after the amount (ADR-0114 D7), and then
-        // its full name (ADR-0104 amendment 2026-11-20).
+        // its full name (ADR-0104 amendment 2026-11-20). The result's period count, average
+        // and comparison (ADR-0104 D4) follow, null where they do not apply.
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await SeedParentChildAndOtherAsync(ledger);
 
@@ -159,11 +181,13 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
         foreach (var rollup in new[] { "false", "true" })
         {
             var body = await client.GetFromJsonAsync<JsonElement>(
-                Url(ledger.LedgerId, $"measure=Spending&groupBy=Category&bucket=Month&rollup={rollup}"));
+                Url(ledger.LedgerId, $"measure=Spending&groupBy=Category&bucket=Month&dateMode=Static&rollup={rollup}"));
 
             Assert.Equal(
-                ["rows", "total", "fromUtc", "toUtc", "periodTotals", "groupTotals", "currencyCode"],
+                ["rows", "total", "fromUtc", "toUtc", "periodTotals", "groupTotals", "currencyCode",
+                 "periodCount", "averageTotal", "previous"],
                 PropertyNames(body));
+            Assert.Equal(JsonValueKind.Null, body.GetProperty("previous").ValueKind);
             var rows = body.GetProperty("rows").EnumerateArray().ToList();
             Assert.All(rows, row => Assert.Equal(
                 ["period", "groupId", "groupName", "parentId", "amount", "currencyCode", "groupPath"], PropertyNames(row)));
@@ -188,11 +212,14 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
         // Rolled up, a cut of two keeps the parent and its child; the parent is drawn
         // by the child and by a row of its own postings, and the other category is the rest.
         var body = await client.GetFromJsonAsync<JsonElement>(
-            Url(ledger.LedgerId, "measure=Spending&groupBy=Category&bucket=Month&rollup=true&topN=2"));
+            Url(ledger.LedgerId, "measure=Spending&groupBy=Category&bucket=Month&dateMode=Static&rollup=true&topN=2"));
 
-        // A rest of one series names it.
+        // A rest of one series names it. Its average, share and comparison figures follow,
+        // null where they do not apply.
         var rest = body.GetProperty("rest");
-        Assert.Equal(["count", "total", "byPeriod", "only"], PropertyNames(rest));
+        Assert.Equal(
+            ["count", "total", "byPeriod", "only", "average", "percent", "previous", "change", "changePercent"],
+            PropertyNames(rest));
         Assert.Equal(1, rest.GetProperty("count").GetInt32());
         var only = rest.GetProperty("only");
         Assert.Equal(["groupId", "groupName", "isDirect", "groupPath"], PropertyNames(only));
@@ -222,24 +249,67 @@ public sealed class ReportSummaryEndpointTests : DatabaseTest
 
         // A cut that keeps every category leaves an empty rest, which names nothing.
         var everything = await client.GetFromJsonAsync<JsonElement>(
-            Url(ledger.LedgerId, "measure=Spending&groupBy=Category&bucket=Month&rollup=true&topN=3"));
+            Url(ledger.LedgerId, "measure=Spending&groupBy=Category&bucket=Month&dateMode=Static&rollup=true&topN=3"));
         var empty = everything.GetProperty("rest");
         Assert.Equal(0, empty.GetProperty("count").GetInt32());
-        Assert.Equal(["count", "total", "byPeriod"], PropertyNames(empty));
+        Assert.Equal(
+            ["count", "total", "byPeriod", "average", "percent", "previous", "change", "changePercent"],
+            PropertyNames(empty));
     }
 
     [Fact]
-    public async Task A_daily_bucket_on_a_non_category_dimension_is_a_400_not_a_500()
+    public async Task A_daily_bucket_on_a_non_category_dimension_is_answered_by_day()
     {
-        // The repository throws for this on purpose: honouring it would return
-        // MONTHLY buckets labelled as days. Unhandled it would surface as a
-        // 500, which reads as a server fault rather than a bad request.
+        // Day is offered for every grouping (ADR-0104 D5). Two spends on two days of one
+        // month: a series that put the month, not the day, in its key would return one
+        // column labelled as a day.
         var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var groceries = await ledger.AddCategoryAsync("Groceries", "expense");
+        await ledger.AddTransactionPairAsync(groceries.Id, bank.Id, 10m, May, payee: "Payee A");
+        await ledger.AddTransactionPairAsync(groceries.Id, bank.Id, 25m, May.AddDays(3), payee: "Payee A");
         await using var factory = new ApiFactory(Db);
         using var client = await ClientAsync(factory, ledger);
 
-        var response = await client.GetAsync(Url(ledger.LedgerId, "bucket=Day&groupBy=Payee"));
+        var body = await client.GetFromJsonAsync<JsonElement>(Url(ledger.LedgerId,
+            "bucket=Day&groupBy=Payee&dateMode=Static&from=2026-05-01T00:00:00Z&to=2026-06-01T00:00:00Z"));
 
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var rows = body.GetProperty("rows").EnumerateArray()
+            .ToDictionary(r => r.GetProperty("period").GetString()!, r => r.GetProperty("amount").GetDecimal());
+        Assert.Equal(new Dictionary<string, decimal> { ["2026-05-15"] = 10m, ["2026-05-18"] = 25m }, rows);
+        // Every day of the range is a column, zero where nothing was spent.
+        Assert.Equal(31, body.GetProperty("periodTotals").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Absent_keys_read_as_the_one_default_set_and_a_legacy_tag_id_still_filters()
+    {
+        // The SPA's defaults: by category, spending, month by month over a sliding twelve
+        // months aligned to whole months. One spend inside that window and one far
+        // outside it, the inside one tagged.
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var groceries = await ledger.AddCategoryAsync("Groceries", "expense");
+        var now = DateTime.UtcNow;
+        var recent = await ledger.AddTransactionPairAsync(groceries.Id, bank.Id, 40m, now.AddDays(-2));
+        await ledger.AddTransactionPairAsync(groceries.Id, bank.Id, 70m, now.AddDays(-2));
+        await ledger.AddTransactionPairAsync(groceries.Id, bank.Id, 900m, now.AddYears(-3));
+        var tagId = await ledger.AddLegTagAsync(recent.ToTxnId, "Tag A");
+        await using var factory = new ApiFactory(Db);
+        using var client = await ClientAsync(factory, ledger);
+
+        var sparse = await client.GetFromJsonAsync<JsonElement>(Url(ledger.LedgerId, ""));
+
+        Assert.Equal(110m, sparse.GetProperty("total").GetDecimal());
+        // Month buckets over twelve whole months, the current one among them.
+        Assert.Equal(12, sparse.GetProperty("periodTotals").GetArrayLength());
+        var from = sparse.GetProperty("fromUtc").GetDateTime();
+        Assert.Equal((1, 0), (from.Day, from.Hour));
+
+        // An old bookmark's single tagId still narrows the report, as tagIds of one does.
+        var legacy = await client.GetFromJsonAsync<JsonElement>(Url(ledger.LedgerId, $"tagId={tagId}"));
+        var list = await client.GetFromJsonAsync<JsonElement>(Url(ledger.LedgerId, $"tagIds={tagId}"));
+        Assert.Equal(40m, legacy.GetProperty("total").GetDecimal());
+        Assert.Equal(40m, list.GetProperty("total").GetDecimal());
     }
 }

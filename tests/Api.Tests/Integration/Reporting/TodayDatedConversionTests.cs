@@ -169,8 +169,8 @@ public sealed class TodayDatedConversionTests : DatabaseTest
         var from = Midnight(s.Today.AddDays(-60));
         var to = Midnight(s.Today.AddDays(40));
         var history = (await client.GetFromJsonAsync<NetWorthHistory>(
-            $"/api/ledgers/{s.Ledger.LedgerId}/reports/net-worth-history?from={from:yyyy-MM-ddTHH:mm:ssZ}"
-            + $"&to={to:yyyy-MM-ddTHH:mm:ssZ}&interval=Month&today={s.Today:yyyy-MM-dd}"))!;
+            $"/api/ledgers/{s.Ledger.LedgerId}/reports/net-worth-history?dateMode=Static&from={from:yyyy-MM-ddTHH:mm:ssZ}"
+            + $"&to={to:yyyy-MM-ddTHH:mm:ssZ}&bucket=Month&today={s.Today:yyyy-MM-dd}"))!;
         var last = history.Points[^1];
         Assert.Equal(s.Today, DateOnly.FromDateTime(last.AsOf));
         // The scheduled row is not counted yet: only today's spend.

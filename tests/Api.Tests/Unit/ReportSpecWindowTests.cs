@@ -32,6 +32,7 @@ public sealed class ReportSpecWindowTests
         public int? Count { get; set; }
         public ReportWindowUnit Unit { get; set; } = ReportWindowUnit.Month;
         public bool Align { get; set; }
+        public bool Complete { get; set; }
 
         public ReportSpec Build() => new()
         {
@@ -42,7 +43,82 @@ public sealed class ReportSpecWindowTests
             WindowCount = Count,
             WindowUnit = Unit,
             WindowAlignToPeriod = Align,
+            WindowComplete = Complete,
         };
+    }
+
+    private static DateTime Utc(int year, int month, int day) => new(year, month, day, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>The window as the summary resolves it on the caller's
+    /// <paramref name="today"/>: snapped from the day's last instant, ending at the next
+    /// day's start (<c>ScheduledBoundary</c>).</summary>
+    private static (DateTime? From, DateTime? To) OnDay(ReportSpec spec, DateOnly today)
+    {
+        var end = today.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        return spec.ResolveWindow(end.AddTicks(-TimeSpan.TicksPerMicrosecond), end);
+    }
+
+    [Theory]
+    // Last month, run on November's first day and on its last: October, whole.
+    [InlineData(ReportWindowUnit.Month, 1, "2026-11-01", "2026-10-01", "2026-11-01")]
+    [InlineData(ReportWindowUnit.Month, 1, "2026-11-30", "2026-10-01", "2026-11-01")]
+    // Last quarter, run on Q4's first day and on its last: Q3.
+    [InlineData(ReportWindowUnit.Quarter, 1, "2026-10-01", "2026-07-01", "2026-10-01")]
+    [InlineData(ReportWindowUnit.Quarter, 1, "2026-12-31", "2026-07-01", "2026-10-01")]
+    // Last year, run on its successor's first day and on its last: the calendar year.
+    [InlineData(ReportWindowUnit.Year, 1, "2026-01-01", "2025-01-01", "2026-01-01")]
+    [InlineData(ReportWindowUnit.Year, 1, "2026-12-31", "2025-01-01", "2026-01-01")]
+    // More than one: the last three whole months, January's crossing into last year.
+    [InlineData(ReportWindowUnit.Month, 3, "2026-02-14", "2025-11-01", "2026-02-01")]
+    public void A_complete_window_ends_where_the_current_period_starts(
+        ReportWindowUnit unit, int count, string today, string from, string to)
+    {
+        var spec = Spec(b =>
+        {
+            b.Mode = ReportDateMode.Sliding;
+            b.Count = count;
+            b.Unit = unit;
+            b.Align = true;
+            b.Complete = true;
+        });
+
+        var window = OnDay(spec, Day(today));
+
+        Assert.Equal((Midnight(from), Midnight(to)), (window.From!.Value, window.To!.Value));
+    }
+
+    private static DateOnly Day(string day) => DateOnly.Parse(day, System.Globalization.CultureInfo.InvariantCulture);
+
+    private static DateTime Midnight(string day) => Day(day).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+
+    [Fact]
+    public void To_date_windows_are_aligned_windows_of_one_period_that_end_today()
+    {
+        // Month to date and quarter to date are not complete: they run to the end of today.
+        var today = new DateOnly(2026, 11, 25);
+        var monthToDate = OnDay(Spec(b => { b.Mode = ReportDateMode.Sliding; b.Count = 1; b.Align = true; }), today);
+        var quarterToDate = OnDay(Spec(b =>
+        {
+            b.Mode = ReportDateMode.Sliding;
+            b.Count = 1;
+            b.Unit = ReportWindowUnit.Quarter;
+            b.Align = true;
+        }), today);
+
+        Assert.Equal((Utc(2026, 11, 1), Utc(2026, 11, 26)), (monthToDate.From!.Value, monthToDate.To!.Value));
+        Assert.Equal((Utc(2026, 10, 1), Utc(2026, 11, 26)), (quarterToDate.From!.Value, quarterToDate.To!.Value));
+    }
+
+    [Fact]
+    public void Complete_periods_on_a_window_that_is_not_sliding_and_aligned_are_refused()
+    {
+        // Read as anything else, a stored "last month" would be another range with
+        // nothing on the page to say so.
+        var rolling = Spec(b => { b.Mode = ReportDateMode.Sliding; b.Count = 1; b.Complete = true; });
+        var fixedRange = Spec(b => { b.From = Utc(2026, 1, 1); b.To = Utc(2026, 2, 1); b.Complete = true; });
+
+        Assert.Throws<ReportRequestException>(() => rolling.ResolveWindow(Now));
+        Assert.Throws<ReportRequestException>(() => fixedRange.ResolveWindow(Now));
     }
 
     [Fact]

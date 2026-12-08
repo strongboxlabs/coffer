@@ -70,6 +70,34 @@ public sealed class ReminderMapperTests
         Assert.Equal(result.Row!.SourceAccountId, result.Header.OriginatingAccountId);
     }
 
+    /// <summary>
+    /// A series carries no tax date (ADR-0116): the template stores none, whether the
+    /// reminder's txn has no <c>td</c> or one on another day than its start.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(",\"txn.td\":\"20221220\"")]
+    public void Map_writes_no_tax_date_on_the_template(string taxDate)
+    {
+        var reminder = ReminderFromJson($$"""
+            {
+              "obj_type":"reminder","id":"rem-td",
+              "desc":"Recurring A","type":"monthly","sdt":"20230101",
+              "monthlydays":"1","monthlymod":"1",
+              "daily":"0","weeklydays":"","yearly":"0",
+              "is_loan_reminder":"0",
+              "txn.acctid":"a-checking","txn.desc":"Recurring A"{{taxDate}},
+              "txn.0.acctid":"a-cat","txn.0.samt":"1000","txn.0.pamt":"-1000"
+            }
+            """);
+        var accounts = AccountMap(("a-checking", "bank"), ("a-cat", "category"));
+
+        var result = Map(reminder, accounts);
+
+        Assert.Null(result.Skip);
+        Assert.Null(result.Header!.TransactedAt);
+    }
+
     [Fact]
     public void Map_builds_a_template_header_and_legs_for_a_monthly_reminder()
     {

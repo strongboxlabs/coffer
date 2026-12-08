@@ -25,7 +25,9 @@ public static class AccountsTools
         "currency, active flag, class ('asset' | 'liability' | 'none'), taxStatus " +
         "('taxable' | 'tax_deferred' | 'tax_free' | 'other'; null = unknown), openedOn " +
         "(the account's Start Date — the as-of date of its opening balance; null when " +
-        "unknown, and null for categories), and balance. " +
+        "unknown, and null for categories), countsInNetWorth (false for an account the user " +
+        "left out of net worth: net_worth and net_worth_history leave its balance out of their " +
+        "totals, while its own balance here is unchanged), and balance. " +
         "Balances are Overview-consistent — investment accounts include holdings " +
         "market value (cash + positions), not just cash. Balances are as of today (UTC): " +
         "a transaction, trade or price dated later is not counted until its date, " +
@@ -63,7 +65,10 @@ public static class AccountsTools
         "exchange rate (the newest stored rate on or before today), then they are summed " +
         "and rounded once. Each breakdown line stays in its own account's currency, named " +
         "by its currencyCode. A figure that needs a missing rate is null and " +
-        "rateUnavailable names the currency pair and day; it is never a partial sum.")]
+        "rateUnavailable names the currency pair and day; it is never a partial sum. " +
+        "An account the user left out of net worth (Count in net worth off in the app) is still " +
+        "in the breakdown, with countsInNetWorth false, and in no total but investmentsValue; " +
+        "every other line has countsInNetWorth true.")]
     public static async Task<McpNetWorth> NetWorth(
         AccountsReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
@@ -83,18 +88,31 @@ public static class AccountsTools
         "ranges. In the ledger's reporting currency, named by currencyCode: at each point " +
         "every account (and a position priced in another currency) converts at the " +
         "exchange rate for that point's day. A point that needs a missing rate has a null " +
-        "netWorth and rateUnavailable naming the currency pair and day.")]
+        "netWorth and rateUnavailable naming the currency pair and day. A non-zero opening " +
+        "balance with a start date counts at a point before the end of today (UTC) only from " +
+        "that date, or from an earlier posting on its account; at every point from the end of " +
+        "today on it counts whatever its date, as net_worth counts it. " +
+        "Each point also carries assets and liabilities (the counted accounts of asset and of " +
+        "liability types, by type not by sign; liabilities negative; each converted and rounded " +
+        "once, so their sum can differ from netWorth in the last place) and change (netWorth " +
+        "less the point before's; the first point's is against previous; null when either is " +
+        "null or the earlier point is noHistory). previous is the point at the end of the " +
+        "period before the first point's. Only accounts that count in net worth are in any " +
+        "figure: excludedAccounts names each account left out of net worth (countsInNetWorth " +
+        "false in list_accounts) by accountId and name, by name; its balance is null here.")]
     public static async Task<NetWorthHistory> NetWorthHistory(
         AccountsReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
         [Description("Window start, UTC ISO-8601 (e.g. 2020-01-01T00:00:00Z).")] DateTime fromUtc,
-        [Description("Window end, UTC ISO-8601.")] DateTime toUtc,
+        [Description("Inclusive window end, UTC ISO-8601: the last point is at toUtc itself and " +
+                     "counts anything dated at it. The range tools (transaction_summary, returns, " +
+                     "returns_series) read their end as exclusive instead.")] DateTime toUtc,
         [Description("Interval between points: 'month' (default), 'quarter', or 'year'.")]
         string interval = "month",
         CancellationToken cancellationToken = default) =>
         await repository.NetWorthHistoryAsync(
             ledgerId, fromUtc, toUtc,
-            McpArgs.ParseEnum<ReportTimeBucket>(interval, "interval"),
+            McpArgs.ParseEnum<ReportTimeBucket>(interval, "interval", McpArgs.SeriesIntervals),
             cancellationToken).ConfigureAwait(false);
 
     [McpServerTool(Name = "account_portfolio"), Description(
@@ -124,11 +142,11 @@ public static class AccountsTools
         {
             HoldingsRepository.ResultKind.Ok => result.View!,
             HoldingsRepository.ResultKind.AccountNotInLedger =>
-                throw new ArgumentException("No such account in this ledger. Use list_accounts to find one."),
+                throw new McpRefusalException("No such account in this ledger. Use list_accounts to find one."),
             HoldingsRepository.ResultKind.NotAnInvestmentAccount =>
-                throw new ArgumentException("That account is not an investment account. Filter list_accounts by type 'investment'."),
+                throw new McpRefusalException("That account is not an investment account. Filter list_accounts by type 'investment'."),
             HoldingsRepository.ResultKind.NoHoldingsSibling =>
-                throw new ArgumentException("That investment account has no holdings recorded."),
+                throw new McpRefusalException("That investment account has no holdings recorded."),
             _ => throw new InvalidOperationException("Unexpected portfolio result."),
         };
     }

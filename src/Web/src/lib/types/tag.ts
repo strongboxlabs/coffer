@@ -42,12 +42,17 @@ export interface TagTransactionLine {
     payee: string | null;
     accountId: string;
     accountName: string;
+    /** Null, with `counterpartyAccountName`, on a brokerage's line against its own Holdings
+     *  account, which the brokerage's register does not name either. */
     counterpartyAccountId: string | null;
     /** The other side of the posting: the category for a money line. Full path. */
     counterpartyAccountName: string | null;
     amount: number;
     memo: string | null;
-    status: string;
+    /** The clearing status of the real account's leg: the line's own, or on a category's
+     *  line (a category as the account) that of the account that paid it. Null for a
+     *  posting between two categories, which no real account paid. */
+    status: string | null;
     /** The transaction's own memo, on a split's own lines only. */
     transactionMemo: string | null;
     /** Every tag in play for the line, this one included. */

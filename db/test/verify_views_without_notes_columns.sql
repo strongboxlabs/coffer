@@ -86,10 +86,10 @@ BEGIN
     INSERT INTO accounts (id, ledger_id, name, account_type) VALUES (v_bank, v_ledger, 'bank', 'bank');
     INSERT INTO accounts (id, ledger_id, name, account_type, category_kind)
          VALUES (v_cat, v_ledger, 'category', 'category', 'expense');
-    INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, transacted_at, created_at,
+    INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, created_at,
                              originating_account_id, is_recurring_template) VALUES
-        (v_live,     v_ledger, 'manual', 'live',     v_day, v_day, v_day, v_bank, false),
-        (v_template, v_ledger, 'manual', 'template', v_day, v_day, v_day, v_bank, true);
+        (v_live,     v_ledger, 'manual', 'live',     v_day, v_day, v_bank, false),
+        (v_template, v_ledger, 'manual', 'template', v_day, v_day, v_bank, true);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount) VALUES
         (gen_random_uuid(), v_live,     v_ledger, v_bank, 0, -10),
         (gen_random_uuid(), v_live,     v_ledger, v_cat,  0,  10),

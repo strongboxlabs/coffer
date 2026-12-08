@@ -8,6 +8,7 @@ using Npgsql;
 
 using Coffer.Api.Db;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Migrations;
 using Coffer.Api.Snapshots;
 using Coffer.Api.Tests.Integration.Infra;
@@ -102,13 +103,14 @@ public sealed class LedgerWriteLockTests : DatabaseTest
 
     /// <summary>A spend from <paramref name="from"/> to <paramref name="to"/>, saved through a
     /// context wired as production's service context (its interceptors recompute), with the
-    /// ledger's write lock taken first.</summary>
+    /// ledger's write lock taken first and a create's balance guard open on the save
+    /// (ADR-0119).</summary>
     private async Task<Guid> SeedSpendAsync(SyntheticLedger ledger, Guid from, Guid to, DateTime postedAt)
     {
         var headerId = Guid.NewGuid();
         await using var db = Db.NewServiceFactory().Create();
         AddSpend(db, ledger.LedgerId, headerId, from, to, postedAt);
-        await db.SaveChangesUnderLedgerLockAsync(ledger.LedgerId);
+        await db.SaveCreatedUnderGuardAsync(ledger.LedgerId);
         return headerId;
     }
 
@@ -117,7 +119,6 @@ public sealed class LedgerWriteLockTests : DatabaseTest
         var header = TxnHeaderRow.NewTransaction(headerId, ledgerId, from);
         header.Payee = "Market";
         header.PostedAt = postedAt;
-        header.TransactedAt = postedAt;
         db.AddHeader(header, createdAt: postedAt);
         db.Add(new TxnLegRow { Id = Guid.NewGuid(), HeaderId = headerId, LedgerId = ledgerId, AccountId = from, PostingIndex = 0, Amount = -10m });
         db.Add(new TxnLegRow { Id = Guid.NewGuid(), HeaderId = headerId, LedgerId = ledgerId, AccountId = to, PostingIndex = 1, Amount = 10m });
@@ -403,13 +404,34 @@ public sealed class LedgerWriteLockTests : DatabaseTest
     }
 
     /// <summary>A save whose interceptors recompute is refused unless the ledger's write
-    /// lock came first; the test-side seeding helper takes it.</summary>
+    /// lock came first; the test-side seeding helper takes it, and the create's balance
+    /// guard after it.</summary>
+    /// <remarks>On a context wired as production's, an unguarded save is refused before any
+    /// statement runs, by the balance guard's touch interceptor (ADR-0119), and a guard
+    /// opens only after the lock. Behind that refusal the database refuses the recompute of
+    /// a save that wrote before the lock (migration 275): shown on a context with the
+    /// recompute interceptors alone, in production's order.</remarks>
     [Fact]
     public async Task A_save_that_recomputes_is_refused_without_the_lock_and_saved_through_the_seeding_helper()
     {
         var (ledger, account) = await LedgerAsync();
         var category = await ledger.AddCategoryAsync("Groceries");
         await using (var db = Db.NewServiceFactory().Create())
+        {
+            AddSpend(db, ledger.LedgerId, Guid.NewGuid(), account, category.Id, Day);
+            var unguarded = await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
+            Assert.Equal(BalanceGuardTouchInterceptor.UnguardedDetail, unguarded.Message);
+        }
+
+        var recomputeOnly = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql(Db.ServiceConnectionString)
+            .AddInterceptors(
+                new LegDerivedRecomputeInterceptor(NullLogger<LegDerivedRecomputeInterceptor>.Instance),
+                new HoldingsRecomputeInterceptor(),
+                new TradePriceFromLegInterceptor(),
+                new LegNotesRecomputeInterceptor())
+            .Options;
+        await using (var db = new AppDbContext(recomputeOnly))
         {
             AddSpend(db, ledger.LedgerId, Guid.NewGuid(), account, category.Id, Day);
             var refused = await Assert.ThrowsAnyAsync<Exception>(() => db.SaveChangesAsync());

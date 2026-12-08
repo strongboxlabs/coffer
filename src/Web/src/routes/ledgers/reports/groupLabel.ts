@@ -61,3 +61,19 @@ export function leafOnly(groupBy: ReportGroupBy, name: string): GroupNameParts {
 export function fullGroupName(parts: GroupNameParts): string {
     return [...parts.parents, parts.leaf].join(PATH_SEPARATOR);
 }
+
+/**
+ * A name under its whole path as the register joins it (`Parent/Child`,
+ * buildAccountPathMap), split into the parts GroupName shows, so a cut name loses
+ * its parents before its leaf. `ownName` is the account's own name from the ledger's
+ * accounts (buildAccountNameMap), never a piece of the path: it may hold the
+ * separator itself. A path that does not end in it is shown whole, as a leaf. `lead`
+ * goes in front of the whole ("Transfer → ").
+ */
+export function pathNameParts(path: string, ownName: string, lead = ''): GroupNameParts {
+    const tail = `${PATH_SEPARATOR}${ownName}`;
+    if (ownName === '' || path.length <= tail.length || !path.endsWith(tail)) {
+        return { parents: [], leaf: `${lead}${path}` };
+    }
+    return { parents: [`${lead}${path.slice(0, -tail.length)}`], leaf: ownName };
+}

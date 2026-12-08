@@ -842,14 +842,27 @@ function AccountRow({
                     {/* Inactive accounts (shown only with "Show inactive")
                         render opacity-60 + strikethrough, so they read as
                         outside the default set. */}
-                    <span
-                        className={cn(
-                            'min-w-0 flex-1 truncate',
-                            !account.isActive && 'opacity-60 line-through',
-                        )}
-                    >
-                        {account.name}
-                    </span>
+                    {account.countsInNetWorth === false ? (
+                        // Left out of net worth (ADR-0118, FU-113): its balance still
+                        // counts in the section and folder totals here, so the row
+                        // says why net worth is less than they add up to.
+                        <span className="flex min-w-0 flex-1 flex-col">
+                            <span className={cn('truncate', !account.isActive && 'opacity-60 line-through')}>
+                                {account.name}
+                            </span>
+                            {/* Never cut short: at a narrow sidebar it wraps under the name. */}
+                            <span className="break-words text-[0.625rem] leading-[1.3] text-text-subtle">Not in net worth</span>
+                        </span>
+                    ) : (
+                        <span
+                            className={cn(
+                                'min-w-0 flex-1 truncate',
+                                !account.isActive && 'opacity-60 line-through',
+                            )}
+                        >
+                            {account.name}
+                        </span>
+                    )}
                     {reviewCount > 0 ? (
                         <span className="sr-only">{reviewLabel}</span>
                     ) : null}

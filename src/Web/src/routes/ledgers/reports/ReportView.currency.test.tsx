@@ -9,6 +9,7 @@ import type { RateUnavailable } from '@/lib/types';
 import type { ReportResult } from '@/types/report';
 
 import { ReportView } from './ReportView';
+import { groupTotalsOf } from './reportTestFixtures';
 
 // A report whose figures convert into the ledger's reporting currency (ADR-0114 D7),
 // one of which needs a missing rate (ADR-0114 D9), through the real page with the
@@ -20,10 +21,15 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+/** Each group's total is its cells', as the server sends it beside them. */
 const result = (over: Partial<ReportResult>): ReportResult => ({
     rows: [], total: 0, fromUtc: '2026-02-01T00:00:00Z', toUtc: '2026-04-01T00:00:00Z',
-    periodTotals: [], groupTotals: [], currencyCode: 'USD', ...over,
+    periodTotals: [], groupTotals: groupTotalsOf(over.rows ?? []), currencyCode: 'USD',
+    periodCount: null, averageTotal: null, previous: null, ...over,
 });
+
+/** A chart on the page: a group of the segments that open their transactions, or an image of a ranking's. */
+const anyChart = () => screen.queryByRole('group', { name: /series/ }) ?? screen.queryByRole('img');
 
 const MISSING: RateUnavailable = { fromCurrency: 'CAD', toCurrency: 'USD', date: '2026-03-09', reason: 'rate_unavailable' };
 
@@ -73,11 +79,12 @@ describe('a report with a missing rate', () => {
         const table = await screen.findByRole('table');
         expect(within(table).getAllByText('$70.00')).toHaveLength(2);
         const row = within(table).getByText('Category B').closest('tr') as HTMLElement;
-        expect(within(row).getAllByText('no rate')).toHaveLength(2);
-        const total = within(table).getByText('Total', { selector: 'td' }).closest('tr') as HTMLElement;
+        // Its March, its total, and its share of a total that has no rate.
+        expect(within(row).getAllByText('no rate')).toHaveLength(3);
+        const total = within(table).getByRole('rowheader', { name: 'Total' }).closest('tr') as HTMLElement;
         const marked = within(total).getAllByText('no rate');
-        // March and the window; February still prints its zero.
-        expect(marked).toHaveLength(2);
+        // March, the window and its share; February still prints its zero.
+        expect(marked).toHaveLength(3);
         for (const m of marked) expect(m).toHaveAttribute('title', 'No CAD to USD rate for Mar 9, 2026.');
         expect(within(total).getByText('$0.00')).toBeInTheDocument();
     });
@@ -86,7 +93,7 @@ describe('a report with a missing rate', () => {
         for (const stack of ['stacked', 'grouped']) {
             const { unmount } = renderReport(`groupBy=Category&bucket=Month&view=chart&chartStack=${stack}`, byCategory);
             expect(await screen.findByText(/^No CAD to USD rate for Mar 9, 2026\./)).toBeInTheDocument();
-            expect(screen.queryByRole('img')).toBeNull();
+            expect(anyChart()).toBeNull();
             unmount();
         }
     });
@@ -111,7 +118,7 @@ describe('a report by account, the accounts in their own currencies (ADR-0114 D7
         const row = within(table).getByText('Account b').closest('tr') as HTMLElement;
         expect(within(row).getAllByText(formatCurrency(40, 'EUR'))).toHaveLength(2);
         expect(row).not.toHaveTextContent('$');
-        const total = within(table).getByText('Total', { selector: 'td' }).closest('tr') as HTMLElement;
+        const total = within(table).getByRole('rowheader', { name: 'Total' }).closest('tr') as HTMLElement;
         expect(within(total).getAllByText('$130.00')).toHaveLength(2);
     });
 
@@ -122,7 +129,7 @@ describe('a report by account, the accounts in their own currencies (ADR-0114 D7
                 'No chart: each account here is in its own currency and the totals are in USD, so a chart '
                 + 'would draw EUR and USD on one scale. The table shows each figure in its currency.',
             )).toBeInTheDocument();
-            expect(screen.queryByRole('img')).toBeNull();
+            expect(anyChart()).toBeNull();
             expect(screen.queryByRole('list', { name: /series/ })).toBeNull();
             unmount();
         }

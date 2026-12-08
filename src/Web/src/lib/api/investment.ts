@@ -12,7 +12,7 @@ import type {
 import type {
     CreateInvestmentTransactionRequest,
     CreateInvestmentTransactionResponse,
-    InvestmentLotDto,
+    OpenLotsDto,
     InvestmentMergeCandidate,
     PatchInvestmentTransactionRequest,
 } from '../types/investment';
@@ -148,18 +148,26 @@ export function fetchInvestmentMergeCandidates(
  * `excludeHeaderId` too, without that transaction (FU-097). That is what a
  * sale being edited actually met: today's lots know only today, so editing
  * an old sale on a since-closed account against them would show "no open lots".
+ *
+ * With `transfer`, the draft is a transfer of shares: the lots are the ones its
+ * save plans, held where it stands among transfers at its instant. Without it,
+ * the draft is a sale: the lots held where it stands among the sales at its
+ * instant, before every transfer there. `mayDiffer` says when a new one's place
+ * there is not yet known (ADR-0119).
  */
 export function fetchOpenLots(
     ledgerId: string,
     accountId: string,
     securityId: string,
-    options: { asOf?: string; excludeHeaderId?: string | null } = {},
-): Promise<InvestmentLotDto[]> {
-    const query = new URLSearchParams();
+    options: { asOf?: string; excludeHeaderId?: string | null; transfer?: boolean } = {},
+): Promise<OpenLotsDto> {
+    // `detail` opts in to the `{ lots, mayDiffer }` reply; without it the server
+    // answers the plain array an app from before `mayDiffer` reads (ADR-0119 D14).
+    const query = new URLSearchParams({ detail: 'true' });
     if (options.asOf) query.set('as_of', options.asOf);
     if (options.excludeHeaderId) query.set('exclude_header_id', options.excludeHeaderId);
-    const qs = query.toString();
-    return request<InvestmentLotDto[]>(
-        `/api/ledgers/${encodeURIComponent(ledgerId)}/accounts/${encodeURIComponent(accountId)}/securities/${encodeURIComponent(securityId)}/lots${qs ? `?${qs}` : ''}`,
+    if (options.transfer) query.set('transfer', 'true');
+    return request<OpenLotsDto>(
+        `/api/ledgers/${encodeURIComponent(ledgerId)}/accounts/${encodeURIComponent(accountId)}/securities/${encodeURIComponent(securityId)}/lots?${query.toString()}`,
     );
 }

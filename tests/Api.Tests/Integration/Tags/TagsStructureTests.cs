@@ -8,8 +8,11 @@ using Microsoft.EntityFrameworkCore;
 using Coffer.Api.Auth.Webauthn;
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
+using Coffer.Api.Mcp;
 using Coffer.Api.Tests.Integration.Infra;
+using Coffer.Domain.Investment;
 
 namespace Coffer.Api.Tests.Integration.Tags;
 
@@ -401,6 +404,241 @@ public sealed class TagsStructureTests : DatabaseTest
         Assert.Equal(a.Id, sending.AccountId);
         Assert.Equal(-35m, sending.Amount);
         Assert.Equal(["sending-side"], sending.Tags);
+    }
+
+    /// <summary>
+    /// A buy's line on a brokerage has the brokerage's own holdings account on its other side,
+    /// which the brokerage's register does not name. Listed under its tag, the line names no
+    /// other side either.
+    /// </summary>
+    [Fact]
+    public async Task A_tagged_buy_names_no_other_side_as_the_brokerages_register_names_none()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage A");
+        var security = await ledger.AddSecurityAsync("Security A");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var bought = await client.PostAsJsonAsync(
+            $"/api/ledgers/{ledger.LedgerId}/investment-transactions",
+            new CreateInvestmentTransactionRequest
+            {
+                BrokerageAccountId = brokerage.Id,
+                PostedAt = Utc(6),
+                Action = "buy",
+                SecurityId = security,
+                Shares = 4m,
+                Price = 50m,
+                Amount = 200m,
+                Tags = ["Tag A"],
+            });
+        Assert.Equal(HttpStatusCode.Created, bought.StatusCode);
+
+        var tag = Assert.Single(await ListAsync(client, ledger), t => t.Name == "Tag A");
+        var page = await client.GetFromJsonAsync<JsonElement>($"{Tags(ledger)}/{tag.Id}/transactions");
+        var line = Assert.Single(
+            page.GetProperty("lines").EnumerateArray(), l => l.GetProperty("accountId").GetGuid() == brokerage.Id);
+        Assert.Equal(-200m, line.GetProperty("amount").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, line.GetProperty("counterpartyAccountId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, line.GetProperty("counterpartyAccountName").ValueKind);
+    }
+
+    /// <summary>The MCP tools' repository, run as the ledger's owner under RLS, as a bearer runs.</summary>
+    private ReportingRepository McpRepo(SyntheticLedger ledger) =>
+        new(Db.NewAppDbContextAsUser(ledger.UserId), TimeProvider.System);
+
+    private static async Task<Guid> CreateInvestmentAsync(
+        HttpClient client, SyntheticLedger ledger, CreateInvestmentTransactionRequest request)
+    {
+        var resp = await client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/investment-transactions", request);
+        Assert.True(resp.StatusCode == HttpStatusCode.Created, await resp.Content.ReadAsStringAsync());
+        return (await resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("headerId").GetGuid();
+    }
+
+    /// <summary>
+    /// A buy is a leg on the brokerage and a leg on the brokerage's Holdings account, which the
+    /// sidebar and <c>list_accounts</c> leave out. With no account chosen, the tag's page, its
+    /// count and the ledger-wide <c>list_transactions</c> list the buy once, on the brokerage, as
+    /// the Transactions report does. Named, the Holdings account still lists its own register.
+    /// </summary>
+    [Fact]
+    public async Task A_tagged_buy_lists_one_line_under_its_tag_and_ledger_wide_and_the_count_agrees()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage A");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var security = await ledger.AddSecurityAsync("Security A");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var buy = await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
+        {
+            BrokerageAccountId = brokerage.Id, PostedAt = Utc(6), Action = LedgerActions.Buy, SecurityId = security,
+            Shares = 4m, Price = 50m, Amount = 200m, Tags = ["Tag A"],
+        });
+        await using (var db = Db.NewDbContext())
+            Assert.True(await db.TxnLegs.AnyAsync(l => l.HeaderId == buy && l.AccountId == holdings),
+                "premise: the buy has a leg on the Holdings account");
+
+        var tag = Assert.Single(await ListAsync(client, ledger), t => t.Name == "Tag A");
+        var page = (await client.GetFromJsonAsync<TransactionLinesResult>($"{Tags(ledger)}/{tag.Id}/transactions"))!;
+        var line = Assert.Single(page.Lines);
+        Assert.Equal((buy, brokerage.Id, -200m), (line.HeaderId, line.AccountId, line.Amount));
+        Assert.Equal(1, tag.TransactionCount);
+
+        var ledgerWide = await ReportingTools.ListTransactions(McpRepo(ledger), ledger.LedgerId);
+        Assert.Equal([(buy, brokerage.Id, -200m)], ledgerWide.Lines.Select(l => (l.HeaderId, l.AccountId, l.Amount)));
+        var byTag = await ReportingTools.ListTransactions(McpRepo(ledger), ledger.LedgerId, tagIds: [tag.Id]);
+        Assert.Equal([(buy, brokerage.Id, -200m)], byTag.Lines.Select(l => (l.HeaderId, l.AccountId, l.Amount)));
+
+        // Named, the Holdings account is its own register: its leg of the buy.
+        var named = await ReportingTools.ListTransactions(McpRepo(ledger), ledger.LedgerId, accountId: holdings);
+        Assert.Equal([(holdings, 200m)], named.Lines.Select(l => (l.AccountId, l.Amount)));
+        var listedAmong = await ReportingTools.ListTransactions(McpRepo(ledger), ledger.LedgerId, accountIds: [holdings]);
+        Assert.Equal([(holdings, 200m)], listedAmong.Lines.Select(l => (l.AccountId, l.Amount)));
+        var onHoldings = (await client.GetFromJsonAsync<TransactionLinesResult>(
+            $"{Tags(ledger)}/{tag.Id}/transactions?account_id={holdings}"))!;
+        Assert.Equal([(holdings, 200m)], onHoldings.Lines.Select(l => (l.AccountId, l.Amount)));
+    }
+
+    /// <summary>
+    /// Every investment event the app writes has a leg on its brokerage beside each leg on a
+    /// Holdings account (a zero one for an in-kind transfer), so leaving the Holdings accounts'
+    /// own legs out of a listing with no account loses no event. Each event, tagged with a tag of
+    /// its own, is listed under it on every account a person reads that it has a leg on, once
+    /// per such leg, on the tag's page and through <c>list_transactions</c> alike, and the tag's
+    /// count is one.
+    /// </summary>
+    [Fact]
+    public async Task Every_kind_of_investment_event_lists_under_its_tag_on_the_accounts_a_person_reads()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Account A");
+        var income = await ledger.AddCategoryAsync("Category A", "income");
+        var fee = await ledger.AddCategoryAsync("Category B", "expense");
+        var brokerageA = await ledger.AddInvestmentAccountAsync("Brokerage A");
+        var brokerageB = await ledger.AddInvestmentAccountAsync("Brokerage B");
+        var holdings = new[] { brokerageA.HoldingsAccountId!.Value, brokerageB.HoldingsAccountId!.Value };
+        var security = await ledger.AddSecurityAsync("Security A");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        // One of each action, each with its own tag, in date order so every disposal has shares.
+        var requests = new (string Tag, CreateInvestmentTransactionRequest Request)[]
+        {
+            ("Tag A", new() { Action = LedgerActions.Buy, SecurityId = security, Shares = 10m, Price = 20m,
+                              FeeAccountId = fee.Id, FeeAmount = 1m }),
+            ("Tag B", new() { Action = LedgerActions.Sell, SecurityId = security, Shares = -1m, Price = 25m }),
+            ("Tag C", new() { Action = LedgerActions.BuyXfr, SecurityId = security, Shares = 2m, Price = 21m,
+                              TransferAccountId = bank.Id }),
+            ("Tag D", new() { Action = LedgerActions.SellXfr, SecurityId = security, Shares = -1m, Price = 26m,
+                              TransferAccountId = bank.Id }),
+            ("Tag E", new() { Action = LedgerActions.DividendCash, SecurityId = security,
+                              CategoryAccountId = income.Id, Amount = 12m }),
+            ("Tag F", new() { Action = LedgerActions.DividendReinvest, SecurityId = security, Shares = 1m, Price = 15m,
+                              CategoryAccountId = income.Id }),
+            ("Tag G", new() { Action = LedgerActions.DivXfr, SecurityId = security, CategoryAccountId = income.Id,
+                              Amount = 9m, TransferAccountId = bank.Id }),
+            ("Tag H", new() { Action = LedgerActions.Transfer, TransferAccountId = bank.Id, Amount = 40m }),
+            ("Tag I", new() { Action = LedgerActions.Misc, CategoryAccountId = income.Id, Amount = 5m }),
+            ("Tag J", new() { Action = LedgerActions.TransferShares, SecurityId = security, Shares = 4m,
+                              TransferAccountId = brokerageB.Id }),
+        };
+        var headers = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        var day = 0;
+        foreach (var (name, request) in requests)
+        {
+            headers[name] = await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
+            {
+                BrokerageAccountId = brokerageA.Id, PostedAt = Utc(++day), Action = request.Action,
+                SecurityId = request.SecurityId, Shares = request.Shares, Price = request.Price, Amount = request.Amount,
+                CategoryAccountId = request.CategoryAccountId, TransferAccountId = request.TransferAccountId,
+                FeeAccountId = request.FeeAccountId, FeeAmount = request.FeeAmount, Tags = [name],
+            });
+        }
+
+        // Each event's legs on the accounts a person reads: neither a category nor a Holdings
+        // account, as stored.
+        Dictionary<Guid, List<(Guid Account, decimal Amount)>> readable;
+        await using (var db = Db.NewDbContext())
+        {
+            var ids = headers.Values.ToList();
+            var legs = await (
+                    from l in db.TxnLegs.AsNoTracking()
+                    join a in db.Accounts.AsNoTracking() on l.AccountId equals a.Id
+                    where ids.Contains(l.HeaderId)
+                    select new { l.HeaderId, l.AccountId, a.AccountType, l.Amount })
+                .ToListAsync();
+            // Premise: the share events have legs on a Holdings account, so the rule is tried on each.
+            foreach (var name in new[] { "Tag A", "Tag B", "Tag C", "Tag D", "Tag F", "Tag J" })
+                Assert.Contains(legs, l => l.HeaderId == headers[name] && holdings.Contains(l.AccountId));
+            readable = legs.Where(l => l.AccountType != "category" && !holdings.Contains(l.AccountId))
+                .GroupBy(l => l.HeaderId)
+                .ToDictionary(g => g.Key, g => g.Select(l => (l.AccountId, l.Amount)).Order().ToList());
+        }
+
+        var tags = await ListAsync(client, ledger);
+        foreach (var (name, header) in headers)
+        {
+            var expected = readable.GetValueOrDefault(header) ?? [];
+            Assert.NotEmpty(expected);
+            var tag = Assert.Single(tags, t => t.Name == name);
+            Assert.True(tag.TransactionCount == 1, $"{name}: the count says {tag.TransactionCount}");
+
+            var page = (await client.GetFromJsonAsync<TransactionLinesResult>($"{Tags(ledger)}/{tag.Id}/transactions"))!;
+            Assert.All(page.Lines, l => Assert.Equal(header, l.HeaderId));
+            Assert.True(expected.SequenceEqual(page.Lines.Select(l => (l.AccountId, l.Amount)).Order()),
+                $"{name}: the tag's page lists [{string.Join(", ", page.Lines.Select(l => $"{l.AccountName} {l.Amount}"))}]");
+
+            var listed = await ReportingTools.ListTransactions(McpRepo(ledger), ledger.LedgerId, tagIds: [tag.Id]);
+            Assert.All(listed.Lines, l => Assert.Equal(header, l.HeaderId));
+            Assert.True(expected.SequenceEqual(listed.Lines.Select(l => (l.AccountId, l.Amount)).Order()),
+                $"{name}: list_transactions lists [{string.Join(", ", listed.Lines.Select(l => $"{l.AccountName} {l.Amount}"))}]");
+        }
+
+        // Ledger-wide with no filter: no line on a Holdings account, and every event listed.
+        var all = await ReportingTools.ListTransactions(McpRepo(ledger), ledger.LedgerId);
+        Assert.DoesNotContain(all.Lines, l => holdings.Contains(l.AccountId));
+        Assert.Equal(headers.Values.Order(), all.Lines.Select(l => l.HeaderId).Distinct().Order());
+    }
+
+    /// <summary>
+    /// A category's leg is never reconciled. Listed on a category (the endpoint takes a
+    /// category as the account, though the page offers only real ones), a line paid by a real
+    /// account carries that account's status, as the budget's list does, and a posting
+    /// between two categories carries none: null on the wire, not "uncleared".
+    /// </summary>
+    [Fact]
+    public async Task A_categorys_line_carries_the_paying_accounts_status_and_one_between_two_categories_none()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Account A");
+        var categoryA = await ledger.AddCategoryAsync("Category A", "expense");
+        var categoryB = await ledger.AddCategoryAsync("Category B", "expense");
+        var (paidLeg, _) = await ledger.AddTransactionPairAsync(bank.Id, categoryA.Id, -10m, Utc(3), payee: "Payee A");
+        var (betweenLeg, _) = await ledger.AddTransactionPairAsync(categoryA.Id, categoryB.Id, 5m, Utc(4), payee: "Payee B");
+        await ledger.SetSideTagsAsync(paidLeg, categoryA.Id, ["Tag A"], bank.Id);
+        await ledger.SetSideTagsAsync(betweenLeg, categoryA.Id, ["Tag A"], categoryA.Id);
+        await using (var db = Db.NewDbContext())
+        {
+            db.TxnLegRecon.Add(new TxnLegReconRow
+            {
+                LegId = paidLeg, LedgerId = ledger.LedgerId, Status = "cleared", ClearedAt = Utc(3),
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var tag = Assert.Single(await ListAsync(client, ledger), t => t.Name == "Tag A");
+        var page = await client.GetFromJsonAsync<JsonElement>(
+            $"{Tags(ledger)}/{tag.Id}/transactions?account_id={categoryA.Id}");
+        var lines = page.GetProperty("lines").EnumerateArray().ToList();
+
+        Assert.Equal(2, lines.Count);
+        var paid = Assert.Single(lines, l => l.GetProperty("payee").GetString() == "Payee A");
+        Assert.Equal("cleared", paid.GetProperty("status").GetString());
+        var between = Assert.Single(lines, l => l.GetProperty("payee").GetString() == "Payee B");
+        Assert.Equal(JsonValueKind.Null, between.GetProperty("status").ValueKind);
     }
 
     // ----- the tag's transactions -----------------------------------------------

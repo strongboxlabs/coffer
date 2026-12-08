@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Domain.Annotations;
 
 namespace Coffer.Api.Db.Repositories;
@@ -25,13 +26,24 @@ namespace Coffer.Api.Db.Repositories;
 /// session's <c>app.user_id</c> grant filtering inaccessible rows
 /// out before the UPDATE/DELETE applies.</para>
 ///
-/// <para>The bulk-recon-status path is all-or-nothing inside one
-/// <c>UPDATE</c> — Postgres applies it as a single atomic statement
-/// (ADR-0024 §"Partial failure"). The bulk-delete path splits hard-
-/// delete vs soft-hide along the <c>external_id IS NULL</c> seam,
-/// running both branches inside one EF transaction so the user's
-/// "Delete N rows" stays atomic even when N spans the two policies.
+/// <para>Every path is all-or-nothing inside one transaction (ADR-0024
+/// §"Partial failure"). The bulk-recon-status path updates the status
+/// rows its legs already have and adds one for each leg without. The
+/// bulk-delete path splits hard-delete vs soft-hide along the
+/// <c>external_id IS NULL</c> seam, so the user's "Delete N rows" stays
+/// atomic even when N spans the two policies.
 /// </para>
+///
+/// <para><b>The balance guard</b> (ADR-0119). The set-based statements
+/// reach no <c>SaveChanges</c> interceptor, so the guard records no touch
+/// for them, and the database's own cascades on a delete reach none
+/// either. Every guard here therefore declares
+/// <see cref="BalanceEffect.WholeAccounts"/>: it compares every day of
+/// every account the selection's rows are on, so a statement that reached
+/// a row outside the selection on one of those accounts changes a figure
+/// the guard compares and is refused. A catalog test holds every guard
+/// in this class to that scope, undo-import's included: the bulk delete
+/// joins its guard, so its declaration is the one in force there.</para>
 ///
 /// <para><b>Balance + holdings recompute</b>. <c>ExecuteUpdateAsync</c> /
 /// <c>ExecuteDeleteAsync</c> BYPASS the <c>ChangeTracker</c>, so BOTH
@@ -47,8 +59,9 @@ namespace Coffer.Api.Db.Repositories;
 /// the (account, security) pairs of any investment-shape legs in the
 /// selection. The bulk delete recomputes both for the rows merged into a
 /// winner it deletes too, which the database un-merges
-/// (<see cref="MergeLosers"/>). Status-only bulk paths (recon-status) touch no
-/// balance/holdings-relevant column and skip both recompute calls. The bulk
+/// (<see cref="MergeLosers"/>). The status-only path (recon-status) changes no
+/// column the running-balance or holdings recompute reads, and skips both
+/// calls. The bulk
 /// delete also re-derives the trade price of each (security, day) a deleted or
 /// hidden execution leaves and an un-merged one rejoins, and the bulk restore each
 /// day an unhidden one rejoins, through <see cref="TradePriceRecomputeService"/>, as
@@ -63,11 +76,11 @@ namespace Coffer.Api.Db.Repositories;
 /// and other headers are untouched). No posting-count recompute
 /// call is needed on either path.</para>
 ///
-/// <para><b>The ledger write lock</b> (migration 275). Every method that recomputes
-/// takes it as the first statement of its transaction, before the selection or the
-/// checks are read (<see cref="LedgerWriteLock"/>); the recompute functions refuse a
-/// transaction that wrote without it. The status-only recon path recomputes nothing and
-/// takes no lock.</para>
+/// <para><b>The ledger write lock</b> (migration 275). Every writing method takes it
+/// as the first statement of its transaction, before the selection or the checks are
+/// read (<see cref="LedgerWriteLock"/>): the recompute functions refuse a transaction
+/// that wrote without it, and the balance guard opens only under it (ADR-0119), so the
+/// status-only recon path, which recomputes nothing, takes it too.</para>
 /// </remarks>
 internal sealed class BulkTransactionsRepository
 {
@@ -124,12 +137,19 @@ internal sealed class BulkTransactionsRepository
     /// one-posting event's counterpart (the event is the investment side's). A leg
     /// whose presentation was never stored has no flag and does not count, so a
     /// missing value can only narrow what is editable.
+    /// <para>A row an in-kind conversion names, in any role, is read-only to every bulk
+    /// action (InKindLinks.NotInKindLinked): the summary counts it so, an explicit
+    /// selection that names it is refused, and a select-all leaves it out.</para>
     /// </remarks>
     private Expression<Func<TxnHeaderRow, bool>> EditableFrom(Guid[] scopeIds) =>
         h => _db.TxnLegs.Any(
-            l => l.HeaderId == h.Id
-                && EF.Constant(scopeIds).Contains(l.AccountId)
-                && l.NotesIsReadOnly == false);
+                l => l.HeaderId == h.Id
+                    && EF.Constant(scopeIds).Contains(l.AccountId)
+                    && l.NotesIsReadOnly == false)
+            && !_db.InKindConversionOriginals.Any(o => o.HeaderId == h.Id)
+            && !_db.InKindConversions.Any(c => c.TransferHeaderId == h.Id
+                                               || c.SourceCorrectionHeaderId == h.Id
+                                               || c.DestinationCorrectionHeaderId == h.Id);
 
     /// <summary>
     /// A header the register over <paramref name="scopeIds"/> shows but cannot edit:
@@ -140,6 +160,27 @@ internal sealed class BulkTransactionsRepository
         var editable = EditableFrom(scopeIds);
         Expression<Func<TxnHeaderRow, bool>> readOnly = h => !editable.Inline(h);
         return readOnly.Expand();
+    }
+
+    /// <summary>
+    /// True when an explicit selection names a row an in-kind conversion names, in any role
+    /// (InKindLinks). The endpoints that write refuse such a selection whole, in the lock's
+    /// own words, before <see cref="HasReadOnlyRowAsync"/> would refuse it as read-only.
+    /// An all-mode selection is never refused: its predicate leaves those rows out.
+    /// </summary>
+    public async Task<bool> HasInKindLinkedRowAsync(
+        SelectionRequest selection, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        if (selection.Kind != "explicit" || selection.HeaderIds.Count == 0) return false;
+        var ids = selection.HeaderIds.ToArray();
+        // RLS scopes both tables to the caller's ledgers; an id of another ledger names none.
+        return await _db.InKindConversionOriginals.AnyAsync(o => EF.Constant(ids).Contains(o.HeaderId), cancellationToken).ConfigureAwait(false)
+            || await _db.InKindConversions.AnyAsync(
+                c => EF.Constant(ids).Contains(c.TransferHeaderId)
+                    || (c.SourceCorrectionHeaderId != null && EF.Constant(ids).Contains(c.SourceCorrectionHeaderId.Value))
+                    || (c.DestinationCorrectionHeaderId != null && EF.Constant(ids).Contains(c.DestinationCorrectionHeaderId.Value)),
+                cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -203,6 +244,11 @@ internal sealed class BulkTransactionsRepository
         // (MergedAway).
         IQueryable<TxnHeaderRow> q = _db.TxnHeaders.NotMergedAway()
             .Where(h => h.LedgerId == ledgerId && !h.IsRecurringTemplate);
+        // A bulk action that changes transactions reaches no row an in-kind conversion
+        // names (InKindLinks), whatever the endpoint checked first. The own-leg reads (the
+        // summary, reconciliation) keep them: the summary counts them read-only
+        // (EditableFrom), and reconciliation leaves out only the hidden originals.
+        if (!ownLegOnly) q = q.NotInKindLinked(_db);
 
         if (selection.Kind == "explicit")
         {
@@ -313,9 +359,9 @@ internal sealed class BulkTransactionsRepository
             DateTo: selection.DateTo,
             AmountMin: selection.AmountMin,
             AmountMax: selection.AmountMax,
-            SecurityId: selection.SecurityId,
-            Tag: selection.Tag,
-            CategoryId: selection.CategoryId,
+            SecurityIds: RegisterFilter.CleanIds(selection.SecurityIds),
+            Tags: RegisterFilter.CleanTags(selection.Tags),
+            CategoryIds: RegisterFilter.CleanIds(selection.CategoryIds),
             Status: registerStatus,
             Today: today,
             // Carried, not dropped: `IsActive` counts it, so a select-all whose
@@ -498,17 +544,19 @@ internal sealed class BulkTransactionsRepository
     }
 
     /// <summary>
-    /// Set <c>status</c> on every header in the selection inside one
-    /// atomic UPDATE. Audit columns (<c>cleared_at</c>,
-    /// <c>cleared_by_user_id</c>) move in lockstep with the new
-    /// status so the DB CHECK
-    /// <c>(status='cleared') ⇔ (cleared_at IS NOT NULL)</c> stays
-    /// satisfied. Returns the number of rows affected.
+    /// Set <c>status</c> on the selection's legs on <paramref name="accountId"/>, in one
+    /// transaction: one UPDATE of the status rows they already have, then a row for each
+    /// leg without one. Audit columns (<c>cleared_at</c>, <c>cleared_by_user_id</c>) move
+    /// in lockstep with the new status so the DB CHECK
+    /// <c>(status='cleared') ⇔ (cleared_at IS NOT NULL)</c> stays satisfied. Returns the
+    /// number of legs set.
     /// </summary>
-    /// <remarks>Status / cleared_at / cleared_by_user_id are not
-    /// balance-affecting columns; no recompute needed on this path.
-    /// The bypass-the-interceptor concern called out in the class
-    /// comment doesn't apply here.</remarks>
+    /// <remarks>Status, cleared_at and cleared_by_user_id are read by no running-balance or
+    /// holdings recompute, so none runs here. The status moves the account's cleared
+    /// figures, which the balance guard compares on every day of the account: the UPDATE
+    /// reaches no interceptor (see the class remarks).</remarks>
+    /// <exception cref="ReconAccountNotReconcilableException">The account is a category or
+    /// a holdings account, never reconciled (ADR-0082): a 422.</exception>
     public async Task<int> BulkSetReconStatusAsync(
         Guid ledgerId,
         SelectionRequest selection,
@@ -517,27 +565,57 @@ internal sealed class BulkTransactionsRepository
         Guid currentUserId,
         CancellationToken cancellationToken = default)
     {
-        // ownLegOnly: a read-only row's status is still this account's to set.
-        var query = await BuildSelectionQueryAsync(ledgerId, selection, cancellationToken, ownLegOnly: true)
+        // The ledger write lock (migration 275), first, as every writer of a transaction's
+        // money takes it (ADR-0119): the selection, the legs and the write all read and
+        // land with no other write to the ledger between them.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
+
+        // Only a real account is reconciled (ADR-0082).
+        var account = await _db.Accounts.AsNoTracking()
+            .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
+            .Select(a => new { a.AccountType, IsHoldings = _db.Accounts.Any(b => b.HoldingsAccountId == a.Id) })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (account is null || account.AccountType == "category" || account.IsHoldings)
+            throw new ReconAccountNotReconcilableException(accountId);
+
+        // ownLegOnly: a read-only row's status is still this account's to set. An original
+        // an in-kind conversion hid is not: it is locked until the conversion is undone. An
+        // explicit selection that names one is refused whole, as every bulk action refuses a
+        // locked row, and a select-all leaves them out; a correction's status is its
+        // account's to set (InKindLinks).
+        if (selection.Kind == "explicit")
+            await InKindLinks.RefuseLockedAsync(_db, selection.HeaderIds, correctionAllowed: true, cancellationToken).ConfigureAwait(false);
+        var query = (await BuildSelectionQueryAsync(ledgerId, selection, cancellationToken, ownLegOnly: true)
+            .ConfigureAwait(false))?.NotInKindOriginal(_db);
         if (query is null) return 0;
 
         // Reconciliation is per-account (ADR-0082): bulk-recon targets the
         // selected transactions' legs on `accountId` (the register's account —
         // supplied explicitly since an 'explicit' selection carries no account).
-        var legIds = await _db.TxnLegs
+        // Read once: every step below acts on exactly these headers and legs.
+        var selected = await _db.TxnLegs
             .Where(l => l.AccountId == accountId
                 && query.Select(h => h.Id).Contains(l.HeaderId))
-            .Select(l => l.Id)
+            .Select(l => new { l.Id, l.HeaderId })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
+        var legIds = selected.Select(l => l.Id).ToList();
         if (legIds.Count == 0) return 0;
 
         var clearedAt = newStatus == "cleared" ? (DateTime?)_clock.GetUtcNow().UtcDateTime : null;
         var clearedBy = newStatus == "cleared" ? (Guid?)currentUserId : null;
 
-        await using var transaction = await _db.Database
-            .BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        // The account's cleared sums move by each selected leg that enters or leaves
+        // cleared, on every day; nothing else moves (ADR-0119). Declared from the selection
+        // itself, read on its own, never from the legs this method then writes: a leg read
+        // that reached past the selection would otherwise declare what it wrote.
+        var selectedHeaders = await query.Select(h => h.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.BulkReconStatus,
+                BalanceEffect.SetRecon(accountId, selectedHeaders, newStatus) + BalanceEffect.WholeAccounts,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         // Update the legs that already carry an overlay row...
         await _db.TxnLegRecon
@@ -569,25 +647,11 @@ internal sealed class BulkTransactionsRepository
             });
         }
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return legIds.Count;
     }
 
-    /// <summary>
-    /// Apply the per-row hard-delete vs soft-hide policy across the
-    /// entire selection inside one transaction. Manual entries
-    /// (<c>external_id IS NULL</c>) are physically removed; feed /
-    /// import rows are flagged <c>is_hidden=true</c>.
-    /// </summary>
-    /// <remarks>Balance recompute is invoked explicitly via
-    /// <see cref="LegDerivedRecomputeService"/> at the end for both
-    /// branches. Reason: <c>ExecuteDeleteAsync</c> AND
-    /// <c>ExecuteUpdateAsync</c> bypass the EF ChangeTracker, so
-    /// <see cref="LegDerivedRecomputeInterceptor"/> doesn't see them.
-    /// The soft-hide branch flips <c>is_hidden</c>, which became
-    /// balance-relevant in mig 103 (hidden rows are excluded from the
-    /// balance walk) — same #4 call-site pattern as the hard-delete
-    /// branch.</remarks>
     /// <summary>
     /// Remove every transaction a given import created — the answer to "I uploaded that
     /// twice".
@@ -649,13 +713,28 @@ internal sealed class BulkTransactionsRepository
         if (ids.Count > SelectionLimits.MaxIds)
         {
             return new UndoImportResult(
-                Found: ids.Count, Deleted: 0, TooLarge: true);
+                Found: ids.Count, Deleted: 0, TooLarge: true, InKindConverted: false);
+        }
+
+        // An imported row an in-kind conversion holds is not the import's to remove: the
+        // conversion hid it, and only undoing the conversion brings it back. Removing the
+        // rest would be the partial undo refused above, so the whole undo is refused, in the
+        // dry run too, so the dialog says so before anything is confirmed (InKindLinks).
+        var converted = await _db.TxnHeaders.AsNoTracking()
+            .Where(h => ids.Contains(h.Id))
+            .NotInKindLinked(_db)
+            .CountAsync(cancellationToken)
+            .ConfigureAwait(false) != ids.Count;
+        if (converted)
+        {
+            return new UndoImportResult(
+                Found: ids.Count, Deleted: 0, TooLarge: false, InKindConverted: true);
         }
 
         if (dryRun || ids.Count == 0)
         {
             return new UndoImportResult(
-                Found: ids.Count, Deleted: 0, TooLarge: false);
+                Found: ids.Count, Deleted: 0, TooLarge: false, InKindConverted: false);
         }
 
         // AN UNDO REMOVES THE ROWS OUTRIGHT, not hides them. Hiding is reversible and
@@ -672,29 +751,76 @@ internal sealed class BulkTransactionsRepository
         //
         // For a file import the FILE is the backup, which is a better recovery story
         // than an invisible row nothing can bring back.
+        //
+        // The import's rows leave every sum, found by the guard itself from the
+        // operation's stamp rather than from this method's selection, and every day of
+        // their accounts is compared (ADR-0119). The bulk delete joins this guard.
+        //
+        // An import writes no shares, but a row of it edited into a trade while it awaited
+        // review holds them, and a row merged into one of its rows comes back: the later
+        // transfers out of those positions are re-planned once the bulk delete returns,
+        // under this guard, whose set the joined delete leaves to it (ADR-0119 D13).
+        var returning = await WalkPlaces.LosersAsync(_db, ids, cancellationToken).ConfigureAwait(false);
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                [
+                    .. await WalkPlaces.OfHeadersAsync(_db, ids, comingBack: false, cancellationToken).ConfigureAwait(false),
+                    .. await WalkPlaces.OfHeadersAsync(_db, returning, comingBack: true, cancellationToken).ConfigureAwait(false),
+                ],
+                ids, returning, cancellationToken)
+            .ConfigureAwait(false);
+        var guard = await _db.BeginBalanceGuardAsync(write!, ledgerId, BalanceWriter.UndoImport,
+                BalanceEffect.NotLiveOperation(ledgerOperationId) + BalanceEffect.WholeAccounts + later.Effect,
+                cancellationToken)
+            .ConfigureAwait(false);
         var (hard, soft) = await BulkDeleteAsync(
             ledgerId,
             new SelectionRequest { Kind = "explicit", HeaderIds = ids },
             hardDeleteSourcedRows: true,
             cancellationToken).ConfigureAwait(false);
-        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         // Zero unless a reminder occurrence somehow carried an import's stamp, which an
         // import cannot produce. Surfaced rather than silently added to the total: a row
         // that survived as hidden when the caller was told it was deleted is exactly the
-        // discrepancy that would send someone re-importing into a duplicate.
+        // discrepancy that would send someone re-importing into a duplicate. Refused before
+        // the commit, so the undo rolls back whole and the import stays as it was.
         if (soft != 0)
         {
             throw new InvalidOperationException(
-                "Undo hid " + soft + " row(s) instead of removing them; a re-import "
-                + "would then skip them as already-known. Check what wrote a reminder "
-                + "occurrence under an import's ledger_operation_id.");
+                "Undo would hide " + soft + " row(s) instead of removing them; a re-import "
+                + "would then skip them as already-known, so nothing was undone. Check what "
+                + "wrote a reminder occurrence under an import's ledger_operation_id.");
         }
 
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+            throw LaterTransfers.Refused(refused);
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
+        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
+
         return new UndoImportResult(
-            Found: ids.Count, Deleted: hard, TooLarge: false);
+            Found: ids.Count, Deleted: hard, TooLarge: false, InKindConverted: false);
     }
 
+    /// <summary>
+    /// Apply the per-row hard-delete vs soft-hide policy across the
+    /// entire selection inside one transaction. Manual entries
+    /// (<c>external_id IS NULL</c>) are removed outright; feed and import
+    /// rows are hidden (<c>is_hidden=true</c>) unless
+    /// <paramref name="hardDeleteSourcedRows"/> is set; a reminder
+    /// occurrence is always hidden, never removed.
+    /// </summary>
+    /// <remarks>Balance recompute is invoked explicitly via
+    /// <see cref="LegDerivedRecomputeService"/> at the end for both
+    /// branches. Reason: <c>ExecuteDeleteAsync</c> AND
+    /// <c>ExecuteUpdateAsync</c> bypass the EF ChangeTracker, so
+    /// <see cref="LegDerivedRecomputeInterceptor"/> doesn't see them.
+    /// The soft-hide branch flips <c>is_hidden</c>, which became
+    /// balance-relevant in mig 103 (hidden rows are excluded from the
+    /// balance walk) — same #4 call-site pattern as the hard-delete
+    /// branch. The delete's cascades (legs, their status rows, and the
+    /// rows merged into a deleted winner) run in the database, where no
+    /// interceptor sees them either; the balance guard compares every day
+    /// of the accounts they are on (see the class remarks).</remarks>
     /// <param name="hardDeleteSourcedRows">
     /// Remove feed-sourced rows (<c>external_id</c> set) outright instead of hiding
     /// them. Used ONLY by undo-import, and load-bearing there.
@@ -737,9 +863,10 @@ internal sealed class BulkTransactionsRepository
         // The selection is read once, in this transaction, and every step below acts on
         // exactly those headers, as the bulk move does. Asked again at each step under
         // READ COMMITTED, a filtered select-all would also take a row that came to match
-        // between two of them (one another request re-dated, tagged or unhid): deleted or
-        // hidden without the reads before it, so with none of its balances, positions or
-        // trade days recomputed.
+        // between two of them: deleted or hidden without the reads before it, so with none of
+        // its balances, positions or trade days recomputed. A write of a transaction's money
+        // waits for this one's lock (ADR-0119), but one to what a filter reads beside it, such
+        // as a tag's name, takes none.
         var selected = await query
             .Select(h => new
             {
@@ -773,6 +900,31 @@ internal sealed class BulkTransactionsRepository
             .ToList();
         var hiddenIds = selectedIds.Except(doomedIds).ToList();
         var doomed = _db.TxnHeaders.Where(h => doomedIds.Contains(h.Id));
+
+        // The selection's legs of shares leave their places, and the rows merged into a
+        // winner the delete removes come back to theirs: every later transfer out of those
+        // positions, from the earliest such place on, and down the chains their arrivals
+        // start, is re-planned after the delete (ADR-0119 D13). Read here, before the
+        // statements, which no interceptor sees. Inside undo-import's guard that guard's set
+        // covers it, and this finds nothing.
+        var returning = await WalkPlaces.LosersAsync(_db, doomedIds, cancellationToken).ConfigureAwait(false);
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                [
+                    .. await WalkPlaces.OfHeadersAsync(_db, selectedIds, comingBack: false, cancellationToken).ConfigureAwait(false),
+                    .. await WalkPlaces.OfHeadersAsync(_db, returning, comingBack: true, cancellationToken).ConfigureAwait(false),
+                ],
+                selectedIds, returning, cancellationToken)
+            .ConfigureAwait(false);
+
+        // The selected rows leave every sum; the rows merged into one the delete removes
+        // come back; nothing else on their accounts moves, on any day (ADR-0119). Which
+        // rows are selected is the selection's business, outside the guard. Inside
+        // undo-import's guard, that guard covers it.
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.BulkDelete,
+                BalanceEffect.NotLive([.. selectedIds]) + BalanceEffect.Losers([.. selectedIds]) + BalanceEffect.WholeAccounts
+                    + later.Effect,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         // Capture (account_id, EFFECTIVE posted_at) pairs for BOTH
         // branches BEFORE the ExecuteDelete / ExecuteUpdate runs —
@@ -902,6 +1054,13 @@ internal sealed class BulkTransactionsRepository
                 .ConfigureAwait(false);
         }
 
+        // The later transfers whose lots the delete changed, re-planned in the walk's order,
+        // each checked as it is written; one that cannot be is a writer's defect, and the
+        // delete rolls back.
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+            throw LaterTransfers.Refused(refused);
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return (hardDeleted, softHidden);
     }
@@ -965,12 +1124,35 @@ internal sealed class BulkTransactionsRepository
         // Only a hidden row is restored or counted: an explicit selection is not scoped
         // to the Hidden view, and an all-mode one over another view selects visible rows,
         // which an unhide leaves as they are.
-        var selectedIds = await query
-            .Where(h => h.IsHidden)
+        var selectionIds = await query
+            .Select(h => new { h.Id, h.IsHidden })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var selectedIds = selectionIds.Where(h => h.IsHidden).Select(h => h.Id).ToList();
+        var selected = _db.TxnHeaders.Where(h => selectedIds.Contains(h.Id));
+
+        // The restored rows' legs of shares come back to their places (a merged-away row
+        // stays out of the walk): every later transfer out of those positions, from the
+        // earliest such place on, and down the chains their arrivals start, is re-planned
+        // after the unhide, and so is a restored transfer of shares itself, which no write
+        // re-planned while it was hidden (ADR-0119 D13). Read here, before the statement.
+        var restoring = await _db.TxnHeaders.AsNoTracking()
+            .Where(h => selectedIds.Contains(h.Id) && h.IsMergedInto == null)
             .Select(h => h.Id)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        var selected = _db.TxnHeaders.Where(h => selectedIds.Contains(h.Id));
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                await WalkPlaces.OfHeadersAsync(_db, restoring, comingBack: true, cancellationToken).ConfigureAwait(false),
+                null, restoring, cancellationToken)
+            .ConfigureAwait(false);
+
+        // Every hidden row of the selection comes back, judged by the guard's own hidden
+        // test over the whole selection; nothing else on their accounts moves, on any day
+        // (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.BulkUnhide,
+                BalanceEffect.Live([.. selectionIds.Select(h => h.Id)]) + BalanceEffect.WholeAccounts + later.Effect,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         // Capture (account, EFFECTIVE posted_at) + investment (account, security)
         // pairs BEFORE the ExecuteUpdate (which bypasses the ChangeTracker), same
@@ -1022,6 +1204,10 @@ internal sealed class BulkTransactionsRepository
                 .ConfigureAwait(false);
         }
 
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+            throw LaterTransfers.Refused(refused);
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return unhidden;
     }
@@ -1353,6 +1539,22 @@ internal sealed class BulkTransactionsRepository
             query, sourceType, target.AccountType, sourceAccountId,
             cancellationToken).ConfigureAwait(false);
 
+        // The selected rows' legs on the source move to the target with their amounts and
+        // lose their reconciliation status; the cell a category leg counts in follows the
+        // moved leg; nothing else on either account moves, on any day (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.BulkMove,
+                BalanceEffect.RepointAccount(sourceAccountId, targetAccountId, movedHeaderIds) + BalanceEffect.WholeAccounts,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        // A leg that changes account leaves its reconciliation status behind (ADR-0082
+        // amendment): the source's statement about it is not the target's.
+        await _db.TxnLegRecon
+            .Where(r => _db.TxnLegs.Any(l => l.Id == r.LegId
+                && l.AccountId == sourceAccountId
+                && movedHeaderIds.Contains(l.HeaderId)))
+            .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+
         var moved = await _db.TxnLegs
             .Where(l => l.AccountId == sourceAccountId
                 && query.Select(h => h.Id).Contains(l.HeaderId))
@@ -1374,7 +1576,18 @@ internal sealed class BulkTransactionsRepository
                 .SelectMany(d => new[] { (sourceAccountId, d), (targetAccountId, d) });
             await _balances.RecomputeAsync(pairs, cancellationToken).ConfigureAwait(false);
         }
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new BulkMoveResult(BulkMoveOutcome.Moved, moved, relabel.BecameTwoAmount);
     }
+}
+
+/// <summary>A reconciliation status was set on a category or a holdings account, which is
+/// never reconciled (ADR-0082): answered as a 422 with
+/// <see cref="Errors.BusinessError.Codes.TransactionReconAccountInvalid"/>. Nothing was
+/// written.</summary>
+public sealed class ReconAccountNotReconcilableException(Guid accountId)
+    : Exception("A reconciliation status is set only on a bank, card or brokerage account.")
+{
+    public Guid AccountId { get; } = accountId;
 }

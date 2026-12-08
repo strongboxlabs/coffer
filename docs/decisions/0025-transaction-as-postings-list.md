@@ -1,6 +1,6 @@
 # 0025 — Transaction editing as a unified postings list
 
-* Status: Accepted (amended 2026-10-27 by [ADR-0108](0108-memo-and-tags-per-side.md): memo and tags travel in `notes`, postings carry shape only; amended 2026-11-03: the editor in a dialog has its own layout; amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): a posting between real accounts in different currencies carries a required second amount and does not sum to zero, and the editors show it in one extra column or track)
+* Status: Accepted (amended 2026-10-27 by [ADR-0108](0108-memo-and-tags-per-side.md): memo and tags travel in `notes`, postings carry shape only; amended 2026-11-03: the editor in a dialog has its own layout; amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): a posting between real accounts in different currencies carries a required second amount and does not sum to zero, and the editors show it in one extra column or track; amended 2026-11-24 by [ADR-0116](0116-tax-date-entered-vs-implied.md): a null or omitted `transactedAt` is not entered and stored as NULL, a bank PATCH `null` clears it, and the series editor has no Tax date field)
 * Date: 2026-05-15
 * Companion to: [ADR-0019](0019-symmetric-postings.md), [ADR-0022](0022-txn-headers-and-legs.md), [ADR-0023](0023-ui-ux-interaction-conventions.md)
 
@@ -310,6 +310,23 @@ is refused. Zero amounts stay legal on every other posting (2026-09-16 amendment
 - **The investment editor** places it right of Amount, in a row of its own below
   `@3xl/dialog`. BuyXfr, SellXfr and DividendXfr pair it with the trade amount, not the
   fee.
+
+## Amendment, 2026-11-24 — the tax date is what was entered ([ADR-0116](0116-tax-date-entered-vs-implied.md) D7, D8, D11)
+
+`transactedAt` on both bodies above is the tax date as entered. Null means not entered,
+and the implied tax date is the posted date.
+
+- **`POST`:** a null or omitted `transactedAt` is stored as NULL. Any value is stored as
+  sent, one on the posted day included. Before this, a null was stored as the posted date.
+- **`PATCH` decides by presence**, as for the other header fields: an omitted
+  `transactedAt` leaves the value alone, and an explicit `null` clears it, where it was
+  refused with `transaction-date-null`. A null `postedAt` is still refused.
+- **The investment writes** (ADR-0029) store a null or omitted `transactedAt` as NULL, on
+  create and on the PATCH, which replaces the record wholesale. A client carries an entered
+  value on every save.
+- **The editors** seed any entered value, on the posted day too, and send null for a blank
+  field. The dialog layout's hosts (2026-11-03 amendment) keep the Tax date field except the
+  reminder series editor, which no longer shows it: a series carries no tax date.
 
 ## Consequences
 

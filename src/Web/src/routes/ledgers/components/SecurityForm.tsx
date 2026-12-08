@@ -19,7 +19,21 @@ import { SECURITY_ASSET_CLASSES } from '@/lib/types';
  * toggle) are NOT shared, so the Edit dialog passes them in via the
  * <see cref="SecurityFormFields"/> `extras` slot, which renders between the
  * asset class and the auto-price toggle.
+ *
+ * The share-decimals field (ADR-0120) is shared too: Add and Edit both set it. Its
+ * Moneydance note shows only when the loaded security has imported trades.
  */
+/** What a new security allows until its owner says otherwise (ADR-0120). */
+const DEFAULT_SHARE_DECIMALS = 4;
+
+/** The places the field's text names: a whole number from 0 to 12, else null. */
+function parseShareDecimals(text: string): number | null {
+    const trimmed = text.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return n >= 0 && n <= 12 ? n : null;
+}
+
 export function useSecurityForm(initial?: Partial<SecurityDetail>) {
     const [name, setName] = useState(initial?.name ?? '');
     const [ticker, setTicker] = useState(initial?.ticker ?? '');
@@ -28,11 +42,18 @@ export function useSecurityForm(initial?: Partial<SecurityDetail>) {
     const [quoteSymbol, setQuoteSymbol] = useState(initial?.quoteSymbol ?? '');
     const [autoPrice, setAutoPrice] = useState(initial?.autoPrice ?? true);
     const [quoteSymbolPublic, setQuoteSymbolPublic] = useState(initial?.quoteSymbolPublic ?? true);
+    // The places a typed share count may carry (ADR-0120). Held as the typed text so a
+    // half-typed or out-of-range entry shows its message instead of snapping back.
+    const [shareDecimals, setShareDecimals] = useState(String(initial?.shareDecimals ?? DEFAULT_SHARE_DECIMALS));
+    // The Moneydance note under the field: only for a security whose imported trades the
+    // consistency check judges at this setting.
+    const judgesImportedTrades = initial?.hasMoneydanceImportedTrades ?? false;
 
     // Auto-pricing needs a symbol to match/fetch — a ticker OR a quote symbol
     // (public or private: a private quote symbol is still priced by the feed).
     const hasSymbol = ticker.trim().length > 0 || quoteSymbol.trim().length > 0;
-    const isValid = name.trim().length > 0;
+    const shareDecimalsValue = parseShareDecimals(shareDecimals);
+    const isValid = name.trim().length > 0 && shareDecimalsValue !== null;
 
     // A bare ticker is always public; only send "not public" with a symbol.
     const effectiveQuoteSymbolPublic = quoteSymbol.trim().length > 0 ? quoteSymbolPublic : true;
@@ -48,6 +69,7 @@ export function useSecurityForm(initial?: Partial<SecurityDetail>) {
             quoteSymbol: quoteSymbol.trim() === '' ? null : quoteSymbol.trim(),
             autoPrice: effectiveAutoPrice,
             quoteSymbolPublic: effectiveQuoteSymbolPublic,
+            shareDecimals: shareDecimalsValue ?? DEFAULT_SHARE_DECIMALS,
         };
     }
 
@@ -63,6 +85,7 @@ export function useSecurityForm(initial?: Partial<SecurityDetail>) {
             quoteSymbol: quoteSymbol.trim(),
             autoPrice: effectiveAutoPrice,
             quoteSymbolPublic: effectiveQuoteSymbolPublic,
+            shareDecimals: shareDecimalsValue ?? undefined,
         };
     }
 
@@ -74,6 +97,7 @@ export function useSecurityForm(initial?: Partial<SecurityDetail>) {
         quoteSymbol, setQuoteSymbol,
         autoPrice, setAutoPrice,
         quoteSymbolPublic, setQuoteSymbolPublic,
+        shareDecimals, setShareDecimals, shareDecimalsValue, judgesImportedTrades,
         hasSymbol, isValid,
         buildCreatePayload, buildPatchShared,
     };
@@ -186,6 +210,27 @@ export function SecurityFormFields({
                         <option key={cls} value={cls}>{cls.replace(/_/g, ' ')}</option>
                     ))}
                 </select>
+            </Field>
+            <Field
+                label="Share decimals"
+                hint="The most decimal places a share count of this security can have when you type it in a trade, 0 to 12."
+                error={form.shareDecimalsValue === null || errorCode === 'security-share-decimals-invalid'
+                    ? 'Enter a whole number from 0 to 12.'
+                    : undefined}
+            >
+                <input
+                    type="text"
+                    inputMode="numeric"
+                    value={form.shareDecimals}
+                    onChange={(e) => form.setShareDecimals(e.target.value)}
+                    aria-describedby={form.judgesImportedTrades ? 'share-decimals-note' : undefined}
+                    className={inputCls}
+                />
+                {form.judgesImportedTrades ? (
+                    <span id="share-decimals-note" className="text-xs text-text-subtle">
+                        Coffer also uses this to judge this security&apos;s imported trades in Check consistency.
+                    </span>
+                ) : null}
             </Field>
 
             {extras}

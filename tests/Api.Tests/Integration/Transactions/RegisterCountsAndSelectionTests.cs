@@ -125,7 +125,7 @@ public sealed class RegisterCountsAndSelectionTests : DatabaseTest
             AccountId = acct.Id,
             StatusFilter = "all",
             SelectedAt = Day(2030, 1, 1),
-            CategoryId = groceries.Id,
+            CategoryIds = [groceries.Id],
         });
 
         // 'all'-mode select-all with NO filter → the whole account.
@@ -142,6 +142,54 @@ public sealed class RegisterCountsAndSelectionTests : DatabaseTest
         Assert.Equal(filteredEntryCount, filteredSummary);
         Assert.True(filteredSummary < wholeAccount,
             $"filtered select-all ({filteredSummary}) should be fewer than the whole account ({wholeAccount})");
+    }
+
+    [Fact]
+    public async Task Select_all_under_a_multi_value_filter_covers_exactly_the_rows_the_register_shows()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var acct = await ledger.AddBankAccountAsync("checking");
+        var groceries = await ledger.AddCategoryAsync("Groceries");
+        var dining = await ledger.AddCategoryAsync("Dining");
+        var travel = await ledger.AddCategoryAsync("Travel");
+        for (var i = 0; i < 3; i++)
+            await ledger.AddTransactionPairAsync(acct.Id, groceries.Id, 10m, Day(2026, 1, 10 + i), $"g{i}");
+        for (var i = 0; i < 2; i++)
+            await ledger.AddTransactionPairAsync(acct.Id, dining.Id, 20m, Day(2026, 2, 10 + i), $"d{i}");
+        var (tagA, _) = await ledger.AddTransactionPairAsync(acct.Id, travel.Id, 30m, Day(2026, 3, 10), "t0");
+        var (tagB, _) = await ledger.AddTransactionPairAsync(acct.Id, travel.Id, 31m, Day(2026, 3, 11), "t1");
+        await ledger.AddTransactionPairAsync(acct.Id, travel.Id, 32m, Day(2026, 3, 12), "t2");
+        await ledger.AddLegTagAsync(tagA, "Alpha");
+        await ledger.AddLegTagAsync(tagB, "Beta");
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        // Two categories OR'd; two tags OR'd; both dimensions AND'd.
+        var cases = new (string Query, SelectionRequest Body, int Expected)[]
+        {
+            ($"&category_id={groceries.Id}&category_id={dining.Id}",
+                new SelectionRequest { CategoryIds = [groceries.Id, dining.Id] }, 5),
+            ("&tag=Alpha&tag=Beta",
+                new SelectionRequest { Tags = ["Alpha", "Beta"] }, 2),
+            ($"&category_id={travel.Id}&tag=Alpha&tag=Beta",
+                new SelectionRequest { CategoryIds = [travel.Id], Tags = ["Alpha", "Beta"] }, 2),
+            ($"&category_id={groceries.Id}&tag=Alpha&tag=Beta",
+                new SelectionRequest { CategoryIds = [groceries.Id], Tags = ["Alpha", "Beta"] }, 0),
+        };
+        foreach (var (query, filterBody, expected) in cases)
+        {
+            var body = new SelectionRequest
+            {
+                Kind = "all", AccountId = acct.Id, StatusFilter = "all", SelectedAt = Day(2030, 1, 1),
+                CategoryIds = filterBody.CategoryIds, Tags = filterBody.Tags,
+            };
+            var shown = (await client.GetFromJsonAsync<RegisterPage>(
+                $"/api/ledgers/{ledger.LedgerId}/transactions?account_id={acct.Id}&limit=100{query}"))!;
+            var selected = await SelectionCountAsync(client, ledger, body);
+            Assert.Equal(expected, shown.Entries.Count);
+            Assert.Equal(shown.Entries.Count, selected);
+        }
     }
 
     [Fact]

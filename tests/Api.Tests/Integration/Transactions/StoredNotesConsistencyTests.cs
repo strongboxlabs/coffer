@@ -223,8 +223,8 @@ public sealed class StoredNotesConsistencyTests : DatabaseTest
             // Written and recomputed in one transaction, which takes the ledger write lock
             // first (migration 275).
             await db.SeedUnderLedgerLockAsync(ledger.LedgerId, () => db.Database.ExecuteSqlInterpolatedAsync($@"
-                INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, transacted_at, created_at, originating_account_id)
-                VALUES ({header}, {ledger.LedgerId}, 'manual', {"Payee Unstored " + i}, {Utc(5, 1 + i)}, {Utc(5, 1 + i)}, {Utc(5, 1 + i)}, {bank.Id});
+                INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, created_at, originating_account_id)
+                VALUES ({header}, {ledger.LedgerId}, 'manual', {"Payee Unstored " + i}, {Utc(5, 1 + i)}, {Utc(5, 1 + i)}, {bank.Id});
                 INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount)
                 VALUES ({Guid.NewGuid()}, {header}, {ledger.LedgerId}, {bank.Id}, 0, -5),
                        ({Guid.NewGuid()}, {header}, {ledger.LedgerId}, {category.Id}, 0, 5);

@@ -36,9 +36,12 @@ public sealed record RegisterFilter(
     decimal? AmountMin = null,
     /// <summary>The greatest magnitude, inclusive, of that same amount.</summary>
     decimal? AmountMax = null,
-    Guid? SecurityId = null,
-    string? Tag = null,
-    Guid? CategoryId = null,
+    /// <summary>Keep entries whose security is ANY of these. Null or empty = no narrowing.</summary>
+    IReadOnlyList<Guid>? SecurityIds = null,
+    /// <summary>Keep entries carrying ANY of these tags. Null or empty = no narrowing.</summary>
+    IReadOnlyList<string>? Tags = null,
+    /// <summary>Keep entries whose counterparty is ANY of these accounts. Null or empty = no narrowing.</summary>
+    IReadOnlyList<Guid>? CategoryIds = null,
     string? Status = null,
     DateOnly? Today = null,
     /// <summary>
@@ -71,7 +74,7 @@ public sealed record RegisterFilter(
         !string.IsNullOrWhiteSpace(Search)
         || DateFrom is not null || DateTo is not null
         || AmountMin is not null || AmountMax is not null
-        || SecurityId is not null || Tag is not null || CategoryId is not null
+        || SecurityIds is { Count: > 0 } || Tags is { Count: > 0 } || CategoryIds is { Count: > 0 }
         || !string.IsNullOrWhiteSpace(Status)
         || Direction != TransactionDirection.All
         // Widening to the subtree changes which entries exist, so the scroll
@@ -90,9 +93,34 @@ public sealed record RegisterFilter(
         IsActive
             ? string.Join('|', IncludeSubcategories ? "sub" : null,
                 Search, DateFrom, DateTo, AmountMin, AmountMax,
-                SecurityId, Tag, CategoryId, Status)
+                KeyOf(SecurityIds), KeyOf(Tags), KeyOf(CategoryIds), Status)
               + (Direction == TransactionDirection.All ? string.Empty : "|" + Direction)
             : string.Empty;
+
+    /// <summary>Tag names as a filter takes them: trimmed, blanks dropped, de-duplicated;
+    /// null when none remain.</summary>
+    public static IReadOnlyList<string>? CleanTags(IEnumerable<string?>? tags)
+    {
+        string[] clean = tags is null
+            ? []
+            : [.. tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t!.Trim()).Distinct(StringComparer.Ordinal)];
+        return clean.Length == 0 ? null : clean;
+    }
+
+    /// <summary>De-duplicated ids; null when none.</summary>
+    public static IReadOnlyList<Guid>? CleanIds(IEnumerable<Guid>? ids)
+    {
+        Guid[] clean = ids is null ? [] : [.. ids.Distinct()];
+        return clean.Length == 0 ? null : clean;
+    }
+
+    /// <summary>The values as one key part, sorted and de-duplicated so the same SET
+    /// always yields the same key; null for none, so one value still differs from none.</summary>
+    private static string? KeyOf<T>(IReadOnlyList<T>? values) where T : notnull =>
+        values is { Count: > 0 }
+            ? string.Join(',', values.Select(v => v.ToString()).Distinct(StringComparer.Ordinal)
+                .OrderBy(s => s, StringComparer.Ordinal))
+            : null;
 }
 
 /// <summary>
@@ -1481,8 +1509,28 @@ public sealed class RegisterRepository
         var money = await RegisterMoney.LoadAsync(
                 _db, _clock, [.. rows.Select(r => RegisterMoney.Of(r.Row))], cancellationToken)
             .ConfigureAwait(false);
+        // Each leg's OWN security, shares and price, not the view's: resolved_transactions
+        // fills a leg's from its posting's sibling, so both legs of a security posting read
+        // as holdings and the editor cannot tell the cash leg from the holdings leg. A
+        // transfer of shares is rebuilt from exactly that difference (legsToDraft), and
+        // opened blank while this read carried the view's values (ADR-0065 D4 amended).
+        var own = await _db.TxnLegs.AsNoTracking()
+            .Where(l => l.HeaderId == headerId)
+            .Select(l => new { l.Id, l.SecurityId, l.Quantity, l.UnitPrice })
+            .ToDictionaryAsync(l => l.Id, cancellationToken)
+            .ConfigureAwait(false);
         return rows
             .Select(r => (InvestmentRowDto)OtherLegAcrossCurrencies(money.Apply(WithNotes(ProjectInvestment(r.Row), NotesOf(r)))))
+            .Select(dto => own.TryGetValue(dto.Id, out var leg)
+                ? dto with
+                {
+                    SecurityId = leg.SecurityId,
+                    SecurityTicker = leg.SecurityId is null ? null : dto.SecurityTicker,
+                    SecurityName = leg.SecurityId is null ? null : dto.SecurityName,
+                    Quantity = leg.Quantity,
+                    UnitPrice = leg.UnitPrice,
+                }
+                : dto)
             .ToList();
     }
 

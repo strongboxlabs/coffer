@@ -203,7 +203,7 @@ public sealed class TagsRepositoryTests : DatabaseTest
             Id: headerId, LedgerId: TestLedger.Id,
             Origin: "manual", ExternalId: "tags-txn-1",
             Payee: "Grocery Store", Memo: null,
-            PostedAt: posted, TransactedAt: posted,
+            PostedAt: posted, TransactedAt: null,
             Status: "cleared", CheckNumber: null,
             IsPending: false, IsHidden: false,
             IsMergedInto: null, ImportSource: "test",

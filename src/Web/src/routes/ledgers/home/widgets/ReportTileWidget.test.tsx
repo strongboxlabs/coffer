@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import type { StubbedCall } from '@/lib/annotations/fetchStub';
@@ -8,7 +8,10 @@ import type { RateUnavailable } from '@/lib/types';
 import type { ReportResult, ReportRow, SavedReport } from '@/types/report';
 
 import { ALL_GROUPS, hueFill } from '../../reports/chartSeries';
+import { line, page } from '../../reports/reportLinesTestFixtures';
+import { groupTotalsOf } from '../../reports/reportTestFixtures';
 import { REPORT_TILES_MAX } from '../dashboardCatalog';
+import { widgetDomId } from '../homeContext';
 import {
     account,
     CHECKING,
@@ -25,13 +28,24 @@ import {
 // API client and router, with the server mocked at fetch. Every name and figure is
 // invented.
 
+// The file runs with no error logged: an error the page throws while it
+// draws fails the test it happened in, so a known one can never hide a new one.
+let thrown: unknown[] = [];
+const onError = (e: ErrorEvent) => { thrown.push(e.error ?? e.message); };
+
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 2, 12, 15, 0, 0));
+    thrown = [];
+    window.addEventListener('error', onError);
 });
 afterEach(() => {
+    window.removeEventListener('error', onError);
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    // Unmounted before the check, so a failed check leaves no page behind for the next test.
+    cleanup();
+    expect(thrown).toEqual([]);
 });
 
 const SAVED_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -41,13 +55,16 @@ const savedTile = (id: string) => `report:saved:${id}`;
 
 /** A saved ranking: expenses by payee, no time bucket, over three whole months. */
 const savedReport = (over: Partial<SavedReport> = {}): SavedReport => ({
-    id: SAVED_A, name: 'Report A', visibility: 'private', ownerUserId: 'u1',
+    id: SAVED_A, name: 'Report A', description: null, visibility: 'private', ownerUserId: 'u1', ownerName: 'Owner A',
     createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
     spec: { measure: 'Spending', groupBy: 'Payee', bucket: 'None', dateMode: 'Sliding', windowCount: 3, windowUnit: 'Month', windowAlign: true },
     ...over,
 });
 
-const result = (over: Partial<ReportResult>): ReportResult => ({ ...emptyReport(), ...over });
+/** Each group's total is its cells', as the server sends it beside them. */
+const result = (over: Partial<ReportResult>): ReportResult => ({
+    ...emptyReport(), groupTotals: groupTotalsOf(over.rows ?? []), ...over,
+});
 
 /** The payee ranking the saved report asks for. */
 const byPayee = (over: Partial<ReportResult> = {}): ReportResult => result({
@@ -70,7 +87,7 @@ const byCategory = (over: Partial<ReportResult> = {}): ReportResult => {
     return result({
         rows, total: 300, fromUtc: '2026-02-01T00:00:00Z', toUtc: '2026-04-01T00:00:00Z',
         periodTotals: [{ period: '2026-02', amount: 200 }, { period: '2026-03', amount: 100 }],
-        groupTotals: [], rest: { count: 0, total: 0, byPeriod: [] },
+        rest: { count: 0, total: 0, byPeriod: [] },
         ...over,
     });
 };
@@ -85,8 +102,33 @@ const ACCOUNTS = [
 const answer = (payee: ReportResult, category: ReportResult) => (call: StubbedCall) =>
     (call.search.get('groupBy') === 'Payee' ? payee : category);
 
+/**
+ * The default layout's Cash flow, as the server answers its own question (by category
+ * kind, month by month over the last twelve): every month of the window, each with a
+ * figure for each kind.
+ */
+const cashFlow = (): ReportResult => {
+    const months = Array.from({ length: 12 }, (_, i) => {
+        const m = 4 + i; // April 2025 to March 2026
+        return `${m > 12 ? 2026 : 2025}-${String(m > 12 ? m - 12 : m).padStart(2, '0')}`;
+    });
+    const rows: ReportRow[] = months.flatMap((period) => [
+        { period, groupId: null, groupName: 'income', groupPath: ['income'], parentId: null, amount: 100, currencyCode: 'USD', kind: 'Income' as const },
+        { period, groupId: null, groupName: 'expense', groupPath: ['expense'], parentId: null, amount: -60, currencyCode: 'USD', kind: 'Expense' as const },
+    ]);
+    return result({
+        rows, total: 480, fromUtc: '2025-04-01T00:00:00Z', toUtc: '2026-03-13T00:00:00Z',
+        periodTotals: months.map((period) => ({ period, amount: 40 })), periodCount: 12, averageTotal: 40,
+    });
+};
+
+/** Every summary the page asks for: Cash flow's its own, each tile's as the test answers it. */
 function stub(f: HomeFixture) {
-    const s = homeStub({ accounts: ACCOUNTS, savedReports: [savedReport()], summary: answer(byPayee(), byCategory()), ...f });
+    const tiles = f.summary ?? answer(byPayee(), byCategory());
+    const summary = (call: StubbedCall) => (call.search.get('groupBy') === 'CategoryKind'
+        ? cashFlow()
+        : typeof tiles === 'function' ? tiles(call) : tiles);
+    const s = homeStub({ accounts: ACCOUNTS, savedReports: [savedReport()], ...f, summary });
     s.on('PUT', /\/preferences\/dashboard$/, (call: StubbedCall) => ({ ...(call.body as object), updatedAt: '2026-03-12T15:00:00Z' }));
     return s;
 }
@@ -123,7 +165,10 @@ describe('adding a report tile', () => {
 
         await user.click(await addReport(tray));
         const menu = await screen.findByRole('menu', { name: 'Add a report' });
-        expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Report A', 'Income and Expenses', 'Returns']);
+        expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
+            'Report A', 'Income and Expenses', 'Transactions', 'Net worth', 'Account balances', 'Portfolio', 'Asset allocation',
+            'Capital gains', 'Investment income', 'Returns', 'Loan schedule',
+        ]);
         await user.click(within(menu).getByRole('menuitem', { name: 'Report A' }));
 
         const frame = await screen.findByRole('group', { name: /^Report A, main column, 6 of 6$/ });
@@ -208,6 +253,19 @@ describe('a tile\'s report', () => {
         expect(within(panel).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Report A actions']);
     });
 
+    it('asks for a report stored with the legacy one-tag filter on that tag, as its view does', async () => {
+        // A tab older than the tags list saved `tagId`; the server and the view read it as the one tag.
+        const legacy = { ...savedReport().spec, tagId: 'tag-a' } as unknown as SavedReport['spec'];
+        const s = stub({
+            prefs: layoutWithTiles([{ id: savedTile(SAVED_A) }]),
+            savedReports: [savedReport({ spec: legacy })],
+        });
+        renderHome();
+        await within(await tile(/^Report A/)).findByRole('list', { name: /series/ });
+        const call = s.callsTo('GET', /\/reports\/summary$/).find((c) => c.search.get('groupBy') === 'Payee')!;
+        expect(call.search.getAll('tagIds')).toEqual(['tag-a']);
+    });
+
     it('sends the local today with the report, and the chart\'s cut', async () => {
         const s = stub({ prefs: layoutWithTiles([{ id: savedTile(SAVED_A) }]) });
         renderHome();
@@ -216,6 +274,49 @@ describe('a tile\'s report', () => {
         expect(call.search.get('today')).toBe('2026-03-12');
         // A report with no cap is All: every group, never the colour count.
         expect(call.search.get('topN')).toBe(String(ALL_GROUPS));
+    });
+});
+
+describe('a tile is a fixed answer (ADR-0104 D2)', () => {
+    // Category A's cells are a third each, rounded one by one: short of its own total.
+    const sorted = result({
+        rows: [
+            ...['2026-01', '2026-02', '2026-03'].map((period) => ({
+                period, groupId: 'cat-a', groupName: 'Category A', groupPath: ['Category A'], parentId: null, amount: 33.33, currencyCode: 'USD',
+            })),
+            { period: '2026-02', groupId: 'cat-b', groupName: 'Category B', groupPath: ['Category B'], parentId: null, amount: 250, currencyCode: 'USD' },
+        ],
+        total: 350, fromUtc: '2026-01-01T00:00:00Z', toUtc: '2026-04-01T00:00:00Z',
+        periodTotals: [{ period: '2026-01', amount: 33.33 }, { period: '2026-02', amount: 283.33 }, { period: '2026-03', amount: 33.34 }],
+        groupTotals: [
+            { groupId: 'cat-a', groupName: 'Category A', groupPath: ['Category A'], amount: 100, currencyCode: 'USD', average: null, percent: 28.6, previous: null, change: null, changePercent: null },
+            { groupId: 'cat-b', groupName: 'Category B', groupPath: ['Category B'], amount: 250, currencyCode: 'USD', average: null, percent: 71.4, previous: null, change: null, changePercent: null },
+        ],
+    });
+    const savedSorted = savedReport({
+        spec: { ...savedReport().spec, groupBy: 'Category', bucket: 'Month', rollup: true, sortBy: 'Total', sortDir: 'desc' },
+    });
+
+    it('opens no figure, sorts by no header and folds nothing, in the saved order with the server\'s totals', async () => {
+        stub({ prefs: layoutWithTiles([{ id: savedTile(SAVED_A), settings: { view: 'table' } }]), savedReports: [savedSorted], summary: () => sorted });
+        renderHome();
+        const table = await within(await tile(/^Report A/)).findByRole('table');
+        expect(within(table).getAllByRole('rowheader').map((h) => h.textContent)).toEqual(['Category B', 'Category A', 'Total']);
+        const a = within(table).getByRole('rowheader', { name: 'Category A' }).closest('tr')!;
+        expect(within(a).getAllByRole('cell').map((c) => c.textContent)).toEqual(['$33.33', '$33.33', '$33.33', '$100.00', '28.6%']);
+        expect(within(table).queryAllByRole('button')).toEqual([]);
+    });
+
+    it('draws a chart whose segments open nothing, with the server\'s totals over them', async () => {
+        stub({ prefs: layoutWithTiles([{ id: CATALOG_TILE }]) });
+        renderHome();
+        const panel = await tile(/^Income and Expenses/);
+        // An image of marks, not a group of controls.
+        const plot = await within(panel).findByRole('img');
+        expect(plot.querySelectorAll('rect').length).toBeGreaterThan(0);
+        expect(plot.querySelector('[role="button"], [tabindex]')).toBeNull();
+        expect(panel.querySelector('[data-period-total="2026-02"]')).toHaveTextContent('$200.00');
+        expect(panel.querySelector('[data-legend-total]')).toHaveTextContent('$300.00');
     });
 });
 
@@ -297,7 +398,7 @@ describe('a tile\'s height and view', () => {
         renderHome();
         const panel = await tile(/^Income and Expenses/);
         const table = await within(panel).findByRole('table');
-        const total = within(table).getByText('Total', { selector: 'td' }).closest('tr')!;
+        const total = within(table).getByRole('rowheader', { name: 'Total' }).closest('tr')!;
         expect(total).toHaveTextContent('$300.00');
         // A table asks for no cut: it lists every group.
         expect(s.callsTo('GET', /\/reports\/summary$/).find((c) => c.search.get('groupBy') === 'Category')!.search.has('topN')).toBe(false);
@@ -380,9 +481,10 @@ describe('a report with a missing rate (ADR-0114 D9)', () => {
         renderHome();
         const table = await within(await tile(/^Income and Expenses/)).findByRole('table');
         expect(within(table).getAllByText('$200.00')).toHaveLength(3);
-        const total = within(table).getByText('Total', { selector: 'td' }).closest('tr')!;
+        const total = within(table).getByRole('rowheader', { name: 'Total' }).closest('tr')!;
         const marked = within(total as HTMLElement).getAllByText('no rate');
-        expect(marked).toHaveLength(2);
+        // March, the window, and the window's share of itself.
+        expect(marked).toHaveLength(3);
         expect(marked[0]).toHaveAttribute('title', 'No CAD to USD rate for Mar 2, 2026.');
     });
 });
@@ -418,7 +520,7 @@ describe('a report by account, the accounts in their own currencies (ADR-0114 D7
         const row = within(table).getByText('Account B').closest('tr')!;
         expect(row).toHaveTextContent(formatCurrency(80, 'EUR'));
         expect(row).not.toHaveTextContent('$');
-        const total = within(table).getByText('Total', { selector: 'td' }).closest('tr')!;
+        const total = within(table).getByRole('rowheader', { name: 'Total' }).closest('tr')!;
         expect(total).toHaveTextContent('$420.00');
     });
 });
@@ -469,6 +571,25 @@ describe('the Returns report on a tile', () => {
         expect(panel.querySelector('[data-returns-legend]')).toHaveClass('min-h-0', 'overflow-y-auto');
     });
 
+    it('names a group\'s combined line by its accounts (ADR-0118)', async () => {
+        const s = stub({
+            accounts: [...ACCOUNTS,
+                account({ id: 'acct-b', name: 'Brokerage', accountType: 'investment' }),
+                account({ id: 'acct-r', name: 'Retirement Account', accountType: 'investment', isActive: false })],
+            prefs: layoutWithTiles([{ id: RETURNS_TILE }]),
+        });
+        const base = returns(105);
+        s.on('GET', /\/reports\/returns-series$/, {
+            ...base, series: base.series.map((sr) => ({ ...sr, scope: 'accounts', accountIds: ['acct-b', 'acct-r'] })),
+        });
+        renderHome();
+
+        const panel = await tile(/^Returns/);
+        const chart = await within(panel).findByRole('img', { name: /^Brokerage and Retirement Account time-weighted return index/ });
+        expect(within(chart.closest('figure')!.querySelector('figcaption')!).getByText('Brokerage and Retirement Account')).toBeInTheDocument();
+        expect(s.callsTo('GET', /\/accounts$/).some((c) => c.search.get('includeInactive') === 'true')).toBe(true);
+    });
+
     it('draws its table when the tile is set to one', async () => {
         const s = stub({ prefs: layoutWithTiles([{ id: RETURNS_TILE, settings: { view: 'table' } }]) });
         s.on('GET', /\/reports\/returns-series$/, returns(105));
@@ -485,6 +606,20 @@ describe('the Returns report on a tile', () => {
 
         const panel = await tile(/^Returns/);
         expect(await within(panel).findByText('No invested balance in this window.')).toBeInTheDocument();
+    });
+
+    it('says nothing is in the range when its line has no point, a range after today (ADR-0118 D2)', async () => {
+        const s = stub({ prefs: layoutWithTiles([{ id: RETURNS_TILE }]) });
+        const base = returns(null);
+        s.on('GET', /\/reports\/returns-series$/, {
+            ...base, summary: null, series: base.series.map((sr) => ({ ...sr, points: [] })),
+        });
+        renderHome();
+
+        const panel = await tile(/^Returns/);
+        expect(await within(panel).findByText('Nothing in this range.')).toBeInTheDocument();
+        expect(within(panel).queryByText('No invested balance in this window.')).toBeNull();
+        expect(within(panel).queryByRole('img')).toBeNull();
     });
 
     it('names the missing rate, not an empty account, when every point needs one', async () => {
@@ -504,5 +639,89 @@ describe('the Returns report on a tile', () => {
         const panel = await tile(/^Returns/);
         expect(await within(panel).findByText(/^No CAD to USD rate for Jan 31, 2026\./)).toBeInTheDocument();
         expect(within(panel).queryByText('No invested balance in this window.')).toBeNull();
+    });
+});
+
+describe('the balance, investment and loan reports on a tile (ADR-0118)', () => {
+    it.each([
+        ['net-worth', 'Net worth'], ['balances', 'Account balances'], ['portfolio', 'Portfolio'], ['allocation', 'Asset allocation'],
+        ['gains', 'Capital gains'], ['investment-income', 'Investment income'], ['loan-schedule', 'Loan schedule'],
+    ])('draws %s as its own tile, never as the aggregation', async (key, name) => {
+        const id = `report:catalog:${key}`;
+        const s = stub({ prefs: layoutWithTiles([{ id }]) });
+        renderHome();
+        // By the tile's own frame: the home screen's Net worth widget has a heading of the same name.
+        const panel = await waitFor(() => {
+            const frame = document.getElementById(widgetDomId(id));
+            expect(frame).not.toBeNull();
+            return frame!;
+        });
+        expect(await within(panel).findByRole('heading', { level: 2, name: new RegExp(`^${name}`) })).toBeInTheDocument();
+        const link = within(panel).getByRole('link', { name: 'Open report →' });
+        expect(param(new URL(link.getAttribute('href')!, 'http://x'), 'kind')).toBe(key);
+        // The home screen's own Cash flow asks the summary by category kind; nothing else may.
+        expect(s.callsTo('GET', /\/reports\/summary$/).filter((c) => c.search.get('groupBy') !== 'CategoryKind')).toEqual([]);
+    });
+});
+
+describe('a Transactions report on a tile (ADR-0117 D5)', () => {
+    const LIST = savedReport({
+        name: 'List A',
+        spec: {
+            kind: 'transactions', measure: 'Spending', groupBy: 'Category', bucket: 'Month', dateMode: 'Sliding',
+            windowCount: 3, windowUnit: 'Month', windowAlign: true, sortBy: 'Amount', sortDir: 'asc', kinds: ['Expense'],
+        },
+    });
+    const lines = Array.from({ length: 10 }, (_, i) => line({
+        legId: `leg-${i}`, postedAt: `2026-03-${String(11 - i).padStart(2, '0')}T00:00:00Z`, payee: `Payee ${i + 1}`,
+        amount: i === 0 ? 2500 : -(i * 10), currencyCode: i === 9 ? 'EUR' : 'USD',
+    }));
+
+    it('lists its newest ten lines, whatever its own sort, and opens the report', async () => {
+        const s = stub({ savedReports: [LIST], prefs: layoutWithTiles([{ id: savedTile(SAVED_A) }]) });
+        s.on('GET', /\/reports\/lines$/, page(lines, { count: 40, hasMore: true, limit: 10 }));
+        renderHome();
+
+        const panel = await tile(/^List A · last 3 months$/);
+        const list = await within(panel).findByRole('list', { name: 'List A, newest first' });
+        const items = within(list).getAllByRole('listitem');
+        expect(items).toHaveLength(10);
+        expect(items[0]).toHaveTextContent('Mar 11');
+        expect(items[0]).toHaveTextContent('Payee 1 · Account A');
+        expect(items[0]).toHaveTextContent('$2,500.00');
+        expect(within(items[1]!).getByText('-$10.00')).toHaveClass('text-state-danger');
+        // Each line in its own currency.
+        expect(items[9]).toHaveTextContent('-€90.00');
+
+        const asked = s.callsTo('GET', /\/reports\/lines$/)[0]!.search;
+        expect(asked.get('kind')).toBe('transactions');
+        expect([asked.get('sortBy'), asked.get('sortDir')]).toEqual(['Date', 'desc']);
+        expect([asked.get('offset'), asked.get('limit')]).toEqual(['0', '10']);
+        expect(asked.getAll('kinds')).toEqual(['Expense']);
+        expect(asked.get('today')).toBe('2026-03-12');
+
+        // Never a chart, whatever the tile's View, and "Open report →" its only control.
+        expect(within(panel).queryByRole('img')).toBeNull();
+        expect(within(panel).queryByRole('group', { name: /series/ })).toBeNull();
+        expect(within(panel).getAllByRole('link').map((l) => l.textContent)).toEqual(['Open report →']);
+        const href = new URL(within(panel).getByRole('link', { name: 'Open report →' }).getAttribute('href')!, 'http://x');
+        expect(param(href, 'kind')).toBe('transactions');
+        expect(param(href, 'saved')).toBe(SAVED_A);
+    });
+
+    it('says when nothing is in its range', async () => {
+        const s = stub({ savedReports: [LIST], prefs: layoutWithTiles([{ id: savedTile(SAVED_A) }]) });
+        s.on('GET', /\/reports\/lines$/, page([], { count: 0 }));
+        renderHome();
+        const panel = await tile(/^List A/);
+        expect(await within(panel).findByText('Nothing in this range.')).toBeInTheDocument();
+    });
+
+    it('is offered among the catalog\'s reports', async () => {
+        const s = stub({ prefs: layoutWithTiles([{ id: 'report:catalog:transactions' }]) });
+        s.on('GET', /\/reports\/lines$/, page(lines.slice(0, 2)));
+        renderHome();
+        const panel = await tile(/^Transactions · last 3 months$/);
+        expect(await within(panel).findAllByRole('listitem')).toHaveLength(2);
     });
 });

@@ -177,6 +177,9 @@ public sealed partial class StoredNotesWriteCatalogTests
         ["LedgerWriteLockFn"] = null,
         ["LedgerWriteSessionLockFn"] = null,
         ["LedgerWriteSessionUnlockFn"] = null,
+        // A dry run's last statement (migration 310): SET CONSTRAINTS ALL IMMEDIATE in the
+        // caller's transaction, so its deferred references fire before the rollback. No row.
+        ["ConstraintsImmediateFn"] = null,
         // Row locks only: the recompute's own, and the ones a writer takes before it reads
         // which headers carry a tag or have a leg on an account.
         ["LockTxnHeaders"] = null,
@@ -189,7 +192,12 @@ public sealed partial class StoredNotesWriteCatalogTests
         // The row lock merge_securities takes on the source before it reads its lines.
         ["LockSecurities"] = null,
         ["RestoreReadiness"] = null,
+        // Saved reports and pins only (migrations 263, 306, 308): no transaction, memo or tag link.
         ["SavedReportsRepointTag"] = null,
+        ["SavedReportsRepointCategory"] = null,
+        ["SavedReportsRepointSecurity"] = null,
+        ["SavedReportsHandOver"] = null,
+        ["DustTradePriceDays"] = null,
         ["SecurityPriceUpsertFromTrade"] = null,
         ["SecurityPricesAsOfNow"] = null,
         ["SnapshotLedgerLock"] = null,

@@ -51,9 +51,62 @@ public sealed class DemoReportStepsTests
         string[] spaKeys =
         [
             "measure", "groupBy", "bucket", "dateMode", "windowCount", "windowUnit", "windowAlign",
-            "from", "to", "tagId", "rollup", "topN", "view", "chartStack",
+            "windowComplete", "from", "to", "rollup", "topN", "dateBasis", "compare", "accountIds",
+            "categoryIds", "payees", "noPayee", "tagIds", "untagged", "minAmount", "maxAmount", "text",
+            "cleared", "view", "chartStack",
         ];
         Assert.All(stored.SelectMany(s => s.EnumerateObject()), p => Assert.Contains(p.Name, spaKeys));
+    }
+
+    [Fact]
+    public void A_report_with_filters_and_a_complete_window_reads_back_as_built()
+    {
+        // Every new key, written by the Demo's writer and read by the one reader, reads
+        // back as the question it was built as.
+        var report = Report("Everything set", new ReportSpec
+        {
+            LedgerId = LedgerId,
+            DateMode = ReportDateMode.Sliding,
+            WindowCount = 1,
+            WindowUnit = ReportWindowUnit.Quarter,
+            WindowAlignToPeriod = true,
+            WindowComplete = true,
+            TimeBucket = ReportTimeBucket.Day,
+            DateBasis = ReportDateBasis.Tax,
+            Compare = ReportCompare.PreviousYear,
+            AccountIds = [Guid.NewGuid(), Guid.NewGuid()],
+            CategoryIds = [Guid.NewGuid()],
+            Payees = ["Payee A", "(no payee)"],
+            NoPayee = true,
+            TagIds = [Guid.NewGuid()],
+            Untagged = true,
+            MinAmount = 10.5m,
+            MaxAmount = 250m,
+            Text = "50%_off",
+            Cleared = ReportCleared.NotCleared,
+        });
+
+        var stored = Assert.Single(DemoReportSteps.CheckReports([report], LedgerId, DemoTestExports.AsOf));
+
+        using var spec = JsonDocument.Parse(stored.Spec);
+        Assert.Equal(JsonValueKind.True, spec.RootElement.GetProperty("windowComplete").ValueKind);
+        Assert.Equal(2, spec.RootElement.GetProperty("accountIds").GetArrayLength());
+    }
+
+    [Fact]
+    public void A_sliding_report_that_is_not_aligned_says_so_rather_than_take_the_default()
+    {
+        // The one default set aligns a sliding window; a report that is not aligned is
+        // written as such, or it would read back as an aligned one.
+        var report = Report("Rolling", new ReportSpec
+        {
+            LedgerId = LedgerId, DateMode = ReportDateMode.Sliding, WindowCount = 30, WindowUnit = ReportWindowUnit.Day,
+        });
+
+        var stored = Assert.Single(DemoReportSteps.CheckReports([report], LedgerId, DemoTestExports.AsOf));
+
+        using var spec = JsonDocument.Parse(stored.Spec);
+        Assert.Equal(JsonValueKind.False, spec.RootElement.GetProperty("windowAlign").ValueKind);
     }
 
     [Fact]
@@ -69,7 +122,9 @@ public sealed class DemoReportStepsTests
     [Fact]
     public void A_sliding_report_with_no_window_fails_the_check()
     {
-        var report = Report("No window", new ReportSpec { LedgerId = LedgerId, DateMode = ReportDateMode.Sliding });
+        // A count of 0, not none: a sliding spec that names no count reads as the default
+        // twelve, which is another question, and fails the read-back before this check.
+        var report = Report("No window", new ReportSpec { LedgerId = LedgerId, DateMode = ReportDateMode.Sliding, WindowCount = 0 });
 
         var failure = Assert.Throws<DemoSeedStepException>(() => DemoReportSteps.CheckReports([report], LedgerId, DemoTestExports.AsOf));
 

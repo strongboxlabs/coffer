@@ -427,7 +427,7 @@ public sealed class FullDemoTests : IClassFixture<FullDemoFixture>
 
         // That month's spending lists no adjustment.
         using var spending = JsonDocument.Parse(await Client.GetStringAsync(
-            $"/api/ledgers/{LedgerId}/reports/summary?measure=Spending&groupBy=Category&dateMode=Static"
+            $"/api/ledgers/{LedgerId}/reports/summary?measure=Spending&groupBy=Category&bucket=None&dateMode=Static"
             + $"&from={Iso(monthStart)}&to={Iso(monthEnd)}&today={DemoSeedingHarness.Today}"));
         var rows = spending.RootElement.GetProperty("rows").EnumerateArray().ToList();
         Assert.NotEmpty(rows);
@@ -492,7 +492,7 @@ public sealed class FullDemoTests : IClassFixture<FullDemoFixture>
         var to = Iso(AsOf.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
 
         var netWorth = await Client.GetAsync(
-            $"/api/ledgers/{LedgerId}/reports/net-worth-history?interval=Month&from={from}&to={to}&today={DemoSeedingHarness.Today}");
+            $"/api/ledgers/{LedgerId}/reports/net-worth-history?dateMode=Static&bucket=Month&from={from}&to={to}&today={DemoSeedingHarness.Today}");
         var netWorthBody = await netWorth.Content.ReadAsStringAsync();
         Assert.True(netWorth.IsSuccessStatusCode, netWorthBody);
         using var history = JsonDocument.Parse(netWorthBody);
@@ -760,7 +760,7 @@ public sealed class FullDemoTests : IClassFixture<FullDemoFixture>
             """
             SELECT COUNT(*) FROM txn_headers
             WHERE ledger_id = @LedgerId AND external_id IS NOT NULL
-              AND (posted_at AT TIME ZONE 'UTC')::date <> transacted_at::date;
+              AND (posted_at AT TIME ZONE 'UTC')::date <> (transacted_at AT TIME ZONE 'UTC')::date;
             """, new { LedgerId = ledgerId });
         Assert.True(taxDateDiffers > 0, "every row's tax date equals its posted date");
 
@@ -769,11 +769,27 @@ public sealed class FullDemoTests : IClassFixture<FullDemoFixture>
             SELECT COUNT(*) FROM txn_headers
             WHERE ledger_id = @LedgerId AND external_id IS NOT NULL
               AND EXTRACT(YEAR FROM posted_at AT TIME ZONE 'UTC')
-                  <> EXTRACT(YEAR FROM transacted_at);
+                  <> EXTRACT(YEAR FROM transacted_at AT TIME ZONE 'UTC');
             """, new { LedgerId = ledgerId });
         Assert.True(taxYearCrossing > 0,
             "no transaction whose tax year differs from its posted year — the only shape "
             + "that can make a tax-year report disagree with a calendar-year one");
+
+        // The export writes a `td` on every row, as Moneydance does, and the Demo's
+        // seeding posts through the CSV import, the reminder fire and the merge. None of
+        // them enters a tax date on the posted day (ADR-0116), so every stored tax date
+        // is a distinct one and every other row stores NULL (not entered).
+        var sameDayTaxDates = await conn.ExecuteScalarAsync<int>(
+            """
+            SELECT COUNT(*) FROM txn_headers
+            WHERE ledger_id = @LedgerId
+              AND (posted_at AT TIME ZONE 'UTC')::date = (transacted_at AT TIME ZONE 'UTC')::date;
+            """, new { LedgerId = ledgerId });
+        Assert.Equal(0, sameDayTaxDates);
+        var noTaxDate = await conn.ExecuteScalarAsync<int>(
+            "SELECT COUNT(*) FROM txn_headers WHERE ledger_id = @LedgerId AND transacted_at IS NULL;",
+            new { LedgerId = ledgerId });
+        Assert.True(noTaxDate > taxDateDiffers, "most Demo rows carry no tax date");
 
         // --- recurring reminders --------------------------------------------
         // Without a reminder in the export, the import's reminder step (ADR-0047)
@@ -1053,6 +1069,10 @@ public sealed class FullDemoFixture : IAsyncLifetime
         });
         _client = _factory.CreateClient();
         var registry = _factory.Services.GetRequiredService<ImportJobRegistry>();
+        // The boot tick's consistency pass writes a verdict and an event for every ledger it
+        // finds; Household must be made after it, or those rows can land between the two
+        // counts below.
+        await _factory.WaitForBootPassAsync().ConfigureAwait(false);
 
         // A ledger the install already had, with its starter categories.
         var created = await _client.PostAsJsonAsync("/api/ledgers", new CreateLedgerRequest { Name = "Household" }).ConfigureAwait(false);

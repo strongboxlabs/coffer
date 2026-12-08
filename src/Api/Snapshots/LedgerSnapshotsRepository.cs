@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 
 using Coffer.Api.Db;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 
 namespace Coffer.Api.Snapshots;
 
@@ -234,6 +235,15 @@ public sealed class LedgerSnapshotsRepository
             .FirstAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        // The ledger's digest, read in the capture's own snapshot of the database, so it
+        // describes exactly what the payload holds: what a restore must reproduce
+        // (ADR-0119, migration 311).
+        var digest = await LedgerDigest.ComputeAsync(_db, ledgerId, cancellationToken).ConfigureAwait(false);
+        await _db.LedgerSnapshots
+            .Where(s => s.Id == snapshotId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.LedgerDigest, digest), cancellationToken)
+            .ConfigureAwait(false);
+
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         // The tracked row's size is stale (server-side UPDATE); return a copy with
@@ -305,6 +315,9 @@ public sealed class LedgerSnapshotsRepository
         WrongLedger,
         SchemaVersionMismatch,
         PayloadCorrupt,
+        /// <summary>What the restore wrote did not have the digest the snapshot recorded
+        /// at capture (ADR-0119): nothing was committed. A defect, never the request's fault.</summary>
+        DigestMismatch,
     }
 
     /// <summary>
@@ -352,6 +365,7 @@ public sealed class LedgerSnapshotsRepository
             {
                 s.LedgerId,
                 s.SchemaVersion,
+                s.LedgerDigest,
                 IsLegacyV1 = s.Content.Length > 0,
             })
             .FirstOrDefaultAsync(cancellationToken)
@@ -448,6 +462,27 @@ public sealed class LedgerSnapshotsRepository
             // txn_leg_note_tags) is captured and has just been copied back as it was,
             // with no recompute: the schema-version check above means the rule that
             // computed it is the rule this database runs (migration 264).
+
+            // What the restore wrote must be the ledger the snapshot recorded, cell for
+            // cell (ADR-0119, migration 311). A snapshot captured before the digest has
+            // none to compare, and restores as before; nor has one whose digest a release
+            // with another rule recorded, which this one cannot recompute.
+            if (snap.LedgerDigest is { } stale && !LedgerDigest.IsCurrent(stale))
+                _logger.LogWarning(
+                    "Snapshot {SnapshotId} carries a ledger digest of another rule than {Version}; it is restored without comparing.",
+                    snapshotId, LedgerDigest.Version);
+            if (snap.LedgerDigest is { } recorded && LedgerDigest.IsCurrent(recorded))
+            {
+                var restored = await LedgerDigest.ComputeAsync(_db, ledgerId, cancellationToken).ConfigureAwait(false);
+                if (!string.Equals(recorded, restored, StringComparison.Ordinal))
+                {
+                    _logger.LogError(
+                        "Snapshot {SnapshotId} restore refused: the restored ledger {LedgerId} has digest {Restored}, the snapshot recorded {Recorded}.",
+                        snapshotId, ledgerId, restored, recorded);
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    return RestoreOutcome.DigestMismatch;
+                }
+            }
 
             if (beforeCommit is not null)
                 await beforeCommit(cancellationToken).ConfigureAwait(false);

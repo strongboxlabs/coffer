@@ -133,6 +133,7 @@ export type {
     PatchInvestmentTransactionRequest,
     CreateInvestmentTransactionResponse,
     InvestmentLotDto,
+    OpenLotsDto,
     InvestmentMergeCandidate,
 } from './types/investment';
 export type {
@@ -145,6 +146,9 @@ export type {
     SecurityTransactionsPage,
     SecurityPriceRow,
     SecurityPricesPage,
+    SecurityHolding,
+    SecurityHoldingLot,
+    SecurityHoldings,
     CreateSecurityPriceRequest,
     PatchSecurityPriceRequest,
     SecurityComponent,

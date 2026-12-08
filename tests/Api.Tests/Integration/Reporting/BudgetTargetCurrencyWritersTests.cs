@@ -163,7 +163,9 @@ public sealed class BudgetTargetCurrencyWritersTests : DatabaseTest
 
     private async Task<(decimal Amount, string Currency)> MergedAsync(SyntheticLedger ledger, Guid source, Guid dest)
     {
-        var db = Db.NewDbContext();
+        // As the ledger's owner, as a request runs it: a merge repoints saved reports,
+        // which checks the caller's grant.
+        var db = Db.NewRequestDbContextAsUser(ledger.UserId);
         var accounts = new Coffer.Api.Db.Repositories.AccountsRepository(
             db, new Coffer.Api.Db.Repositories.LegDerivedRecomputeService(db), TimeProvider.System);
         var outcome = await accounts.MergeCategoryAsync(ledger.LedgerId, source, dest, dryRun: false);

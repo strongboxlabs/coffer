@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Net.Http.Json;
 
 using Coffer.Api.Contracts;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Sync.SimpleFin;
 using Coffer.Api.Tests.Integration.Infra;
 
@@ -112,9 +113,10 @@ public sealed class PendingTransactionLifecycleTests : DatabaseTest
         // Owned by the account it was imported into (mig 263).
         Assert.Equal(bank.Id, afterFirst.Owner);
 
-        // The bank posts it. Same provider id, same amount.
+        // The bank posts it. Same provider id, same amount. The promotion is held to the
+        // whole ledger: the pending row takes the bank's figure and nothing else moves.
         pending = false;
-        await SyncAsync();
+        await BalanceEffects.AssertBalanceEffectAsync(ledger.LedgerId, BalanceWriter.PromoteOnClear, SyncAsync);
         var afterSecond = await StateAsync();
 
         // ONE row, not two. The dedup key and the pending flip are the same
@@ -125,6 +127,69 @@ public sealed class PendingTransactionLifecycleTests : DatabaseTest
             "the bank posted it, but the row is still flagged pending");
         // A resync of the existing row leaves its owner alone.
         Assert.Equal(bank.Id, afterSecond.Owner);
+    }
+
+    [Fact]
+    public async Task A_sync_the_balance_guard_refuses_fails_for_its_connection_shows_there_and_saves_nothing()
+    {
+        // ADR-0119 D4: a refusal is a defect, never the bank's. The run saves nothing, the
+        // connection reads error (not "synced just now"), the answer is the guard's own, and
+        // the next sync that saves clears it.
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var keys = Db.NewLedgerKeyService();
+        await using (var seed = Db.NewDbContext())
+        {
+            var row = await seed.Ledgers.SingleAsync(l => l.Id == ledger.LedgerId);
+            row.WrappedLek = keys.CreateWrappedLek();
+            row.LekKekId = keys.CurrentKekId;
+            row.LekCreatedAt = DateTime.UtcNow;
+            await seed.SaveChangesAsync();
+        }
+        var pending = true;
+        await using var factory = new ApiFactory(Db).WithoutDevAuth()
+            .WithService<SimpleFinClient>(_ => StubClient(() => Body(pending)));
+        using var client = await AuthedClientAsync(factory, ledger);
+        var created = await client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/feed-connections",
+            new CreateFeedConnectionRequest { SetupToken = SetupToken("https://x/c") });
+        var connection = (await created.Content.ReadFromJsonAsync<FeedConnectionSummary>())!;
+        var bank = await ledger.AddBankAccountAsync("checking");
+        var mapped = await client.SendAsync(new HttpRequestMessage(
+            HttpMethod.Patch, $"/api/ledgers/{ledger.LedgerId}/accounts/{bank.Id}/feed-mapping")
+        {
+            Content = JsonContent.Create(new PatchAccountFeedMappingRequest { FeedConnectionId = connection.Id, SimpleFinAccountId = "sf-p" }),
+        });
+        Assert.Equal(HttpStatusCode.NoContent, mapped.StatusCode);
+        var sync = $"/api/ledgers/{ledger.LedgerId}/feed-connections/{connection.Id}/sync";
+
+        async Task<(string Status, DateTime? Synced, bool Pending)> StateAsync()
+        {
+            await using var db = Db.NewDbContext();
+            var c = await db.FeedConnections.AsNoTracking().SingleAsync(x => x.Id == connection.Id);
+            var h = await db.TxnHeaders.AsNoTracking().SingleAsync(x => x.LedgerId == ledger.LedgerId);
+            return (c.Status, c.LastSyncedAt, h.IsPending);
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync(sync, null)).StatusCode);
+        var first = await StateAsync();
+        Assert.Equal(("active", true), (first.Status, first.Pending));
+
+        // The bank posts it, and the save that would promote it is refused.
+        pending = false;
+        BalanceGuardBackstop.RefuseOnce[ledger.LedgerId] = BalanceWriter.PromoteOnClear;
+        var refused = await client.PostAsync(sync, null);
+        Assert.Equal(HttpStatusCode.InternalServerError, refused.StatusCode);
+        using (var doc = System.Text.Json.JsonDocument.Parse(await refused.Content.ReadAsStringAsync()))
+            Assert.Equal("balance-guard-refused", doc.RootElement.GetProperty("code").GetString());
+        Assert.False(BalanceGuardBackstop.RefuseOnce.ContainsKey(ledger.LedgerId), "the refusal was never reached");
+        Assert.Equal(("error", first.Synced, true), await StateAsync());
+        await using (var db = Db.NewDbContext())
+            Assert.Equal("failed", (await db.LedgerOperations.AsNoTracking()
+                .Where(o => o.LedgerId == ledger.LedgerId).OrderByDescending(o => o.StartedAt).FirstAsync()).Status);
+
+        // The next sync saves: the row is promoted and the connection reads active again.
+        Assert.Equal(HttpStatusCode.OK, (await client.PostAsync(sync, null)).StatusCode);
+        var third = await StateAsync();
+        Assert.Equal(("active", false), (third.Status, third.Pending));
     }
 
     // ----- promote-on-clear: the cleared figure (ADR-0114 D15) -----

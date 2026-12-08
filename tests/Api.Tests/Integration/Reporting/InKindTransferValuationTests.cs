@@ -190,7 +190,7 @@ public sealed class InKindTransferValuationTests : DatabaseTest
         await using var db = Db.NewDbContext();
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
         return await repository.ReturnsAsync(
-            ledger.LedgerId, accountId, fromUtc: WindowStart, toUtc: WindowEnd, nowUtc: WindowEnd);
+            ledger.LedgerId, [accountId], fromUtc: WindowStart, toUtc: WindowEnd, nowUtc: WindowEnd);
     }
 
     private static void AssertFlowAmount(ReturnsResult r, decimal inKind)
@@ -301,14 +301,14 @@ public sealed class InKindTransferValuationTests : DatabaseTest
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsCostEstimateAsync(
-            ledger.LedgerId, accountId, fromUtc: null, toUtc: null, nowUtc: WindowEnd);
+            ledger.LedgerId, accountId is { } one ? [one] : null, fromUtc: null, toUtc: null, nowUtc: WindowEnd);
     }
 
     private async Task<ReturnsResult> SinceInceptionAsync(SyntheticLedger ledger, Guid? accountId, DateTime end)
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-            ledger.LedgerId, accountId, fromUtc: null, toUtc: null, nowUtc: end);
+            ledger.LedgerId, accountId is { } one ? [one] : null, fromUtc: null, toUtc: null, nowUtc: end);
     }
 
     /// <summary>
@@ -382,7 +382,7 @@ public sealed class InKindTransferValuationTests : DatabaseTest
 
         await using var db = Db.NewDbContext();
         var series = Assert.Single((await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
-            ledger.LedgerId, p.DestinationId, false, null, WindowEnd, ReportTimeBucket.Quarter,
+            ledger.LedgerId, [p.DestinationId], false, null, WindowEnd, ReportTimeBucket.Quarter,
             Utc(2030, 1, 1))).Series);
 
         Assert.Equal(3, series.Points.Count);

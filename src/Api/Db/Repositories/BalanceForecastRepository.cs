@@ -107,11 +107,13 @@ public sealed class BalanceForecastRepository
 
         // Every account a reminder is paid from: the sources of the series the agenda
         // expands (active and materialized), not a category or a holdings sibling,
-        // inactive ones too.
+        // inactive ones too. A real account (NetWorthScope.RealAccounts), whether or not it
+        // counts in net worth: Cash ahead is money a reminder pays from, not net worth
+        // (FU-113, ADR-0118 D6).
         var sources = _db.RecurringTransactions.AsNoTracking()
             .Where(r => r.LedgerId == ledgerId && r.IsActive && r.TemplateHeaderId != null && r.SourceAccountId != null)
             .Select(r => r.SourceAccountId!.Value);
-        var scope = (await DisplayCurrency.NetWorthAccounts(_db, ledgerId)
+        var scope = (await NetWorthScope.RealAccounts(_db, ledgerId)
                 .Where(a => sources.Contains(a.Id))
                 .Select(a => new ScopeAccount(a.Id, a.Name, a.CurrencyCode))
                 .ToListAsync(cancellationToken)

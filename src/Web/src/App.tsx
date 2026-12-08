@@ -1,6 +1,7 @@
 import { Outlet } from '@tanstack/react-router';
 
 import { AuthedSidebar } from '@/components/AuthedSidebar';
+import { ShellRemount } from '@/components/ShellRemount';
 import { SidebarLayout } from '@/components/ui/SidebarLayout';
 
 // React components that the router wires up. Only components are
@@ -22,12 +23,18 @@ export function RootLayout() {
  * sidebar shell (brand + ledger picker + grouped account nav + user
  * card) per ADR-0021. Each authed route's component renders the
  * `MainArea` (`TopBar` + `MainPane`) for its surface.
+ *
+ * The shell mounts afresh when a flow inside asks (ShellRemount): leaving a ledger
+ * clears the cache once the app has landed, and the rail and the page then read anew
+ * what they show (useLeaveLedger).
  */
 export function AuthedOutlet() {
     return (
-        <SidebarLayout>
-            <AuthedSidebar />
-            <Outlet />
-        </SidebarLayout>
+        <ShellRemount>
+            <SidebarLayout>
+                <AuthedSidebar />
+                <Outlet />
+            </SidebarLayout>
+        </ShellRemount>
     );
 }

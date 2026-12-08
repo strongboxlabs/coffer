@@ -34,6 +34,7 @@ const DETAIL: SecurityDetail = {
     quoteSymbolPublic: true, vehicleType: null, region: null, equitySize: null, equityStyle: null,
     fiDuration: null, fiCredit: null, taxCharacter: null, classificationSource: null,
     classificationConfidence: null, priceCurrencyCode: 'USD', holdingsCurrencyCode: 'USD',
+    shareDecimals: 4, hasMoneydanceImportedTrades: false,
     costBasisCurrencyCode: 'USD', costBasisRateUnavailable: [],
     marketValue: 120, marketValueCurrencyCode: 'USD', marketValueRateUnavailable: [],
     unrealizedGain: 20, unrealizedGainCurrencyCode: 'USD', unrealizedGainRateUnavailable: [],
@@ -75,6 +76,9 @@ function serve(opts: {
     stub
         .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Ledger A', role: 'owner' }])
         .on('GET', /\/securities\/[^/]+$/, { ...DETAIL, ...opts.detail })
+        .on('GET', /\/securities\/[^/]+\/holdings$/, {
+            accounts: [], totalQuantity: 0, totalCostBasis: 0, totalValue: 0, totalUnrealizedGain: 0, currencyCode: 'USD',
+        })
         .on('GET', /\/securities\/[^/]+\/transactions$/, { items: trades, cursorForOlder: null, totalCount: trades.length })
         .on('GET', PRICES, { items: [priceRow], cursorForOlder: null, totalCount: 1, defaultCurrencyCode: priceRow.currencyCode })
         .on('POST', PRICES, priceRow)
@@ -82,7 +86,8 @@ function serve(opts: {
         .on('DELETE', ONE_PRICE, undefined);
 }
 
-function renderPage() {
+/** The page on a tab (Holdings when none): the URL's `?tab=`. */
+function renderPage(tab?: 'transactions' | 'prices') {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const invalidated = vi.spyOn(queryClient, 'invalidateQueries');
     const root = createRootRoute();
@@ -108,7 +113,7 @@ function renderPage() {
     });
     const router = createRouter({
         routeTree: root.addChildren([page, catalog, ledger, register]),
-        history: createMemoryHistory({ initialEntries: [`/ledgers/${LEDGER}/securities/${SECURITY}`] }),
+        history: createMemoryHistory({ initialEntries: [`/ledgers/${LEDGER}/securities/${SECURITY}${tab ? `?tab=${tab}` : ''}`] }),
         context: { queryClient },
     });
     render(
@@ -145,7 +150,7 @@ describe('SecurityDetailPage: where the price dialog opens', () => {
     // opens on its first field.
     it('opens Add price on Price', async () => {
         serve();
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
 
         await user.click(await screen.findByRole('button', { name: '+ Add price' }));
@@ -157,10 +162,10 @@ describe('SecurityDetailPage: where the price dialog opens', () => {
 
     it('opens Edit price on its first field, the date', async () => {
         serve();
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
 
-        await user.click(await screen.findByText('edit →'));
+        await user.click(await screen.findByRole('button', { name: /^Edit price for / }));
 
         const dialog = await screen.findByRole('dialog', { name: 'Edit price' });
         expect(within(dialog).getByLabelText('Date *')).toHaveFocus();
@@ -171,7 +176,7 @@ describe('SecurityDetailPage: where the price dialog opens', () => {
 describe('SecurityDetailPage: a price write', () => {
     it('adding a price refreshes the accounts and the home screen\'s reads', async () => {
         serve();
-        const { keys } = renderPage();
+        const { keys } = renderPage('prices');
         const user = userEvent.setup();
 
         await user.click(await screen.findByRole('button', { name: '+ Add price' }));
@@ -187,10 +192,10 @@ describe('SecurityDetailPage: a price write', () => {
 
     it('editing a price refreshes the accounts and the home screen\'s reads', async () => {
         serve();
-        const { keys } = renderPage();
+        const { keys } = renderPage('prices');
         const user = userEvent.setup();
 
-        await user.click(await screen.findByText('edit →'));
+        await user.click(await screen.findByRole('button', { name: /^Edit price for / }));
         const dialog = await screen.findByRole('dialog', { name: 'Edit price' });
         const price = within(dialog).getByLabelText('Price *');
         await user.clear(price);
@@ -205,10 +210,10 @@ describe('SecurityDetailPage: a price write', () => {
 
     it('deleting a price refreshes the accounts and the home screen\'s reads', async () => {
         serve();
-        const { keys } = renderPage();
+        const { keys } = renderPage('prices');
         const user = userEvent.setup();
 
-        await user.click(await screen.findByText('edit →'));
+        await user.click(await screen.findByRole('button', { name: /^Edit price for / }));
         const dialog = await screen.findByRole('dialog', { name: 'Edit price' });
         await user.click(within(dialog).getByRole('button', { name: 'Delete price' }));
         const confirm = await screen.findByRole('dialog', { name: 'Delete price?' });
@@ -251,7 +256,7 @@ describe('SecurityDetailPage: a price row from the keyboard', () => {
 
     it('gives focus to the next row\'s edit button when a price is deleted', async () => {
         servePrices([row('p1', '2026-10-03'), row('p2', '2026-10-02'), row('p3', '2026-10-01')]);
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
 
         await deleteFromKeyboard(user, `Edit price for ${formatDateLabel('2026-10-02')}`);
@@ -262,7 +267,7 @@ describe('SecurityDetailPage: a price row from the keyboard', () => {
 
     it('gives focus to + Add price when the last price is deleted', async () => {
         servePrices([row('p1', '2026-10-01')]);
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
 
         await deleteFromKeyboard(user, `Edit price for ${formatDateLabel('2026-10-01')}`);
@@ -289,7 +294,7 @@ describe('SecurityDetailPage: a trade\'s action', () => {
                 trade(5, 'Brokerage N', null),
             ],
         });
-        renderPage();
+        renderPage('transactions');
 
         // Anchored on a trade's own row, which needs the trades read to have landed.
         await waitFor(() => expect(within(rowOf('Brokerage R')).getByText('Reinvest')).toBeInTheDocument());
@@ -307,7 +312,7 @@ describe('SecurityDetailPage: a trade\'s action', () => {
 
     it('sets the word as the register\'s chip does: not uppercased or letter-spaced, small and muted', async () => {
         serve({ trades: [trade(1, 'Brokerage R', 'dividend_reinvest')] });
-        renderPage();
+        renderPage('transactions');
 
         const cell = (await screen.findByText('Reinvest')).closest('td')!;
         expect(cell).not.toHaveClass('uppercase');
@@ -387,7 +392,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
             priceCurrency: 'EUR', trades: [{ ...TRADE, currencyCode: 'EUR' }],
             detail: { priceCurrencyCode: 'EUR', holdingsCurrencyCode: 'EUR', ...inReporting('EUR') },
         });
-        renderPage();
+        renderPage('transactions');
 
         // Anchored on the transaction row, which needs the trades and the detail.
         await waitFor(() => expect(within(rowOf('Brokerage A')).getByText(formatCurrency(-100, 'EUR'))).toBeInTheDocument());
@@ -397,6 +402,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
         expect(screen.getByText(`avg ${formatPrice(10, 'EUR')}/sh`)).toBeInTheDocument();
         expect(stat('Market value')).toHaveTextContent(formatCurrency(120, 'EUR'));
         expect(stat('Unrealized')).toHaveTextContent(formatCurrency(20, 'EUR'));
+        await userEvent.setup().click(screen.getByRole('tab', { name: /^Prices/ }));
         expect(within(rowOf('Manual')).getByText(formatPrice(12, 'EUR'))).toBeInTheDocument();
         expect(screen.queryByText(/\$/)).toBeNull();
         expect(stub.unrouted).toEqual([]);
@@ -406,7 +412,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
         // The loaded price row and trade say USD; the server says what the
         // hero's figures are in.
         serve({ trades: [TRADE], detail: { priceCurrencyCode: 'EUR', holdingsCurrencyCode: 'EUR', ...inReporting('EUR') } });
-        renderPage();
+        renderPage('transactions');
 
         await waitFor(() => expect(within(rowOf('Brokerage A')).getByText(formatCurrency(-100, 'USD'))).toBeInTheDocument());
         expect(stat('Latest price')).toHaveTextContent(formatPrice(12, 'EUR'));
@@ -427,7 +433,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
                 marketValue: 150, unrealizedGain: 50,
             },
         });
-        renderPage();
+        renderPage('transactions');
 
         await waitFor(() => expect(within(rowOf('Brokerage A')).getByText(formatCurrency(-100, 'EUR'))).toBeInTheDocument());
         expect(stat('Latest price')).toHaveTextContent(formatPrice(12, 'GBP'));
@@ -435,6 +441,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
         expect(stat('Cost basis')).toHaveTextContent(formatCurrency(100, 'EUR'));
         expect(stat('Unrealized')).toHaveTextContent(formatCurrency(50, 'EUR'));
         expect(screen.queryByText('mixed')).toBeNull();
+        await userEvent.setup().click(screen.getByRole('tab', { name: /^Prices/ }));
         expect(within(rowOf('Manual')).getByText(formatPrice(12, 'GBP'))).toBeInTheDocument();
         expect(stub.unrouted).toEqual([]);
     });
@@ -445,7 +452,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
         // plain one). It prints as a zero, so it is one: no sign, no loss tone
         // (ADR-0023 §H).
         serve({ detail: { latestPrice: 0.7, totalQuantity: 3, totalCostBasis: 2.1, marketValue: 2.1, unrealizedGain: -0.0000004 } });
-        renderPage();
+        renderPage('transactions');
 
         await waitFor(() => expect(stat('Latest price')).toHaveTextContent(formatPrice(0.7, 'USD')));
         const gain = stat('Unrealized');
@@ -464,7 +471,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
                 unrealizedGain: null, unrealizedGainRateUnavailable: [missing],
             },
         });
-        renderPage();
+        renderPage('transactions');
 
         await waitFor(() => expect(within(rowOf('Brokerage A')).getByText(formatCurrency(-100, 'USD'))).toBeInTheDocument());
         expect(stat('Latest price')).toHaveTextContent(formatPrice(12, 'USD'));
@@ -488,7 +495,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
                 unrealizedGain: null, unrealizedGainRateUnavailable: [missing],
             },
         });
-        renderPage();
+        renderPage('transactions');
 
         await waitFor(() => expect(within(rowOf('Brokerage A')).getByText(formatCurrency(-100, 'USD'))).toBeInTheDocument());
         expect(stat('Latest price')).toHaveTextContent(formatPrice(12, 'GBP'));
@@ -506,7 +513,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
             trades: [TRADE],
             detail: { latestPrice: null, latestPriceAsOf: null, marketValue: null, unrealizedGain: null },
         });
-        renderPage();
+        renderPage('transactions');
 
         await waitFor(() => expect(within(rowOf('Brokerage A')).getByText(formatCurrency(-100, 'USD'))).toBeInTheDocument());
         expect(stat('Cost basis')).toHaveTextContent(formatCurrency(100, 'USD'));
@@ -531,7 +538,7 @@ describe('SecurityDetailPage: each figure in its currency', () => {
             ],
             detail: { priceCurrencyCode: 'EUR', holdingsCurrencyCode: 'EUR', ...inReporting('EUR') },
         });
-        renderPage();
+        renderPage('transactions');
 
         // Anchored on a trade's own row, which needs the trades read to have landed.
         await waitFor(() => expect(within(rowOf('Brokerage A')).getByText(formatCurrency(-100, 'EUR'))).toBeInTheDocument());
@@ -564,7 +571,7 @@ describe('SecurityDetailPage: prices and money at their own places', () => {
             trades: [{ ...TRADE, amount: -100.1234, unitPrice: 10.01234 }],
             detail: { totalQuantity: 10, totalCostBasis: 100.1234, marketValue: 120.5678, unrealizedGain: 20.4444 },
         });
-        renderPage();
+        renderPage('transactions');
 
         const cells = await tradeCells();
         expect(cells[5]).toHaveTextContent(/^-\$100\.12$/);
@@ -579,7 +586,7 @@ describe('SecurityDetailPage: prices and money at their own places', () => {
     for (const residue of [-0.004, 0.004]) {
         it(`prints a gain smaller than one minor unit (${residue < 0 ? 'a loss' : 'a gain'}) as a plain zero, never red`, async () => {
             serve({ trades: [TRADE], detail: { unrealizedGain: residue } });
-            renderPage();
+            renderPage('transactions');
 
             await tradeCells();
             const gain = stat('Unrealized');
@@ -599,7 +606,7 @@ describe('SecurityDetailPage: prices and money at their own places', () => {
                 marketValue: 1000.0004, unrealizedGain: 199.8748,
             },
         });
-        renderPage();
+        renderPage('transactions');
 
         const cells = await tradeCells();
         expect(cells[5]!.textContent).toMatch(/^-KWD\s800\.126$/);
@@ -627,7 +634,7 @@ describe('SecurityDetailPage: by role (ADR-0023 §L)', () => {
 
     it('gives a viewer the security and its prices, and no edit of either', async () => {
         asRole('viewer');
-        renderPage();
+        renderPage('prices');
         const row = await settledPrices();
 
         expect(within(row).queryAllByRole('button')).toEqual([]);
@@ -640,7 +647,7 @@ describe('SecurityDetailPage: by role (ADR-0023 §L)', () => {
 
     it.each(['owner', 'editor'])('keeps edit, add price and each price\'s edit for an %s', async (role) => {
         asRole(role);
-        renderPage();
+        renderPage('prices');
         const row = await settledPrices();
 
         expect(within(row).getByRole('button', { name: /^Edit price for / })).toBeInTheDocument();
@@ -663,7 +670,7 @@ describe('SecurityDetailPage: a new price\'s day', () => {
         // Late on the 11th on the coast; already the 12th in UTC.
         vi.setSystemTime(new Date('2026-03-12T05:00:00Z'));
         serve();
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
 
         await user.click(await screen.findByRole('button', { name: '+ Add price' }));
@@ -682,7 +689,7 @@ describe('SecurityDetailPage: the price dialog\'s symbol', () => {
     async function openBlank() {
         serve();
         stub.on('GET', PRICES, { items: [], cursorForOlder: null, totalCount: 0, defaultCurrencyCode: null });
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
         await user.click(await screen.findByRole('button', { name: '+ Add price' }));
         const dialog = within(await screen.findByRole('dialog', { name: 'Add price' }));
@@ -737,7 +744,7 @@ describe("SecurityDetailPage: a price's currency", () => {
 
     it("starts an added price on the security's default currency and sends it", async () => {
         serve({ priceCurrency: 'CAD' });
-        renderPage();
+        renderPage('prices');
         const { user, dialog } = await openAdd();
         expect(dialog.getByLabelText('Currency *')).toHaveValue('CAD');
         await user.type(dialog.getByLabelText('Price *'), '13');
@@ -757,7 +764,7 @@ describe("SecurityDetailPage: a price's currency", () => {
             if (PRICES.test(path) && (init?.method ?? 'GET') === 'GET') await gate;
             return answered(input, init);
         });
-        renderPage();
+        renderPage('prices');
         const { dialog } = await openAdd();
         const currency = dialog.getByLabelText('Currency *');
         expect(currency).toHaveValue('');
@@ -772,7 +779,7 @@ describe("SecurityDetailPage: a price's currency", () => {
     it('starts empty with no default, says why, and sends the code typed in capitals', async () => {
         serve();
         stub.on('GET', PRICES, { items: [], cursorForOlder: null, totalCount: 0, defaultCurrencyCode: null });
-        renderPage();
+        renderPage('prices');
         const { user, dialog } = await openAdd();
         const currency = dialog.getByLabelText('Currency *');
         expect(currency).toHaveValue('');
@@ -791,7 +798,7 @@ describe("SecurityDetailPage: a price's currency", () => {
     ] as const)('says %s in words and marks the field', async (code, words) => {
         serve();
         stub.on('POST', PRICES, () => problem(422, 'server detail', code));
-        renderPage();
+        renderPage('prices');
         const { user, dialog } = await openAdd();
         await user.type(dialog.getByLabelText('Price *'), '13');
         await user.click(dialog.getByRole('button', { name: 'Save' }));
@@ -802,9 +809,9 @@ describe("SecurityDetailPage: a price's currency", () => {
     it('says an edited price\'s security-price-currency-invalid in words and marks the field', async () => {
         serve();
         stub.on('PATCH', ONE_PRICE, () => problem(422, 'server detail', 'security-price-currency-invalid'));
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
-        await user.click(await screen.findByText('edit →'));
+        await user.click(await screen.findByRole('button', { name: /^Edit price for / }));
         const dialog = within(await screen.findByRole('dialog', { name: 'Edit price' }));
         await user.clear(dialog.getByLabelText('Currency *'));
         await user.type(dialog.getByLabelText('Currency *'), 'EURO');
@@ -816,10 +823,10 @@ describe("SecurityDetailPage: a price's currency", () => {
 
     it('starts an edited price on its own currency and sends one only when it changes', async () => {
         serve({ priceCurrency: 'CAD' });
-        renderPage();
+        renderPage('prices');
         const user = userEvent.setup();
 
-        await user.click(await screen.findByText('edit →'));
+        await user.click(await screen.findByRole('button', { name: /^Edit price for / }));
         let dialog = within(await screen.findByRole('dialog', { name: 'Edit price' }));
         expect(dialog.getByLabelText('Currency *')).toHaveValue('CAD');
         await user.click(dialog.getByRole('button', { name: 'Save' }));
@@ -827,12 +834,62 @@ describe("SecurityDetailPage: a price's currency", () => {
         expect(stub.callsTo('PATCH', ONE_PRICE)[0]!.body).not.toHaveProperty('currencyCode');
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
-        await user.click(await screen.findByText('edit →'));
+        await user.click(await screen.findByRole('button', { name: /^Edit price for / }));
         dialog = within(await screen.findByRole('dialog', { name: 'Edit price' }));
         await user.clear(dialog.getByLabelText('Currency *'));
         await user.type(dialog.getByLabelText('Currency *'), 'USD');
         await user.click(dialog.getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(stub.callsTo('PATCH', ONE_PRICE)).toHaveLength(2));
         expect(stub.callsTo('PATCH', ONE_PRICE)[1]!.body).toEqual(expect.objectContaining({ currencyCode: 'USD' }));
+    });
+});
+
+describe('SecurityDetailPage: share decimals in Edit security (ADR-0120)', () => {
+    const SECURITY_ONE = /\/securities\/[^/]+$/;
+    const NOTE = "Coffer also uses this to judge this security's imported trades in Check consistency.";
+
+    async function openEdit(detail: Partial<SecurityDetail> = {}) {
+        serve({ detail });
+        stub.on('PATCH', SECURITY_ONE, { ...DETAIL, ...detail });
+        renderPage();
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'Edit' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Edit security' });
+        return { user, dialog, field: within(dialog).getByLabelText(/^Share decimals/) };
+    }
+
+    it('shows the security\'s own setting, with no note on a security that has no imported trades', async () => {
+        const { dialog, field } = await openEdit({ shareDecimals: 7 });
+
+        expect(field).toHaveValue('7');
+        expect(within(dialog).queryByText(NOTE)).toBeNull();
+    });
+
+    it('notes, on a security with imported trades, that Check consistency reads the setting', async () => {
+        const { dialog, field } = await openEdit({ shareDecimals: 6, hasMoneydanceImportedTrades: true });
+
+        expect(within(dialog).getByText(NOTE)).toBeInTheDocument();
+        expect(field).toHaveAccessibleDescription(NOTE);
+    });
+
+    it.each([0, 12])('sends the changed setting, %i places', async (places) => {
+        const { user, dialog, field } = await openEdit({ hasMoneydanceImportedTrades: true });
+
+        await user.clear(field);
+        await user.type(field, String(places));
+        await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(stub.callsTo('PATCH', SECURITY_ONE)).toHaveLength(1));
+        expect(stub.callsTo('PATCH', SECURITY_ONE)[0]!.body).toMatchObject({ shareDecimals: places });
+    });
+
+    it('holds Save back for a setting outside 0 to 12', async () => {
+        const { user, dialog, field } = await openEdit();
+
+        await user.clear(field);
+        await user.type(field, '13');
+
+        expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+        expect(within(dialog).getByRole('alert')).toHaveTextContent('Enter a whole number from 0 to 12.');
     });
 });

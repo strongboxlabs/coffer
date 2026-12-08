@@ -18,15 +18,17 @@ export function fetchLedgerOverview(ledgerId: string, since?: string): Promise<L
 }
 
 /**
- * Net worth at the end of each month in `[from, to]`, the last point at the end of
- * the user's today as the register counts it, so it equals the overview's figure.
+ * Net worth at the end of each month of the fixed range `[from, to)`, the last point at
+ * the end of the user's today as the register counts it, so it equals the overview's
+ * figure. Asked as the Net worth report asks it (ADR-0118): `to` is excluded, as every
+ * report's end is, and the first of next month with today ends at today.
  */
 export function fetchNetWorthHistory(
     ledgerId: string,
     from: string,
     to: string,
 ): Promise<NetWorthHistory> {
-    const params = withToday(new URLSearchParams({ from, to, interval: 'Month' }));
+    const params = withToday(new URLSearchParams({ dateMode: 'Static', from, to, bucket: 'Month' }));
     return request<NetWorthHistory>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/reports/net-worth-history?${params.toString()}`,
     );

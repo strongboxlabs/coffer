@@ -23,6 +23,11 @@ export interface OverviewAccount {
     /** False for a closed account, which still counts in net worth (ADR-0085). */
     isActive: boolean;
     rateUnavailable: RateUnavailable[];
+    /**
+     * False for an account left out of net worth (ADR-0118); display only. The API
+     * always sends it; optional here so a reader takes an absent one as counted.
+     */
+    countsInNetWorth?: boolean;
 }
 
 export interface OverviewAccountGroup {
@@ -88,13 +93,35 @@ export interface NetWorthHistoryPoint {
     /** The point precedes the ledger's first dated fact: not a net worth. */
     noHistory: boolean;
     rateUnavailable: RateUnavailable[];
+    /** The counted asset-type accounts (by type, not by sign), converted and summed. */
+    assets: number | null;
+    /** The counted liability-type accounts (negative). */
+    liabilities: number | null;
+    /**
+     * `netWorth` − the point before's (the first point's: − `previous.netWorth`); null
+     * when either is null or the earlier point is `noHistory`.
+     */
+    change: number | null;
+}
+
+/** An account in a net-worth report's scope that net worth leaves out (ADR-0118). */
+export interface NetWorthExcludedAccount {
+    accountId: string;
+    name: string;
+    /** In the reporting currency at the report's instant; null on the history. */
+    balance: number | null;
 }
 
 export interface NetWorthHistory {
     fromUtc: string;
+    /** The last point's instant. */
     toUtc: string;
-    interval: string;
+    interval: 'day' | 'month' | 'quarter' | 'year';
     /** The ledger's reporting currency. */
     currencyCode: string;
     points: NetWorthHistoryPoint[];
+    /** The end of the period before the first point's period (its own change null). */
+    previous: NetWorthHistoryPoint | null;
+    /** Accounts in scope that net worth leaves out, by name. */
+    excludedAccounts: NetWorthExcludedAccount[];
 }

@@ -1,16 +1,18 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import {
     createMemoryHistory,
     createRootRoute,
     createRoute,
     createRouter,
+    Outlet,
     RouterProvider,
 } from '@tanstack/react-router';
 
 import { GeneralPanel } from './GeneralPanel';
+import { ShellRemount } from '@/components/ShellRemount';
 import * as apiModule from '@/lib/api';
 import { formatLedgerDate } from '@/lib/dates';
 import { formatCurrency } from '@/lib/money';
@@ -188,6 +190,58 @@ describe('GeneralPanel', () => {
         await user.click(confirm);
 
         await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(LEDGER_ID));
+    });
+
+    // A deleted ledger is left as one the reader removed themselves from is (useLeaveLedger):
+    // for the ledger list, read afresh, which no longer offers it.
+    it('leaves a deleted ledger for the ledger list, which no longer offers it', async () => {
+        const list = vi.spyOn(apiModule, 'fetchVisibleLedgers')
+            .mockResolvedValue([{ id: LEDGER_ID, name: 'Personal', role: 'owner', currencyCode: 'USD' }]);
+        vi.spyOn(apiModule, 'deleteLedger').mockImplementation(async () => {
+            list.mockClear();
+            list.mockResolvedValue([]);
+        });
+        window.scrollTo = vi.fn();
+        // As the app's client (main.tsx): a list read within 30 seconds is not read again
+        // on its own, so only the leave makes the list read afresh.
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+        // As the app's signed-in shell (AuthedOutlet), which the leave mounts afresh.
+        const root = createRootRoute({ component: () => <ShellRemount><Outlet /></ShellRemount> });
+        const router = createRouter({
+            routeTree: root.addChildren([
+                createRoute({
+                    getParentRoute: () => root,
+                    path: '/',
+                    component: function LedgerList() {
+                        const ledgers = useQuery({ queryKey: ['ledgers'], queryFn: apiModule.fetchVisibleLedgers });
+                        return <main>{ledgers.data ? `${ledgers.data.length} ledgers` : 'reading'}</main>;
+                    },
+                }),
+                createRoute({
+                    getParentRoute: () => root,
+                    path: '/ledgers/$ledgerId/settings',
+                    component: () => <GeneralPanel ledgerId={LEDGER_ID} />,
+                }),
+            ]),
+            history: createMemoryHistory({ initialEntries: [`/ledgers/${LEDGER_ID}/settings`] }),
+            context: { queryClient },
+        });
+        render(
+            <QueryClientProvider client={queryClient}>
+                {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                <RouterProvider router={router as any} />
+            </QueryClientProvider>,
+        );
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: /delete ledger/i }));
+        const dialog = await screen.findByRole('dialog');
+        await user.type(within(dialog).getByRole('textbox'), 'Personal');
+        await user.click(within(dialog).getByRole('button', { name: /^delete ledger$/i }));
+
+        await waitFor(() => expect(list).toHaveBeenCalled());
+        expect(await screen.findByText('0 ledgers')).toBeInTheDocument();
+        expect(router.state.location.pathname).toBe('/');
     });
 });
 
@@ -403,9 +457,15 @@ describe('GeneralPanel — consistency maintenance', () => {
         }
         expect(screen.queryByText(/and \d+ more/i)).toBeNull();
         // And what the button is about to do, in the reader's terms.
-        expect(
-            screen.getByText(/never overwritten/i),
-        ).toBeInTheDocument();
+        expect(screen.getByText(
+            "Repair writes the expected price — what the day's last trade implies, in the currency of the "
+            + 'brokerage that made that trade — over the stored one, and removes a price set by a trade too '
+            + "small to set one, so that day takes the security's previous price. An imported trade too small "
+            + "for its recorded figures to give its price can't set one. A price you entered by "
+            + 'hand, or one from a quote feed, outranks a trade and is never changed. Prices no trade backs '
+            + 'any more are not repaired here; they are listed under Prices worth a look. It does not change '
+            + 'any transaction.',
+        )).toBeInTheDocument();
 
         // Each row reaches the trade behind the figure — deciding whether to
         // repair means looking at it, and the row already knows where it is.
@@ -562,6 +622,112 @@ describe('GeneralPanel — consistency maintenance', () => {
             + 'changes no reminder or transaction.',
         )).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Repair reminder auto-post' })).toBeInTheDocument();
+    });
+
+    // A transfer of shares holding lots its source no longer held on its date: counted in
+    // transfers, with what its repair does and touches.
+    it('counts transfers out of step and says what the transfer lots repair does', async () => {
+        vi.spyOn(apiModule, 'checkLedgerConsistency').mockResolvedValue({
+            healthy: false,
+            projections: [
+                {
+                    projection: 'transfer_lots', healthy: false, checked: 3, mismatchedCount: 1,
+                    mismatches: [{
+                        scope: 'Brokerage S → Brokerage D / IDX · 2022-01-01',
+                        field: 'lots',
+                        stored: 100, expected: 150, diff: 50,
+                        accountId: 'acct-s', securityId: 'sec-1', headerId: 'hdr-1',
+                    }],
+                },
+            ],
+            unbackedPrices: [],
+            oversold: [],
+        });
+        mockLedger('owner');
+        renderPanel();
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: /check consistency/i }));
+
+        const title = await screen.findByText(/^Transfer lots —/);
+        expect(title.textContent).toBe('Transfer lots — 1 of 3 transfers out of step');
+        expect(screen.getByText(
+            'This happens when a transfer of shares was planned from the lots held on the day it was '
+            + 'entered, not on its own date, so it holds lots another move or sale had already taken. '
+            + 'Repair plans each transfer listed again from the lots held on its own date, oldest first. '
+            + 'No cash and no share count changes; the cost basis it carries, and the gains on later '
+            + 'sales of those shares, follow the lots it holds.',
+        )).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Repair transfer lots' })).toBeInTheDocument();
+    });
+
+    // A trade price on a day of trades too small to set one (migration 314): the rule derives
+    // none, so it reads "none expected", and no one trade is behind it, so the row links to
+    // the security's page. A balance's not-derived row, which names no security, stays plain
+    // text (the test above).
+    it('links a price set by a trade too small to set one to its security, with none expected', async () => {
+        const dustRow = {
+            scope: 'Fund A · Brokerage A · 2026-03-31',
+            field: 'price set by a trade too small to set one',
+            stored: 100, expected: 0, diff: -100,
+            securityId: 'sec-fund-a', reason: 'extra',
+        };
+        vi.spyOn(apiModule, 'checkLedgerConsistency').mockResolvedValue({
+            healthy: false,
+            projections: [{
+                projection: 'trade_prices', healthy: false, checked: 30, mismatchedCount: 1,
+                mismatches: [dustRow],
+            }],
+            unbackedPrices: [],
+            oversold: [],
+        });
+        mockLedger('owner');
+        renderPanel();
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: /check consistency/i }));
+
+        const link = await screen.findByRole('link', { name: dustRow.scope });
+        expect(link).toHaveAttribute('href', expect.stringContaining('/securities/sec-fund-a'));
+        expect(link.closest('li')!).toHaveTextContent(`${dustRow.scope} · ${dustRow.field}: stored 100, none expected`);
+        expect(link.closest('li')!).not.toHaveTextContent(/expected 0/);
+    });
+
+    // A reconciliation mark on a category's line, which no register reconciles: counted in
+    // marks, with both ways one got there, and what its repair does and touches.
+    it('counts stray reconciliation marks and says what their repair does', async () => {
+        vi.spyOn(apiModule, 'checkLedgerConsistency').mockResolvedValue({
+            healthy: false,
+            projections: [
+                {
+                    projection: 'stray_cleared_marks', healthy: false, checked: 4, mismatchedCount: 1,
+                    mismatches: [{
+                        scope: 'Category A · 2024-03-01',
+                        field: 'reconciliation mark',
+                        stored: 12, expected: 0, diff: -12,
+                        accountId: 'acct-c', headerId: 'hdr-1', reason: 'extra',
+                    }],
+                },
+            ],
+            unbackedPrices: [],
+            oversold: [],
+        });
+        mockLedger('owner');
+        renderPanel();
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: /check consistency/i }));
+
+        const title = await screen.findByText(/^Reconciliation marks —/);
+        expect(title.textContent).toBe('Reconciliation marks — 1 of 4 marks on a line no register reconciles');
+        expect(screen.getByText(
+            "This happens when a category's or a holdings account's line carries a reconciliation mark of "
+            + 'any status, which no register reconciles. Earlier versions left them: the change to a status per '
+            + "account copied each transaction's status onto its holdings lines, and a line moved to another "
+            + 'account kept its mark. Repair removes the marks listed. No amount changes; only a '
+            + "category's or a holdings account's cleared figure moves, as it stops counting those lines.",
+        )).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Repair reconciliation marks' })).toBeInTheDocument();
     });
 
     it('counts one brokerage checked as "brokerage"', async () => {

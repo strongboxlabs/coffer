@@ -1,6 +1,6 @@
 # 0068 — MCP write surface (AI-assisted data cleanup)
 
-* Status: Accepted (slices A + B shipped 0.8.0 / 0.9.0; amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md) D8: a category merge may cross kinds, refuses a target beneath the source, and Reactivate does not undo it; amended 2026-11-03: `merge_securities` prices the target's days from the trades it moves; amended 2026-11-04: `merge_securities` locks the source before it reads its lines; amended 2026-11-06: `merge_securities` recomputes only the accounts that hold the source or carry its shares on a transaction, and counts only those; E amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): `set_split_posting_category` carries each untouched posting's far-leg amount, so a transfer line between currencies keeps both amounts; D5 and E amended 2026-11-16 by ADR-0114: a typed money figure finer than its currency is refused with ADR-0114 D15's named error code, a stored figure a write leaves unchanged passes, and the CSV mapping tools name a layout's decimal separator, which a layout written through them must name)
+* Status: Accepted (slices A + B shipped 0.8.0 / 0.9.0; amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md) D8: a category merge may cross kinds, refuses a target beneath the source, and Reactivate does not undo it; amended 2026-11-03: `merge_securities` prices the target's days from the trades it moves; amended 2026-11-04: `merge_securities` locks the source before it reads its lines; amended 2026-11-06: `merge_securities` recomputes only the accounts that hold the source or carry its shares on a transaction, and counts only those; E amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): `set_split_posting_category` carries each untouched posting's far-leg amount, so a transfer line between currencies keeps both amounts; D5 and E amended 2026-11-16 by ADR-0114: a typed money figure finer than its currency is refused with ADR-0114 D15's named error code, a stored figure a write leaves unchanged passes, and the CSV mapping tools name a layout's decimal separator, which a layout written through them must name; amended 2026-11-25 by [ADR-0104](0104-reports-are-a-place-you-go.md) D3: `merge_category` also repoints every member's saved reports filtered on the source, and counts those the caller can see; D6 amended 2026-11-28 by [ADR-0118](0118-investment-balance-and-loan-reports.md): `set_account_counts_in_net_worth` is a new write tool, and `merge_securities` repoints every member's saved reports filtered on the source)
 * Date: 2026-06-27
 * Related: ADR-0063 (MCP server — this reverses its "read-only first" stance, behind
   a gate), ADR-0067 (classification — the schema these writes populate), ADR-0065
@@ -119,7 +119,13 @@ neither needs touching here.) *(Amended 2026-10-27, [ADR-0108](0108-memo-and-tag
 category owned, which after the repoint has no leg on it, hands its ownership to the target
 (`AnnotationWriter.FollowRepointAsync`); no memo or tag is rewritten, since they sit on
 legs and the legs keep their ids. The stored memo-and-tags presentation of every moved
-header is recomputed in the same transaction.)* **Delete semantics (`delete_category`):** hard-delete only a
+header is recomputed in the same transaction.)* *(Amended 2026-11-25,
+[ADR-0104](0104-reports-are-a-place-you-go.md) D3, migration 306: a merge also rewrites the
+source to the target in `spec.categoryIds` on every member's saved reports, through the
+SECURITY DEFINER `saved_reports_repoint_category`, inside the merge's transaction and before
+the source is deactivated, without touching `updated_at`. The result counts only the reports
+the caller can see (`savedReportsRepointed`, over REST too), and `dryRun` neither previews nor
+counts them. This is the twin of `merge_tags`' repoint in slice D.)* **Delete semantics (`delete_category`):** hard-delete only a
 category with zero referencing legs, zero child categories, and not system-managed; else a
 `category-in-use` error pointing at `merge_category`.
 
@@ -160,6 +166,16 @@ account PATCH — `UpdateAsync` has no `parentId`.) Tier-2 reads
 (`net_worth_history`, holding-period/`tax_lots`, benchmark/TWR, target-allocation drift)
 are real but **separate, later slices** — not blockers for cleanup. A per-call **audit**
 of write tools (the deferred ADR-0063 §D7) is a fast-follow once writes ship.
+
+*(Amended 2026-11-28, [ADR-0118](0118-investment-balance-and-loan-reports.md) D6 and D13.)*
+**`set_account_counts_in_net_worth`** sets whether one account counts in net worth, as
+`set_account_taxstatus` sets its tax status: through `AccountsRepository.UpdateAsync`, with
+`dryRun`, the value before and after, and `account-not-in-ledger` for an account of another
+ledger. It is audited like every write tool. **`merge_securities`** also rewrites the
+merged-away security to the target in every member's saved reports filtered on it
+(`saved_reports_repoint_security`, inside the merge's transaction, not on a dry run), as
+`merge_category` does for categories, and says so in its description; its result does not
+count them.
 
 ## Slices
 
@@ -219,6 +235,28 @@ of write tools (the deferred ADR-0063 §D7) is a fast-follow once writes ship.
   untouched. Amended 2026-11-16, ADR-0114 D15: the rebuilt set re-sends stored amounts
   unchanged, so a posting whose stored figure does not fit its currency's places still
   passes, since only values a write changes are checked.)*
+
+- **Manual prices, completed (2026-12-07).** The price tools could not be used as
+  documented: `price_history` returned no price id, so `update_price` / `delete_price` had
+  nothing to take, and no currency, so a wrongly-currencied price could not be seen.
+  `price_history` now returns each point's `id` and `currencyCode`.
+  - `update_price` takes `currency`, and `clear` (a list of `high`, `low`, `volume`) to
+    blank a field, since null means "leave it". A value and a clear for one field is
+    refused (`clear-conflicts-with-value`).
+  - `dryRun` on `update_price` and `delete_price` runs the write's own checks (not found,
+    date collision, high below low, invalid currency) and reports the row before and after,
+    instead of a fixed string.
+  - `delete_prices`: a security's prices over a date window and/or one source, in one call.
+    A fourth deliberate exception to D4's one-entity rule, bounded as the others are: at
+    least one filter is required (`filter-required`), more than 1000 matches is refused
+    whole (`too-many-prices`; the cap is a guard, not a measured limit), and **`dryRun`
+    defaults to true**, listing every price it would remove, which a real run then deletes.
+  - A trade-source price that a trade still derives (the inverse of `price_history`'s
+    `unbacked`) is deleted like any other and flagged `trade-backed`: it comes back when
+    that trade is edited or the prices are re-seeded (ADR-0084). Refusing it, or keeping a
+    tombstone so a re-seed skips the day, were weighed and set aside: the first blocks
+    removing a price a bad trade set, the second adds a table for a case the flag already
+    names.
 
 ## Consequences
 

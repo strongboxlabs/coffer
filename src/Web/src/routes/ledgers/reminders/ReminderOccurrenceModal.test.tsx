@@ -38,7 +38,15 @@ vi.mock('@/routes/ledgers/TxnRowEdit', () => ({
                 postings: [{ counterpartyAccountId: 'cat', amount: -90.5 }],
                 payee: 'Edited', memo: null, checkNumber: null,
                 postedAt: '2026-08-02T00:00:00.000Z',
+                transactedAt: null,
             })}>bank-post</button>
+            <button type="button" onClick={() => onSaveCreate({
+                sourceAccountId: 'src',
+                postings: [{ counterpartyAccountId: 'cat', amount: -90.5 }],
+                payee: 'Edited', memo: null, checkNumber: null,
+                postedAt: '2026-08-02T00:00:00.000Z',
+                transactedAt: '2026-07-30T00:00:00.000Z',
+            })}>bank-post-with-tax-date</button>
         </div>
     ),
 }));
@@ -154,6 +162,22 @@ describe('ReminderOccurrenceModal', () => {
             expect(onActed).toHaveBeenCalledWith(expect.stringMatching(/Also marked 3 earlier/));
             expect(onClose).toHaveBeenCalled();
         });
+    });
+
+    it('bank: Post carries the tax date typed into the dialog', async () => {
+        renderModal();
+        await userEvent.click(await screen.findByRole('button', { name: 'bank-post-with-tax-date' }));
+        await waitFor(() => expect(fireReminderBank).toHaveBeenCalledTimes(1));
+        expect(fireReminderBank.mock.calls[0]![2].transactedAt).toBe('2026-07-30T00:00:00.000Z');
+    });
+
+    it('bank: Post sends null for a blank tax date', async () => {
+        renderModal();
+        await userEvent.click(await screen.findByRole('button', { name: 'bank-post' }));
+        await waitFor(() => expect(fireReminderBank).toHaveBeenCalledTimes(1));
+        const body = fireReminderBank.mock.calls[0]![2];
+        expect('transactedAt' in body).toBe(true);
+        expect(body.transactedAt).toBeNull();
     });
 
     it('investment: Post commits via /fire/investment', async () => {

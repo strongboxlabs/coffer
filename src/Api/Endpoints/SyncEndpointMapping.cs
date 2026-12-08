@@ -58,6 +58,13 @@ internal static class SyncEndpointMapping
                 // held past the wait (LedgerWriteBusyExceptionHandler), in the same words.
                 IngestFailureReason.LedgerBusy =>
                     BusinessError.Problem(BusinessError.Codes.LedgerWriteBusy, LedgerWriteLock.BusyDetail),
+                // The balance guard's refusal, in its own words and status: a 500, never the
+                // request's fault (ADR-0119 D4).
+                IngestFailureReason.SaveRefused => Results.Problem(
+                    title: "Not saved",
+                    detail: Db.Guard.BalanceGuardViolation.Detail,
+                    statusCode: StatusCodes.Status500InternalServerError,
+                    extensions: new Dictionary<string, object?> { ["code"] = BusinessError.Codes.BalanceGuardRefused }),
                 _ => Results.Problem("Unknown sync failure.", statusCode: 500),
             };
         }
@@ -104,6 +111,8 @@ internal static class SyncEndpointMapping
                 BusinessError.Codes.FeedSyncProviderFault,
             IngestFailureReason.LedgerBusy =>
                 BusinessError.Codes.LedgerWriteBusy,
+            IngestFailureReason.SaveRefused =>
+                BusinessError.Codes.BalanceGuardRefused,
             _ => "unknown",
         };
 }

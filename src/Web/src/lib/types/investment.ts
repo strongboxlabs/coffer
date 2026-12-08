@@ -43,10 +43,14 @@ export interface CreateInvestmentTransactionRequest {
      *  one-posting event and on the transaction of a multi-posting one. */
     memo?: string | null;
     checkNumber?: string | null;
-    /** ISO-8601 UTC timestamp string. */
+    /** ISO-8601 UTC timestamp string — the tax date AS ENTERED, stored as
+     *  sent. Null or omitted = not entered (stored NULL). */
     transactedAt?: string | null;
     securityId?: string | null;
     shares?: number | null;
+    /** True when the count was worked out from the amount and price, not typed: the
+     *  security's share decimals do not limit it. Left out when typed. */
+    sharesDerived?: boolean;
     price?: number | null;
     amount?: number | null;
     categoryAccountId?: string | null;
@@ -97,9 +101,14 @@ export interface PatchInvestmentTransactionRequest {
      *  `IInvestmentWriteNotes`). */
     memo?: string | null;
     checkNumber?: string | null;
+    /** The tax date AS ENTERED. Wholesale like the fields around it: null or
+     *  omitted stores "not entered", so a save must resend an entered value. */
     transactedAt?: string | null;
     securityId?: string | null;
     shares?: number | null;
+    /** True when the count was worked out from the amount and price, not typed: the
+     *  security's share decimals do not limit it. Left out when typed. */
+    sharesDerived?: boolean;
     price?: number | null;
     amount?: number | null;
     categoryAccountId?: string | null;
@@ -201,4 +210,16 @@ export interface InvestmentLotDto {
     acquiredAt: string;
     quantity: number;
     unitCost: number;
+}
+
+/**
+ * Mirror of API `OpenLotsDto` — the body of the open-lots read. `mayDiffer` is
+ * true only for a new transfer of shares when another transfer of the same
+ * shares leaves the same account at the same instant, or for a new sale (or one
+ * moved onto these shares) when another sale of them does: their order is set
+ * by ids, and a new one has none until it is saved (ADR-0119).
+ */
+export interface OpenLotsDto {
+    lots: InvestmentLotDto[];
+    mayDiffer: boolean;
 }

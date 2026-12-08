@@ -12,6 +12,7 @@ import {
 
 import { CategoryRows } from './CategoryRows';
 import * as apiModule from '@/lib/api';
+import { formatCurrency } from '@/lib/money';
 import type { BudgetCategoryRow, BudgetTransactionPage } from '@/lib/types';
 
 // A budget row is a ROLLUP: its figure already contains every descendant. So
@@ -217,6 +218,67 @@ describe('CategoryRows — a split\'s lines', () => {
         expect(within(eur).getByText('€50.00')).toBeInTheDocument();
         const usd = screen.getByText('Payee A').closest('tr')!;
         expect(within(usd).getByText('$70.00')).toBeInTheDocument();
+    });
+});
+
+// The list is the row's figure taken apart (GET /budget/transactions drills into the
+// same summary the row comes from), so its lines read in the row's sign, a spend
+// positive, and add up to it. A refund and money moved out of the category to another
+// category take from the row, so they print as negatives, never as spends.
+describe('CategoryRows — the lines add up to the row', () => {
+    beforeEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    const OTHER_CATEGORY_ID = '00000000-0000-0000-0000-000000000300';
+    // The wire's sign is the side the money moved in: a spend is negative.
+    const SPEND = -120;
+    const REFUND = 20;
+    const MOVED_OUT = 30;
+    const SIGNED_PAGE: BudgetTransactionPage = {
+        ...PAGE,
+        lines: [
+            { ...PAGE.lines[0]!, payee: 'Payee A', amount: SPEND, legId: '00000000-0000-0000-0000-0000000000c1' },
+            { ...PAGE.lines[0]!, payee: 'Payee B', amount: REFUND, legId: '00000000-0000-0000-0000-0000000000c2' },
+            // A posting between two categories, listed from the other category's side: no
+            // real account, so no leg anyone clears, and the server sends no status.
+            {
+                ...PAGE.lines[0]!, payee: 'Payee C', amount: MOVED_OUT, legId: '00000000-0000-0000-0000-0000000000c3',
+                accountId: OTHER_CATEGORY_ID, accountName: 'Category B', status: null,
+            },
+        ],
+    };
+    const rowActual = -(SPEND + REFUND + MOVED_OUT);
+
+    it('prints each line in the row\'s sign, so a refund and money moved to another category take from the spend', async () => {
+        vi.spyOn(apiModule, 'fetchBudgetTransactions').mockResolvedValue(SIGNED_PAGE);
+
+        renderRows([{ ...ROW, actual: rowActual }, CHILD]);
+
+        const amountOf = async (payee: string) =>
+            within((await screen.findByText(payee)).closest('tr')!).getAllByRole('cell')[1]!.textContent;
+        expect(await amountOf('Payee A')).toBe(formatCurrency(-SPEND, 'USD'));
+        expect(await amountOf('Payee B')).toBe(formatCurrency(-REFUND, 'USD'));
+        expect(await amountOf('Payee C')).toBe(formatCurrency(-MOVED_OUT, 'USD'));
+        expect(await amountOf('Payee C')).toMatch(/^-/);
+
+        // The printed lines add up to the printed row.
+        const figure = (text: string | null) => Number((text ?? '').replace(/[^0-9.-]/g, ''));
+        const sum = (await Promise.all(['Payee A', 'Payee B', 'Payee C'].map(amountOf)))
+            .reduce((acc, text) => acc + figure(text), 0);
+        const spent = within(screen.getByRole('button', { name: 'Food' }).closest('tr')!).getAllByRole('cell')[1]!;
+        expect(spent).toHaveTextContent(formatCurrency(rowActual, 'USD'));
+        expect(sum).toBeCloseTo(figure(spent.textContent), 2);
+    });
+
+    it('gives a posting between two categories no clearing status, since it has none', async () => {
+        vi.spyOn(apiModule, 'fetchBudgetTransactions').mockResolvedValue(SIGNED_PAGE);
+
+        renderRows([{ ...ROW, actual: rowActual }, CHILD]);
+
+        const moved = (await screen.findByText('Payee C')).closest('tr')!;
+        expect(moved).not.toHaveTextContent(/cleared|reconcil/i);
+        expect(within(moved).queryByRole('img')).toBeNull();
     });
 });
 

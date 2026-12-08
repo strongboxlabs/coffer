@@ -13,11 +13,13 @@ import {
 } from '@tanstack/react-router';
 
 import { AuthedSidebar } from './AuthedSidebar';
+import { ShellRemount } from './ShellRemount';
 import * as authModule from '@/lib/auth';
 import * as apiModule from '@/lib/api';
 import { stubFetch } from '@/lib/annotations/fetchStub';
 import { formatCurrency } from '@/lib/money';
 import { maxWidthFor, WIDTH_VAR } from '@/lib/sidebarRail';
+import { useLeaveLedger } from '@/lib/useLeaveLedger';
 import type {
     AccountBalance, AccountFolder, AccountSubtotals, AccountSummary, LedgerSummary, RateUnavailable,
 } from '@/lib/types';
@@ -472,6 +474,24 @@ describe('AuthedSidebar', () => {
         expect(screen.queryByText(/Holdings · IDX/)).not.toBeInTheDocument();
         // Categories are filtered out of the rail.
         expect(screen.queryByText('Groceries')).not.toBeInTheDocument();
+    });
+
+    it('marks an account left out of net worth under its name, and no other (ADR-0118, FU-113)', async () => {
+        const accounts: AccountSummary[] = [
+            makeAccount({ id: 'a1', name: 'Club Treasury', countsInNetWorth: false }),
+            makeAccount({ id: 'a2', name: 'Everyday Checking', countsInNetWorth: true }),
+            // An older answer without the flag reads as counted.
+            makeAccount({ id: 'a3', name: 'Joint Savings' }),
+        ];
+        vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue(accounts);
+        renderInRouter({ initialPath: `/ledgers/${LEDGER_ID}`, accounts });
+
+        const club = (await screen.findByText('Club Treasury')).closest('a')!;
+        expect(within(club).getByText('Not in net worth')).toBeInTheDocument();
+        expect(screen.getAllByText('Not in net worth')).toHaveLength(1);
+        // It reads in full at any sidebar width: it wraps under the name, never cut short.
+        expect(within(club).getByText('Not in net worth')).not.toHaveClass('truncate');
+        expect(within(club).getByText('Not in net worth')).toHaveClass('break-words');
     });
 
     it('marks the active account row with aria-current=page', async () => {
@@ -1594,5 +1614,75 @@ describe('AuthedSidebar — collapse and width', () => {
         }
         expect(handle).toHaveAttribute('aria-valuenow', String(fits));
         expect(localStorage.getItem('coffer.sidebar.width')).toBe('470');
+    });
+});
+
+// The rail stays mounted from page to page (AuthedOutlet) and, outside a ledger, keeps
+// the ledger last viewed. A ledger the reader can no longer open, deleted or left by
+// removing themselves, is not kept: leaving it lands on the ledger list, and the rail
+// moves on to a ledger that list still offers.
+describe('AuthedSidebar — after leaving a ledger', () => {
+    const OTHER_ID = '00000000-0000-0000-0000-000000000020';
+
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        window.scrollTo = vi.fn();
+        localStorage.clear();
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** A ledger's page with a way to leave it, as deleting the ledger or removing oneself has. */
+    function LedgerPage() {
+        const leave = useLeaveLedger(LEDGER_ID);
+        return <main><button type="button" onClick={() => void leave()}>Leave</button></main>;
+    }
+
+    it('moves on to a ledger the list still offers, its destinations and accounts that ledger\'s', async () => {
+        let visible: LedgerSummary[] = [
+            { id: LEDGER_ID, name: 'Ledger A', role: 'owner', currencyCode: 'USD' },
+            { id: OTHER_ID, name: 'Ledger B', role: 'viewer', currencyCode: 'USD' },
+        ];
+        const stub = stubFetch()
+            .on('GET', /^\/api\/ledgers$/, () => visible)
+            .on('GET', /^\/api\/auth\/me$/, { id: 'user-1', username: 'alice', displayName: 'User A', isAdmin: false })
+            .on('GET', /^\/api\/ledgers\/attention$/, [])
+            .on('GET', /\/accounts$/, [])
+            .on('GET', /\/reports\/pins$/, []);
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        // As the app's signed-in shell (AuthedOutlet), which leaving the ledger mounts afresh.
+        const root = createRootRoute({
+            component: () => (
+                <ShellRemount>
+                    <AuthedSidebar />
+                    <Outlet />
+                </ShellRemount>
+            ),
+        });
+        const router = createRouter({
+            routeTree: root.addChildren([
+                createRoute({ getParentRoute: () => root, path: '/', component: () => <main>ledger list</main> }),
+                createRoute({ getParentRoute: () => root, path: '/ledgers/$ledgerId', component: LedgerPage }),
+            ]),
+            history: createMemoryHistory({ initialEntries: [`/ledgers/${LEDGER_ID}`] }),
+            context: { queryClient },
+        });
+        render(
+            <QueryClientProvider client={queryClient}>
+                {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                <RouterProvider router={router as any} />
+            </QueryClientProvider>,
+        );
+        const picker = () => screen.getByRole('button', { name: /switch ledger/i });
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger A'));
+
+        // The server no longer lists the ledger to the reader once they have left it.
+        visible = visible.filter((l) => l.id !== LEDGER_ID);
+        fireEvent.click(screen.getByRole('button', { name: 'Leave' }));
+
+        // The shell mounts afresh once the app has landed, so the page is read where it is now.
+        await waitFor(() => expect(screen.getByText('ledger list')).toBeInTheDocument());
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger B'));
+        expect(screen.getByRole('link', { name: /^overview$/i })).toHaveAttribute('href', `/ledgers/${OTHER_ID}`);
+        await waitFor(() => expect(stub.callsTo('GET', new RegExp(`^/api/ledgers/${OTHER_ID}/accounts$`)).length).toBeGreaterThan(0));
     });
 });

@@ -61,6 +61,9 @@ namespace Coffer.Api.Db;
 public sealed class ServiceDbContextFactory
 {
     private readonly DbContextOptions<AppDbContext> _options;
+    // ADR-0119: every context the app writes through refuses an unguarded save of a
+    // transaction's money, the service context as much as the request's.
+    private static readonly Guard.BalanceGuardTouchInterceptor Touch = new();
     private readonly LegDerivedRecomputeInterceptor _legDerived;
     private readonly HoldingsRecomputeInterceptor _holdings;
     private readonly TradePriceFromLegInterceptor _tradePrice;
@@ -103,7 +106,7 @@ public sealed class ServiceDbContextFactory
         _extra = extra;
         _options = new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(connectionString)
-            .AddInterceptors([legDerived, holdings, tradePrice, notes, .. extra])
+            .AddInterceptors([Touch, legDerived, holdings, tradePrice, notes, .. extra])
             .Options;
     }
 
@@ -124,7 +127,7 @@ public sealed class ServiceDbContextFactory
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         return new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
             .UseNpgsql(connectionString)
-            .AddInterceptors([_legDerived, _holdings, _tradePrice, _notes, .. _extra])
+            .AddInterceptors([Touch, _legDerived, _holdings, _tradePrice, _notes, .. _extra])
             .Options);
     }
 }

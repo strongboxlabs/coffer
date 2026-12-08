@@ -52,7 +52,7 @@ The body should answer "why this change is needed" and "what alternatives were c
 - Every change goes through a PR, even when only one person reviews.
 - The repository's PR template is mandatory (`.github/PULL_REQUEST_TEMPLATE.md`).
 - CI must pass before merge.
-- Schema changes require: a new migration file, a [database-schema.md](database-schema.md) update, and a verification step in [db/test/](../db/test/).
+- Schema changes require: a new migration file, a [database-schema.md](database-schema.md) update, and a verification step: either a script in [db/test/](../db/test/), or an upgrade rehearsal test in `tests/Api.Tests` that migrates a database from the previous migration, asserts what the migration changes, and reruns it to prove it changes nothing the second time (for example `Migration312UpgradeTests`).
 
 ---
 
@@ -78,6 +78,14 @@ The body should answer "why this change is needed" and "what alternatives were c
   stores ships as a new numbered recompute step, which also retires older snapshots
   through the schema version. `StoredNotesRuleVersionTests` fails when the rule's output
   over its perspective matrix changes without one.
+- **A migration does not write transaction money** (a leg's header, account, posting,
+  amount, security or shares; a header's date, hidden, merged or pending flag; a cleared
+  status), because it commits on its own and no runtime balance guard can hold it
+  ([ADR-0119](decisions/0119-the-balance-guard-and-the-in-kind-convert.md)). From 309 on, one
+  that must is listed in `BalanceGuardSqlCatalogTests` with its reason and the upgrade
+  rehearsal that asserts its effect; old bad data is fixed through a consistency finding and
+  its guarded repair instead. An upgrade starts from 0.128.0 at the oldest
+  (`MigrationRunner.OldestUpgradableMigration`).
 
 ### 3.2 Schema changes
 
@@ -197,7 +205,13 @@ API, future sync worker, tests — not just bulk imports.
    through `BeginTransactionAsync` directly: the helper takes the
    ledger write lock as the transaction's first statement, or takes it
    in the caller's transaction. A save that opens no transaction gets
-   the fallback transaction rule 4 describes.
+   the fallback transaction rule 4 describes. A write that rewrites
+   existing transactions then opens the balance guard
+   (`BeginBalanceGuardAsync`, [ADR-0119](decisions/0119-the-balance-guard-and-the-in-kind-convert.md))
+   after its own gates and before its first write, declaring what it does
+   in ids and request inputs, and verifies it before the commit; a create
+   declares `Inserts`. A save that changes a transaction with no guard open
+   throws, and the guard's catalog tests fail on a writer that opens none.
 
 2. **Where the boundaries are.**
    - **The API:** the repository method (rule 1).
@@ -329,6 +343,7 @@ Rules of the road:
 
 - A repository projecting to a DTO inside the LINQ `Select(...)` is the deliberate efficiency trade-off — `Db/` references `Contracts/`, never the other way round.
 - DTOs are wire shapes, not entities; they never get EF mappings.
+- **A reply's shape changes only behind an opt-in.** A browser tab left open across an upgrade runs the old app against the new server, so an existing route keeps its old reply for a caller that does not ask, and the new app asks with a query parameter (the open-lots read's `detail=true`, ADR-0119 D14). Adding a field to an object is not a shape change; replacing an array with an object, or renaming or retyping a field, is.
 - Test seed helpers (e.g. `SyntheticLedger`) may use raw SQL through `db.Database.ExecuteSqlInterpolatedAsync` for tables not yet mapped as EF entities — test infra is its own layer and isn't required to stay on EF.
 
 ### 4.2.4 RLS role split (PR 3.8 / ADR-0020 Phase D)
@@ -346,7 +361,7 @@ Boundary rules:
 - **Pre-auth or cross-user code paths** explicitly inject `ServiceDbContextFactory` and `await using var db = factory.Create()` for that operation. The factory boundary is visible in the type signature — there's no implicit switch.
 - **Identity tables (`users`, `user_ledger_grants`, `auth_sessions`, `webauthn_credentials`, `recovery_codes`, `webauthn_pending_challenges`, `ledgers`)** are `FOR SELECT TO coffer_app` only in migration 017; writes require service-role escalation. The exception is `users` (and `users.last_opened_ledger_id` self-update) — `FOR ALL` with `id = current_app_user_id()` so the self-update path stays on `coffer_app`.
 - **Ledger-content tables (`accounts`, `transactions`, `tags`, `merge_rules`, `transaction_rules`, …)** are `FOR ALL TO coffer_app` with `WITH CHECK == USING` so the user can read AND write under the same predicate — they're the legitimate writer.
-- **A `SECURITY DEFINER` function is a declared exception**, never a convenience, and each one checks access itself. `saved_reports_repoint_tag` (migration 263) is one: a tag merge has to repoint every member's saved reports, which RLS keeps owner-only, so the function rewrites only the tag reference inside `saved_reports.spec`, after checking that the caller holds an owner or editor grant on the ledger. That makes it a second place that checks ledger access, an accepted risk, so it is tested with a second ledger and a non-member caller (`SavedReportsRepointTagTests`).
+- **A `SECURITY DEFINER` function is a declared exception**, never a convenience, and each one checks access itself. Three write: `saved_reports_repoint_tag` (migration 263) and its twins `saved_reports_repoint_category` (migration 306) and `saved_reports_repoint_security` (migration 308). A merge has to repoint every member's saved reports, which RLS keeps owner-only, so each function rewrites only its own id list inside `saved_reports.spec` (`tagIds`, `categoryIds`, `securityIds`), after checking that the caller holds an owner or editor grant on the ledger. That makes each a second place that checks ledger access, an accepted risk, so each is tested with a second ledger and a non-member caller (`SavedReportsRepointTagTests`, `CategoryMergeSavedReportsTests`, `SecurityMergeSavedReportsTests`), and `RlsCatalogTests` lists them. A function no request may call is not made a definer to reach past RLS: `saved_reports_hand_over` (migration 306) and `saved_reports_hand_over_former_members`, which a snapshot restore's fix-up calls, run only as their owner, the service role a removal and a restore run as, and no role is granted EXECUTE.
 - **A `BYPASSRLS` path never resolves a ledger by name.** The Moneydance import runs on the service role, where a lookup by name would find other users' ledgers; it only ever creates a new ledger, owned by the importing user.
 
 When in doubt: if the operation is "the authenticated user doing a thing in their own data," use `AppDbContext` and trust RLS. If the operation crosses the authentication boundary (resolves who the user is, mints/burns auth state, creates a ledger as a unit, applies a DDL migration), use `ServiceDbContextFactory`.
@@ -569,6 +584,8 @@ Money also has a currency dimension. Every money figure is held at its own curre
 
 The places come from the checked-in ISO 4217 data file the API and the SPA share (ADR-0114 D15). Prices, share quantities and exchange rates are not money and keep the magnitudes above.
 
+A transfer of shares, a lot walk or a register's share figure also runs over the shapes a transfer must handle (`TransferShapes`): a transfer of 1, 11 and 99 lots, each a three-place count at a twelve-place price, including one whose counts, summed as doubles, miss their decimal sum and one whose counts sum exactly but, subtracted one by one as doubles, leave a residue, each with a reinvestment the same day beside it and again with no lot after it, seen from both registers, and in a 0-, a 2- and a 3-place currency, with, in the SPA's fixture, lots whose bases land on half a minor unit (a buy through the API rounds its amount first, so the server suite cannot seed a lot's basis on one). The SPA's tests of those paths take the same matrix from `src/Web/src/lib/boundaryTestFixtures.ts`, which mirrors `Boundary.cs` and `TransferShapes`, and the SPA does that arithmetic exactly, in `lib/decimal.ts`, never on JavaScript numbers (ADR-0119 D14).
+
 The complement is the schema-drift guards (`SchemaDriftGuardTests`): those catch the *column* side, boundary data catches the *code-path* side.
 
 ---
@@ -584,6 +601,16 @@ The holders are things a host fills or starts and the framework or a library nev
 - A test disposes every `ApiFactory` it builds, including one a setup helper returns: a host that is never disposed keeps its process-wide registrations (its tracing listener among them) for the rest of the run.
 
 `DisposedHostTests` boots and disposes hosts, with and without MCP, and fails if one is still reachable after a full collection. At the end of the run `PostgresFixture` fails the run if any `ApiFactory` was never disposed, naming the tests that built them.
+
+### 5.2.3 A test host builds its endpoints once
+
+The framework builds a host's minimal-API endpoints twice: once for the DI composite, which `UseAuthorization`'s policy cache reads as the pipeline is built, and again for the routing middleware's own composite on the first request. Each build is about a second, mostly JIT, and the suite boots a host per test. `ApiFactory` registers a test-only startup filter, ahead of every other, that wraps each of the app's top-level endpoint sources in a source that builds once (`SharedEndpointBuild`), so both composites read one build and routing matches the instances the DI composite holds; authorization decides for the endpoint routing matched, as in production. Production code is unchanged and the host runs production's routing and authorization. The filter fails the host's start when it cannot wrap the sources, or when the DI composite holds one it did not wrap.
+
+`SharedEndpointBuildTests` holds it: routing matches the DI composite's instances, every source builds once, and the endpoint list (routes, methods, authorization metadata) equals that of a host without the filter (`ApiFactory.WithoutSharedEndpointBuild`, for that comparison only). `HOST TIMINGS` prints each shard's first-request seconds beside its boot seconds, so CI shows what the first request still costs.
+
+### 5.2.4 The scheduler's boot tick is waited for, not raced
+
+Every host's `SchedulerService` runs one tick as it starts, on a background thread: due jobs, the backup-age and Drive-sync monitors, the upgrade-notice clearing, the WebAuthn challenge sweep and a consistency pass over every ledger. A test that sets up or asserts what that tick writes calls `await factory.WaitForBootPassAsync()` first; the next tick is 15 minutes away, so from then on that state is the test's. The wait ends when the tick's DI scope is disposed, which a test-only job handler reports (`BootPassSignal`), and fails the test, naming the cause, when the tick does not finish. A test never depends on the tick having happened, or not, by the time its first request returns.
 
 ---
 
@@ -766,11 +793,14 @@ A red CI never merges. If CI is flaky, fix the flake — don't retry.
 
 ### 9.1 Sharding: build once, and don't assume a matrix helps
 
-The .NET suite is sharded by namespace, with the filters defined once in
-`scripts/ci-dotnet-shards.sh` and never copied into a workflow — a namespace move
-would otherwise desync the two silently. The last shard is the COMPLEMENT of the
-others, so coverage is provably total and a newly added `Integration/<Folder>` can
-never be skipped.
+The .NET suite is sharded by test class, packed into the shards by measured cost. The
+partition is data, `scripts/dotnet-shard-assignment.tsv`, and the filters are derived
+from it once, in `scripts/dotnet-shard-filters.sh`, and never copied into a workflow:
+a copy would desync silently. The last shard is the COMPLEMENT of the others, so
+coverage is provably total and a newly added class can never be skipped. Every test
+class still needs a line in the assignment (`ShardAssignmentTests` fails until it has
+one), because a class without one lands on the complement shard whatever it costs, and
+the job takes as long as its slowest shard.
 
 Whether to fan those shards across *processes* or across *jobs* depends on the
 executor: one large machine wants a single job that builds once and runs the shards

@@ -58,7 +58,7 @@ const PRIMITIVE_WRITES = ['requestMultipart'];
 /** The writes any member of a ledger may make: their own saved reports, pins and preferences. */
 const MEMBERSHIP_WRITES: ReadonlySet<string> = new Set([
     'createSavedReport', 'patchSavedReport', 'deleteSavedReport',
-    'pinSavedReport', 'unpinSavedReport', 'pinCatalogReport', 'unpinCatalogReport',
+    'pinSavedReport', 'unpinSavedReport', 'pinCatalogReport', 'unpinCatalogReport', 'reorderPins',
     'saveDashboardPrefs', 'deleteDashboardPrefs', 'saveQuotesPrefs',
 ]);
 
@@ -95,6 +95,7 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     // The reader's own saved reports, pins and preferences.
     ['routes/ledgers/home/useLayout.ts', { kind: 'membership', reason: 'The reader\'s own Overview layout, which a viewer arranges too.' }],
     ['routes/ledgers/reports/PinToggle.tsx', { kind: 'membership', reason: 'The reader\'s own rail pins.' }],
+    ['components/PinnedReportsGroup.tsx', { kind: 'membership', reason: 'The reader\'s own rail pins: their order, and unpinning one.' }],
     ['routes/ledgers/reports/ReportsPage.tsx', { kind: 'membership', reason: 'Deleting the reader\'s own saved report.' }],
     ['routes/ledgers/reports/SaveReportControl.tsx', { kind: 'membership', reason: 'Saving the reader\'s own report.' }],
     // Administrators' pages.

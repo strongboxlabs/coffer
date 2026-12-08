@@ -7,14 +7,17 @@ import { formatCurrency } from '@/lib/money';
 import type { AccountSummary, SecuritySummary } from '@/lib/types';
 
 // Active-filter chips row (mig 164 UI). Renders one removable chip per active
-// dimension — search, date range, amount range, category, tag, security — plus
+// dimension — search, date range, amount range, category, tag, security (the
+// last three hold a list of values, shown in one chip) — plus
 // the match count and a Clear-all. Sits on its own full-width row beneath the
 // search/filter controls so wrapping chips never squeeze the controls. Returns
 // null when no user filter is active (the row disappears entirely).
 
 /** The user-editable dimensions (status/today are owned elsewhere). One chip
  *  key per group — a date/amount range clears both bounds together. */
-type ChipDim = 'search' | 'dateFrom' | 'amountMin' | 'categoryId' | 'tag' | 'securityId';
+type ChipDim = 'search' | 'dateFrom' | 'amountMin' | 'categoryIds' | 'tags' | 'securityIds';
+
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 export interface RegisterFilterChipsProps {
     filter: RegisterFilterArgs;
@@ -81,15 +84,19 @@ export function RegisterFilterChips({
     // inactive or deleted category is absent from `categories`, and a UUID in a
     // chip is not an answer to "what am I filtered to". The chip is still
     // removable, which is what the user actually needs from it.
-    const categoryName = (id?: string) => {
-        if (id === undefined) return undefined;
-        return categoryPaths.get(id)
-            ?? accounts.find((c) => c.id === id)?.name
-            ?? `Unknown ${counterpartyWords(counterpartyKind).lower}`;
-    };
-    const securityLabel = (id?: string) => {
+    const categoryName = (id: string) =>
+        categoryPaths.get(id)
+        ?? accounts.find((c) => c.id === id)?.name
+        ?? `Unknown ${counterpartyWords(counterpartyKind).lower}`;
+    const securityLabel = (id: string) => {
         const s = securities?.find((x) => x.id === id);
-        return s ? (s.ticker ?? s.name) : id;
+        return s ? (s.ticker ?? s.name) : '(no longer exists)';
+    };
+    // A list dimension is ONE chip, as the report's are: its values whole, in the
+    // order they were picked, the caption singular for one and plural for several
+    // ("Tags: a, b"); the chip removes the dimension, a value is taken off in the popover.
+    const listChip = (dim: ChipDim, one: string, many: string, values: readonly string[]) => {
+        if (values.length > 0) chips.push({ dim, label: `${values.length === 1 ? one : many}: ${values.join(', ')}` });
     };
 
     const chips: { dim: ChipDim; label: string }[] = [];
@@ -105,12 +112,10 @@ export function RegisterFilterChips({
             dim: 'amountMin',
             label: `Amount: ${bound(filter.amountMin ?? 0)} – ${filter.amountMax === undefined ? '∞' : bound(filter.amountMax)}`,
         });
-    if (filter.categoryId) {
-        const what = counterpartyWords(counterpartyKind).noun;
-        chips.push({ dim: 'categoryId', label: `${what}: ${categoryName(filter.categoryId)}` });
-    }
-    if (filter.tag) chips.push({ dim: 'tag', label: `Tag: ${filter.tag}` });
-    if (filter.securityId) chips.push({ dim: 'securityId', label: `Security: ${securityLabel(filter.securityId)}` });
+    const words = counterpartyWords(counterpartyKind);
+    listChip('categoryIds', words.noun, capitalize(words.plural), (filter.categoryIds ?? []).map(categoryName));
+    listChip('tags', 'Tag', 'Tags', filter.tags ?? []);
+    listChip('securityIds', 'Security', 'Securities', (filter.securityIds ?? []).map(securityLabel));
 
     const clearChip = (dim: ChipDim) => {
         focusNext.current = chips[chips.findIndex((c) => c.dim === dim) + 1]?.dim ?? 'clearAll';

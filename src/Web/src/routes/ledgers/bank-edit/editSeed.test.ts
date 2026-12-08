@@ -23,7 +23,7 @@ function row(over: Partial<BankRow>): BankRow {
     return {
         kind: 'bank',
         id: 'leg-1', accountId: ACCOUNT, payee: 'Payee One', amount: -12.5,
-        postedAt: '2026-01-02T00:00:00.000Z', transactedAt: '2026-01-02T00:00:00.000Z',
+        postedAt: '2026-01-02T00:00:00.000Z', transactedAt: null,
         status: 'uncleared', isHidden: false, balanceAfter: 100, origin: 'manual',
         currencyCode: 'USD', balanceCurrencyCode: 'USD',
         isPending: false, externalId: null, checkNumber: null, counterpartyId: 'cp-1',

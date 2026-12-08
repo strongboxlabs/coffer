@@ -156,7 +156,9 @@ confirms direction on zero-qty basis-transfer rows (`xferdir =
 `obj_type=txn`, `id`, `acctid` (the brokerage account), `dt`
 (yyyymmdd), `td` (transacted date, yyyymmdd), `dtentered` (millis),
 `ts` (millis), `memo`, `desc`, `chk`, `stat`. These are present on
-all investment txns and not type-specific.
+all investment txns and not type-specific. `td` becomes the tax date only
+when it is on another day than `dt`; on the same day it imports as not
+entered ([moneydance-import-fidelity.md](moneydance-import-fidelity.md) §15).
 
 ## Split composition per txntype
 

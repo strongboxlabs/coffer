@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { render } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
-import { Arc, Area, Band, Bar, Line, pointsAttr } from './Series';
+import { Arc, Area, Band, Bar, Line, pointsAttr, type BarControl } from './Series';
 
 const svg = (node: React.ReactNode) =>
     render(<svg viewBox="0 0 600 180">{node}</svg>).container;
@@ -99,6 +100,70 @@ describe('Bar', () => {
         // at height 0 makes it indistinguishable from one with no activity.
         const c = svg(<Bar x={10} width={40} baselineY={90} valueY={90} className="fill-accent" />);
         expect(c.querySelector('rect')!.getAttribute('height')).toBe('1.0');
+    });
+});
+
+describe('Bar as a control', () => {
+    const control = (over: Partial<BarControl> = {}): BarControl => ({
+        label: 'Series A · 2026-01 · $10.00', onSelect: vi.fn(), tabIndex: 0, selected: false,
+        onFocusChange: vi.fn(), onKeyDown: vi.fn(), segment: '0:0', ...over,
+    });
+
+    it('is a mark only without one: no role, no stop, its title its tooltip', () => {
+        const c = svg(<Bar x={10} width={40} baselineY={90} valueY={30} className="fill-accent" title="Series A" onHover={vi.fn()} />);
+        const r = c.querySelector('rect')!;
+        expect(r.getAttribute('class')).toBe('fill-accent');
+        expect(r.querySelector('title')).toHaveTextContent('Series A');
+        expect(r).not.toHaveAttribute('role');
+        expect(r).not.toHaveAttribute('tabindex');
+        expect(r).not.toHaveAttribute('aria-label');
+    });
+
+    it('is a button named by its label, at the stop it is given, with no browser tooltip over the chart\'s own', () => {
+        const c = svg(<Bar x={10} width={40} baselineY={90} valueY={30} className="fill-accent" title="Series A" control={control({ tabIndex: -1 })} />);
+        const r = screen.getByRole('button', { name: 'Series A · 2026-01 · $10.00' });
+        expect(r).toBe(c.querySelector('rect'));
+        expect(r).toHaveAttribute('tabindex', '-1');
+        expect(r).toHaveAttribute('data-segment', '0:0');
+        expect(r.querySelector('title')).toBeNull();
+        // Its fill stays; the accent outline is a stroke that keeps its width.
+        expect(r.getAttribute('class')).toContain('fill-accent');
+        expect(r.getAttribute('class')).toContain('hover:stroke-accent');
+        expect(r.getAttribute('class')).toContain('focus-visible:stroke-accent');
+        expect(r).toHaveAttribute('vector-effect', 'non-scaling-stroke');
+    });
+
+    it('selects on a click, on Enter and on Space, and hands every other key on', async () => {
+        const user = userEvent.setup();
+        const c = control();
+        svg(<Bar x={10} width={40} baselineY={90} valueY={30} className="fill-accent" control={c} />);
+        const r = screen.getByRole('button');
+
+        await user.click(r);
+        expect(c.onSelect).toHaveBeenCalledTimes(1);
+        act(() => r.focus());
+        expect(c.onFocusChange).toHaveBeenLastCalledWith(true);
+        await user.keyboard('{Enter}');
+        await user.keyboard(' ');
+        expect(c.onSelect).toHaveBeenCalledTimes(3);
+        await user.keyboard('{ArrowRight}');
+        expect(c.onKeyDown).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(c.onKeyDown).mock.calls[0]![0].key).toBe('ArrowRight');
+        act(() => r.blur());
+        expect(c.onFocusChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it('keeps its outline while selected', () => {
+        const c = svg(<Bar x={10} width={40} baselineY={90} valueY={30} className="fill-accent" control={control({ selected: true })} />);
+        expect(c.querySelector('rect')!.getAttribute('class')).toMatch(/(^| )stroke-accent( |$)/);
+    });
+
+    it('puts the control on the stripes a pointer meets over a hatched bar', () => {
+        const c = svg(<Bar x={10} width={40} baselineY={90} valueY={30} className="fill-accent" hatched control={control()} />);
+        const [faint, stripes] = [...c.querySelectorAll('g[data-hatched] > rect')];
+        expect(faint).not.toHaveAttribute('role');
+        expect(stripes).toHaveAttribute('role', 'button');
+        expect(stripes!.getAttribute('fill')).toMatch(/^url\(#hatch/);
     });
 });
 

@@ -11,7 +11,7 @@ import { TxnRowEdit, type TxnRowMode } from './TxnRowEdit';
 import * as apiModule from '@/lib/api';
 import { currencyAffix } from '@/lib/money';
 import type { AccountSummary } from '@/lib/types';
-import type { PatchTransactionRequest } from '@/lib/types';
+import type { CreateTransactionRequest, PatchTransactionRequest } from '@/lib/types';
 
 /**
  * Direct tests for the bank transaction editor, rather than reaching it only
@@ -79,6 +79,8 @@ const EDIT_MODE: Extract<TxnRowMode, { kind: 'edit' }> = {
 
 function renderEditor(mode: TxnRowMode, spies: {
     onSavePatch?: (b: PatchTransactionRequest) => void;
+    onSaveCreate?: (b: CreateTransactionRequest) => void;
+    taxDate?: boolean;
 }) {
     const client = new QueryClient({
         defaultOptions: { queries: { retry: false } },
@@ -135,13 +137,30 @@ describe('TxnRowEdit tax date', () => {
         renderEditor({ kind: 'new', sourceAccountId: BANK_ID }, {});
 
         const tax = await screen.findByLabelText('Tax date');
-        // Blank, NOT prefilled with the posted date: writing transactedAt ==
-        // postedAt on every row would make the column meaningless and silence
-        // the register's tax sub-label, which only shows when they differ.
+        // Blank, NOT prefilled with the posted date: the column holds only an
+        // entered tax date.
         expect(tax).toHaveValue('');
     });
 
-    it('sends the posted date when the field is blank, never null', async () => {
+    it('a create sends null for a blank tax date, not the posted date', async () => {
+        const onSaveCreate = vi.fn();
+        renderEditor({
+            kind: 'new',
+            sourceAccountId: BANK_ID,
+            postedAt: '2026-01-02',
+            prefill: { postings: [{ counterpartyAccountId: CATEGORY_ID, amount: -40.25 }] },
+        }, { onSaveCreate });
+
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: /save/i }));
+
+        await waitFor(() => expect(onSaveCreate).toHaveBeenCalled());
+        const body = onSaveCreate.mock.calls[0]![0];
+        expect(body.postedAt).toBe('2026-01-02T00:00:00.000Z');
+        expect(body.transactedAt).toBeNull();
+    });
+
+    it('sends null when the field is blank, not the posted date', async () => {
         const onSavePatch = vi.fn();
         renderEditor(EDIT_MODE, { onSavePatch });   // transactedAt: null
 
@@ -149,10 +168,25 @@ describe('TxnRowEdit tax date', () => {
         await user.click(await screen.findByRole('button', { name: /save/i }));
 
         await waitFor(() => expect(onSavePatch).toHaveBeenCalled());
-        // NOT null. On the patch path null means "leave this column alone"
-        // (override layer, ADR-0003), so a null would make clearing a no-op.
-        // Migration 189 stores "no distinct tax date" as the posted date.
-        expect(onSavePatch.mock.calls[0]![0].transactedAt).toBe('2026-01-02T00:00:00.000Z');
+        // Present and null: "not entered", stored NULL. The posted date here
+        // would record a tax date nobody entered.
+        const body = onSavePatch.mock.calls[0]![0];
+        expect('transactedAt' in body).toBe(true);
+        expect(body.transactedAt).toBeNull();
+    });
+
+    it('a moved posted date on a row with no tax date still sends null', async () => {
+        const onSavePatch = vi.fn();
+        renderEditor(EDIT_MODE, { onSavePatch });   // transactedAt: null
+
+        const user = userEvent.setup();
+        fireEvent.change(await screen.findByLabelText('Date'), { target: { value: '2026-01-05' } });
+        await user.click(screen.getByRole('button', { name: /save/i }));
+
+        await waitFor(() => expect(onSavePatch).toHaveBeenCalled());
+        const body = onSavePatch.mock.calls[0]![0];
+        expect(body.postedAt).toBe('2026-01-05T00:00:00.000Z');
+        expect(body.transactedAt).toBeNull();
     });
 
     it('sends a set tax date UTC-anchored', async () => {
@@ -176,16 +210,30 @@ describe('TxnRowEdit tax date', () => {
         expect(await screen.findByLabelText('Tax date')).toHaveValue('2025-12-29');
     });
 
-    it('treats a same-day tax date as unset', async () => {
-        // The MD importer writes transacted_at on every row, equal to posted_at.
-        // Echoing that back into the field would make every imported transaction
-        // look like it has a deliberate tax date.
+    it('seeds an entered tax date on the posted day', async () => {
+        // A stored value is an entered one, so it shows, same-day included.
         renderEditor(
             { ...EDIT_MODE, transactedAt: '2026-01-02T00:00:00.000Z' },  // == postedAt
             {},
         );
 
-        expect(await screen.findByLabelText('Tax date')).toHaveValue('');
+        expect(await screen.findByLabelText('Tax date')).toHaveValue('2026-01-02');
+    });
+
+    it('keeps an entered same-day tax date through an untouched save', async () => {
+        // The seed and the writer together: the writer sends a blank field as
+        // null, so a seed that blanked a same-day value would clear it here.
+        const onSavePatch = vi.fn();
+        renderEditor(
+            { ...EDIT_MODE, transactedAt: '2026-01-02T00:00:00.000Z' },  // == postedAt
+            { onSavePatch },
+        );
+
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: /save/i }));
+
+        await waitFor(() => expect(onSavePatch).toHaveBeenCalled());
+        expect(onSavePatch.mock.calls[0]![0].transactedAt).toBe('2026-01-02T00:00:00.000Z');
     });
 
     it('preserves an existing tax date when saving an untouched edit', async () => {
@@ -205,7 +253,7 @@ describe('TxnRowEdit tax date', () => {
         expect(onSavePatch.mock.calls[0]![0].transactedAt).toBe('2025-12-29T00:00:00.000Z');
     });
 
-    it('clears a tax date by sending the posted date, not null', async () => {
+    it('clears an entered tax date by sending null', async () => {
         const onSavePatch = vi.fn();
         renderEditor(
             { ...EDIT_MODE, transactedAt: '2025-12-29T00:00:00.000Z' },
@@ -217,9 +265,32 @@ describe('TxnRowEdit tax date', () => {
         await user.click(screen.getByRole('button', { name: /save/i }));
 
         await waitFor(() => expect(onSavePatch).toHaveBeenCalled());
-        // Sending null here would leave the existing override in place — the
-        // clear would silently not happen. This assertion is the difference.
-        expect(onSavePatch.mock.calls[0]![0].transactedAt).toBe('2026-01-02T00:00:00.000Z');
+        // The PATCH tracks presence: an explicit null clears the entered value.
+        // Sending the posted date instead would record it as entered.
+        const body = onSavePatch.mock.calls[0]![0];
+        expect('transactedAt' in body).toBe(true);
+        expect(body.transactedAt).toBeNull();
+    });
+
+    it('hides the field and sends no tax date when the host turns it off', async () => {
+        // The reminder series editor: a template carries no tax date.
+        const onSaveCreate = vi.fn();
+        renderEditor({
+            kind: 'new',
+            sourceAccountId: BANK_ID,
+            postedAt: '2026-01-02',
+            prefill: { postings: [{ counterpartyAccountId: CATEGORY_ID, amount: -40.25 }] },
+        }, { onSaveCreate, taxDate: false });
+
+        const user = userEvent.setup();
+        const save = await screen.findByRole('button', { name: /save/i });
+        // Anchored: the Date field is there, so the form has rendered.
+        expect(screen.getByLabelText('Date')).toBeInTheDocument();
+        expect(screen.queryByLabelText('Tax date')).toBeNull();
+        await user.click(save);
+
+        await waitFor(() => expect(onSaveCreate).toHaveBeenCalled());
+        expect(onSaveCreate.mock.calls[0]![0].transactedAt).toBeNull();
     });
 });
 

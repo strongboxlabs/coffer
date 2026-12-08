@@ -101,14 +101,14 @@ export interface RegisterRowBodyCtx<R = unknown> {
      *  compile against the investment strategy, which annotates the bare
      *  type. */
     legs?: readonly R[];
-    /** The register's active category filter, when one is set.
+    /** The register's active category filter (any of its ids), when one is set.
      *
      *  The server filters at ENTRY level, so a category filter matches a
      *  single LEG of a split and returns the whole group. Without this the
      *  collapsed row cannot say which leg answered the filter — the
      *  complaint that put a category summary here in the first place.
      *  Optional for the same reason as `legs`. */
-    filterCategoryId?: string | null;
+    filterCategoryIds?: readonly string[] | null;
 }
 
 /** Context for a strategy's `containerAttrs` — the bits a per-register
@@ -230,8 +230,8 @@ interface RegisterRowProps<R extends RegisterRowUnion> {
     /** Split-parent rows only — the group's legs, forwarded as `ctx.legs`.
      *  See that member for why the `row` prop cannot stand in for them. */
     legs?: readonly R[];
-    /** The active category filter id, forwarded as `ctx.filterCategoryId`. */
-    filterCategoryId?: string | null;
+    /** The active category filter ids, forwarded as `ctx.filterCategoryIds`. */
+    filterCategoryIds?: readonly string[] | null;
     /** The rolled-up category's id, forwarded as `ctx.rollupRootId`. */
     rollupRootId?: string | null;
 }
@@ -271,7 +271,7 @@ export function RegisterRow<R extends RegisterRowUnion>(
         accountPaths,
         systemCategoryIds,
         legs,
-        filterCategoryId,
+        filterCategoryIds,
         rollupRootId,
     } = props;
 
@@ -353,7 +353,7 @@ export function RegisterRow<R extends RegisterRowUnion>(
         systemCategoryIds,
         expand,
         legs,
-        filterCategoryId,
+        filterCategoryIds,
         rollupRootId,
     };
 

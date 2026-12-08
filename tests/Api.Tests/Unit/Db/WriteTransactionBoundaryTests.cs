@@ -12,7 +12,8 @@ namespace Coffer.Api.Tests.Unit.Db;
 /// statement and says why: the ledger-membership guard must run inside the
 /// transaction that later writes, or there is a TOCTOU window between the
 /// endpoint's cross-ledger check and the writes. The investment
-/// <c>PatchAsync</c> must do the same: opening TWO transactions further down —
+/// <c>PatchCoreAsync</c>, which its <c>PatchAsync</c> delegates to as the bank's does,
+/// must do the same: opening TWO transactions further down —
 /// one inside the merge branch, one after validation — would leave the membership
 /// guard, the merge branch's eligibility checks and the whole action × field
 /// matrix validation running unprotected.</para>
@@ -42,7 +43,7 @@ public sealed class WriteTransactionBoundaryTests
     [InlineData("src/Api/Db/Repositories/TransactionsRepository.cs",
                 "private async Task<PatchOutcome> PatchCoreAsync(")]
     [InlineData("src/Api/Db/Repositories/InvestmentTransactionsRepository.cs",
-                "PatchInvestmentTransactionRequest request")]
+                "private async Task<PatchResult> PatchCoreAsync(")]
     public void A_patch_opens_exactly_one_transaction_before_its_first_read(
         string relativePath, string signature)
     {

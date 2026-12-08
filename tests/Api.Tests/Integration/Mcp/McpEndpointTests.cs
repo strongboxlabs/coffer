@@ -122,6 +122,36 @@ public sealed class McpEndpointTests : DatabaseTest
     [Fact]
     public async Task Budget_progress_is_actually_exposed_as_a_tool()
     {
+        var body = await ListToolsAsync();
+
+        // Anchor on a tool that has always been there, so a body that failed to
+        // parse or came back empty cannot read as "budget_progress is missing".
+        Assert.Contains("transaction_summary", body, StringComparison.Ordinal);
+        Assert.Contains("budget_progress", body, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The saved-report tools are REGISTERED, over the wire, for the reason
+    /// <see cref="Budget_progress_is_actually_exposed_as_a_tool"/> gives: their class is
+    /// found by the assembly scan, and a parameter the SDK declined to bind (a repository
+    /// it cannot resolve, a type it cannot describe) would drop a tool silently.
+    /// </summary>
+    [Fact]
+    public async Task The_saved_report_tools_are_actually_exposed_as_tools()
+    {
+        var body = await ListToolsAsync();
+
+        Assert.Contains("\"transaction_summary\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"list_saved_reports\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"run_saved_report\"", body, StringComparison.Ordinal);
+        // And the summary's new settings reach its schema, so a model is offered them.
+        Assert.Contains("\"windowComplete\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"categoryIds\"", body, StringComparison.Ordinal);
+    }
+
+    /// <summary>What the server says it exposes: <c>tools/list</c> on a fresh session.</summary>
+    private async Task<string> ListToolsAsync()
+    {
         await using var factory = new ApiFactory(Db).WithMcpEnabled();
         using var client = factory.CreateClient();
 
@@ -144,12 +174,7 @@ public sealed class McpEndpointTests : DatabaseTest
         request.Headers.Add("Mcp-Session-Id", sessionId);
 
         var response = await client.SendAsync(request);
-        var body = await response.Content.ReadAsStringAsync();
-
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        // Anchor on a tool that has always been there, so a body that failed to
-        // parse or came back empty cannot read as "budget_progress is missing".
-        Assert.Contains("transaction_summary", body, StringComparison.Ordinal);
-        Assert.Contains("budget_progress", body, StringComparison.Ordinal);
+        return await response.Content.ReadAsStringAsync();
     }
 }

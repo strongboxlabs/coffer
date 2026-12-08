@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import type { ReportSpec } from '@/types/report';
+import { stubFetch as routeFetch } from '@/lib/annotations/fetchStub';
+import type { ReportSpec, SavedReport } from '@/types/report';
 
 import { SaveReportControl } from './SaveReportControl';
 
@@ -24,6 +25,16 @@ const SPEC: ReportSpec = {
     windowUnit: 'Month',
     windowAlign: true,
 };
+
+const READER = { id: 'user-1', username: 'reader', displayName: 'Reader', isAdmin: false };
+
+function saved(id: string, name: string, ownerUserId: string): SavedReport {
+    return {
+        id, name, description: null, spec: SPEC, visibility: ownerUserId === READER.id ? 'private' : 'ledger', ownerUserId,
+        ownerName: ownerUserId === READER.id ? READER.displayName : 'Member B',
+        createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+    };
+}
 
 function stubFetch(body: unknown = { id: 'new-id', name: 'Saved', spec: SPEC, visibility: 'private' }) {
     const mock = vi.fn().mockResolvedValue(
@@ -101,18 +112,50 @@ describe('SaveReportControl', () => {
     });
 
     it('Save overwrites the loaded report rather than creating another', async () => {
-        const fetchMock = stubFetch();
+        const stub = routeFetch()
+            .on('GET', /^\/api\/auth\/me$/, READER)
+            .on('GET', /\/reports\/saved$/, [saved('rep-7', 'Groceries', READER.id)])
+            .on('PATCH', /\/reports\/saved\/rep-7$/, saved('rep-7', 'Groceries', READER.id));
         const user = userEvent.setup();
         renderControl({ savedId: 'rep-7', savedName: 'Groceries' });
 
-        await user.click(screen.getByRole('button', { name: 'Save' }));
+        await user.click(await screen.findByRole('button', { name: 'Save' }));
 
-        await waitFor(() => expect(fetchMock).toHaveBeenCalled());
-        const [url, init] = fetchMock.mock.calls[0]!;
         // PATCH on the row, not a POST — otherwise every save of an open
         // report silently multiplies it.
-        expect(url).toContain('/reports/saved/rep-7');
-        expect(init.method).toBe('PATCH');
+        await waitFor(() => expect(stub.callsTo('PATCH', /\/reports\/saved\/rep-7$/)).toHaveLength(1));
+        expect(stub.callsTo('POST', /\/reports\/saved$/)).toHaveLength(0);
+    });
+
+    // Only a report's owner may overwrite it: the server answers anyone else 404.
+    // A member reading a report someone shared keeps Save as, for their own copy.
+    it('offers no Save on a report the reader does not own, and keeps Save as', async () => {
+        routeFetch()
+            .on('GET', /^\/api\/auth\/me$/, READER)
+            .on('GET', /\/reports\/saved$/, [
+                saved('rep-own', 'Groceries', READER.id),
+                saved('rep-shared', 'Household', 'user-2'),
+            ]);
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        render(
+            <QueryClientProvider client={client}>
+                <section aria-label="Own">
+                    <SaveReportControl ledgerId="led-1" spec={SPEC} savedId="rep-own" savedName="Groceries" onSaved={vi.fn()} />
+                </section>
+                <section aria-label="Shared">
+                    <SaveReportControl ledgerId="led-1" spec={SPEC} savedId="rep-shared" savedName="Household" onSaved={vi.fn()} />
+                </section>
+            </QueryClientProvider>,
+        );
+
+        // Both controls read the one reader and the one list of reports, so they
+        // render from them together: the owner's Save is the anchor for the
+        // other's absence.
+        expect(await within(screen.getByRole('region', { name: 'Own' })).findByRole('button', { name: 'Save' }))
+            .toBeInTheDocument();
+        const shared = screen.getByRole('region', { name: 'Shared' });
+        expect(within(shared).queryByRole('button', { name: 'Save' })).toBeNull();
+        expect(within(shared).getByRole('button', { name: 'Save as…' })).toBeInTheDocument();
     });
 
     // Enter in the name submits the form. While that save is in flight, Save is

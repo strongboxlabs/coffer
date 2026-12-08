@@ -22,10 +22,16 @@ namespace Coffer.Api.Mcp;
 /// blocked attempt is still recorded.
 /// </summary>
 /// <remarks>
-/// Fails closed (FU-093). Passing a write call whose <c>ledgerId</c> is missing, misnamed
+/// <para>Fails closed (FU-093). Passing a write call whose <c>ledgerId</c> is missing, misnamed
 /// or not a GUID would leave a tool taking <c>ledger</c> or <c>id</c> checked by RLS
 /// alone. So a write with no readable <c>ledgerId</c> is refused, and
-/// <c>McpWriteGuardTests</c> holds every write tool to taking one.
+/// <c>McpWriteGuardTests</c> holds every write tool to taking one.</para>
+/// <para>The caller's refusals (no readable <c>ledgerId</c>, no write access) are
+/// <see cref="McpRefusalException"/>s, so the client reads them and the audit filter records
+/// them as refusals (ADR-0063, amended 2026-11-25). The access refusal reads the same for a
+/// viewer and for a caller with no grant, so it never says whether the ledger exists. No
+/// authorizer to ask is a fault of the host, not of the call: it is still refused, as the
+/// generic error.</para>
 /// </remarks>
 public static class McpLedgerWriteAuthFilter
 {
@@ -50,16 +56,16 @@ public static class McpLedgerWriteAuthFilter
         if (toolName is null || !McpWriteTools.ToolNames.Contains(toolName)) return;
 
         var ledgerId = TryReadLedgerId(arguments)
-            ?? throw new InvalidOperationException(
+            ?? throw new McpRefusalException(
                 "A write needs the ledger it writes to: pass ledgerId (a GUID from list_ledgers).");
         // Without the authorizer nothing can say this caller may write; refuse rather
         // than leave it to RLS.
-        if (authorizer is null
-            || !await authorizer.CanWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false))
-        {
+        if (authorizer is null)
             throw new InvalidOperationException(
-                "This ledger is read-only for you (viewer). Writing requires editor or owner access.");
-        }
+                "No ledger authorizer is registered, so no MCP write can be allowed.");
+        if (!await authorizer.CanWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false))
+            throw new McpRefusalException(
+                "You cannot write to this ledger: writing needs editor or owner access to it.");
     }
 
     private static Guid? TryReadLedgerId(IDictionary<string, JsonElement>? arguments)

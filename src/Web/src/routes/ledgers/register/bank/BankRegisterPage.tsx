@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { type VirtuosoHandle } from 'react-virtuoso';
 
 import {
@@ -49,7 +49,7 @@ import { useRegisterFocusHome } from '../shell/useRegisterFocusHome';
 import { useRegisterKeyboardNav } from '../shell/useRegisterKeyboardNav';
 import { useRegisterBulkRecovery } from '../shell/useRegisterBulkRecovery';
 import { buildAccountPathMap } from '@/lib/accountPath';
-import { RefreshCw, Upload } from 'lucide-react';
+import { CalendarClock, RefreshCw, Upload } from 'lucide-react';
 
 import { ImportFileDialog } from '../shell/ImportFileDialog';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -793,6 +793,21 @@ export function BankRegisterPage() {
                 categoryTrail={categoryTrail}
                 actions={
                     <>
+                        {/* A loan's payments still to come, split into interest and
+                            principal: its Loan schedule report (ADR-0118, call 14).
+                            Reading it writes nothing, so every reader is offered it. */}
+                        {account?.accountType === 'loan' ? (
+                            <Link
+                                to="/ledgers/$ledgerId/reports/view"
+                                params={{ ledgerId }}
+                                search={{ kind: 'loan-schedule', loanAccountId: accountId }}
+                                title="This loan's payments still to come, and when it is paid off"
+                                className="ml-2 inline-flex h-control-36px items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-surface px-3 text-sm font-medium text-text hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                            >
+                                <CalendarClock className="size-icon-sm" aria-hidden />
+                                Loan schedule
+                            </Link>
+                        ) : null}
                         {/* Statement-file import (OFX/QFX — ADR-0031 Phase 4;
                             QIF — ADR-0042). Only for an active real account —
                             never a category (you don't import a statement into a
@@ -1769,7 +1784,7 @@ function RegisterTable({
                     // matches one LEG and returns the whole group. Handing the
                     // filter down is what lets the collapsed row name the leg
                     // that answered it.
-                    filterCategoryId={filter.categoryId ?? null}
+                    filterCategoryIds={filter.categoryIds ?? null}
                     currency={currency}
                     today={today}
                     selected={selection.isSelected(

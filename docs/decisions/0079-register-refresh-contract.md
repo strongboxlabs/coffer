@@ -100,6 +100,11 @@ Establish one canonical invalidation contract for register data:
   unrecognised. A file whose accounts refreshes may go without the home
   screen's is listed with how many and why, and the count must match; none is
   listed.)*
+  *(Amended 2026-11-26, settled by Claude: a whole-cache `queryClient.clear()`
+  is not a refresh the rule reads. It drops the home screen's reads with the
+  accounts', so it cannot leave the home screen stale. Logging out and leaving
+  a ledger ([ADR-0083](0083-multi-user-management-invites.md), amended
+  2026-11-25) clear the cache this way; a refresh with no key still fails.)*
 
 ## Consequences
 

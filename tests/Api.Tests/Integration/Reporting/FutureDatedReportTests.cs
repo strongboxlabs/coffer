@@ -1,6 +1,7 @@
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Tests.Integration.Infra;
+using Coffer.Api.Tests.Support;
 
 namespace Coffer.Api.Tests.Integration.Reporting;
 
@@ -10,9 +11,9 @@ namespace Coffer.Api.Tests.Integration.Reporting;
 /// <remarks>
 /// <para>Ordinary in a real ledger — a scheduled payment entered ahead, a
 /// cheque written for next month — and invisible to fixtures that end in the
-/// past and tests that date their rows backwards. A sliding window ends at the
-/// instant it runs, so what happens to a posting beyond that end has to be
-/// decided and asserted.</para>
+/// past and tests that date their rows backwards. A sliding window ends where the
+/// register's Scheduled begins, at the end of today, so what happens to a posting
+/// beyond that end has to be decided and asserted.</para>
 ///
 /// <para>Driven relative to <c>UtcNow</c> rather than from a fixture: "the
 /// future" is not a property a committed file can hold, because the file ages
@@ -84,31 +85,29 @@ public sealed class FutureDatedReportTests : DatabaseTest
     }
 
     [Fact]
-    public async Task With_no_today_the_resolved_window_ends_at_the_clocks_now()
+    public async Task With_no_today_a_window_ends_where_the_registers_scheduled_begins_on_the_utc_date()
     {
-        // MCP sends no date and keeps the clock's instant.
-        var (ledgerId, _) = await SeedAsync();
-        var before = DateTime.UtcNow;
+        // MCP sends no date: it gets the register's fallback, the server clock's UTC date,
+        // through the same boundary as a caller's today (ADR-0104 D5), not the clock's
+        // instant. The clock is pinned mid-afternoon, so the two differ.
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var rent = await ledger.AddCategoryAsync("Rent", "expense");
+        await ledger.AddTransactionPairAsync(rent.Id, bank.Id, 100m, Day(2026, 3, 2));
+        // Later today than the clock: not Scheduled, so counted. Tomorrow: Scheduled, so not.
+        await ledger.AddTransactionPairAsync(rent.Id, bank.Id, 40m, Day(2026, 3, 12).AddHours(20));
+        await ledger.AddTransactionPairAsync(rent.Id, bank.Id, 900m, Day(2026, 3, 13));
+        var clock = new TestClock(new DateTimeOffset(2026, 3, 12, 15, 30, 0, TimeSpan.Zero));
 
-        var result = await RunAsync(new ReportSpec
-        {
-            LedgerId = ledgerId,
-            Measure = ReportMeasure.Spending,
-            TimeBucket = ReportTimeBucket.Month,
-            DateMode = ReportDateMode.Sliding,
-            WindowCount = 3,
-            WindowUnit = ReportWindowUnit.Month,
-            WindowAlignToPeriod = true,
-        });
+        var result = await new ReportingRepository(Db.NewDbContext(), clock)
+            .SummarizeAsync(Sliding(ledger.LedgerId, 3, ReportWindowUnit.Month), today: null);
 
-        // The table draws its columns from these bounds, so a window that
-        // claimed to reach past now would add empty future columns to every
-        // sliding report.
-        Assert.NotNull(result.ToUtc);
-        Assert.True(result.ToUtc >= before, "the resolved end is before the call began");
-        Assert.True(result.ToUtc <= DateTime.UtcNow, "the resolved end is in the future");
-        Assert.NotNull(result.FromUtc);
-        Assert.True(result.FromUtc < result.ToUtc);
+        // The table draws its columns from these bounds: the window ends at the end of the
+        // UTC day, never mid-day and never past it.
+        Assert.Equal(Day(2026, 3, 13), result.ToUtc);
+        Assert.Equal(Day(2026, 1, 1), result.FromUtc);
+        Assert.Equal(["2026-01", "2026-02", "2026-03"], result.PeriodTotals!.Select(p => p.Period).ToArray());
+        Assert.Equal(140m, result.Total);
     }
 
     // ---- with the caller's today: the register's boundary, not the clock's instant ----

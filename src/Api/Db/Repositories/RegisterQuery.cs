@@ -80,11 +80,23 @@ internal static class RegisterQuery
             Expression<Func<RegisterLeg, bool>> atMost = l => Math.Abs(shown.Inline(l)!.Value) <= max;
             q = q.Where(atMost.Expand());
         }
-        if (filter.SecurityId is { } securityId) q = q.Where(l => l.Row.SecurityId == securityId);
-        if (filter.CategoryId is { } categoryId) q = q.Where(l => l.Row.CounterpartyAccountId == categoryId);
+        // Within one dimension the values are OR'd; the dimensions are AND'd.
+        if (filter.SecurityIds is { Count: > 0 } securityList)
+        {
+            Guid[] securityIds = [.. securityList.Distinct()];
+            q = q.Where(l => securityIds.Contains(l.Row.SecurityId!.Value));
+        }
+        if (filter.CategoryIds is { Count: > 0 } categoryList)
+        {
+            Guid[] categoryIds = [.. categoryList.Distinct()];
+            q = q.Where(l => categoryIds.Contains(l.Row.CounterpartyAccountId!.Value));
+        }
 
-        if (filter.Tag is { } tag)
-            q = q.Where(StoredNotesQuery.HasInPlayTag(db, t => t.LedgerId == ledgerId && t.Name == tag));
+        if (filter.Tags is { Count: > 0 } tagList)
+        {
+            string[] tagNames = [.. tagList.Distinct(StringComparer.Ordinal)];
+            q = q.Where(StoredNotesQuery.HasInPlayTag(db, t => t.LedgerId == ledgerId && tagNames.Contains(t.Name)));
+        }
 
         if (filter.Search is { } search)
         {

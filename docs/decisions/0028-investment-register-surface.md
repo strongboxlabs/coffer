@@ -3,7 +3,9 @@
 * Status: Accepted; Slot 6 amended 2026-11-14 and slots 7 and 8 2026-11-16 by [ADR-0114](0114-benchmarks-and-currency-conversion.md)
   (on a transfer between currencies the transfer chip is followed by the other leg's
   amount, muted; an amount and a fee follow the brokerage's currency's places,
-  not two, and a price shows at least those places and at most max(6, places))
+  not two, and a price shows at least those places and at most max(6, places)); amended
+  2026-11-24 by [ADR-0116](0116-tax-date-entered-vs-implied.md) (line 2 of the date cell
+  shows the tax date whenever one was entered, on the posted day too)
 * Date: 2026-05-20 (amended 2026-10-21: check number under the Action chip; amended 2026-10-27 by [ADR-0108](0108-memo-and-tags-per-side.md): memo and tags per side, target splits no longer cluster; amended 2026-11-04: the Action chip shows ADR-0027's display words, and the Action sort orders by them)
 * Refines: ADR-0021 (Rule 6: bank register columns), ADR-0027 (action catalog)
 * Related: ADR-0019, ADR-0022, ADR-0025 (data shape this UI renders)
@@ -156,10 +158,17 @@ Column header on investment register: `"Date · Check #"`.
 
 Bank register keeps the existing `tax YYYY-MM-DD` sub-label on
 line 2 when `transactedAt !== postedAt` (the only register where
-tax-date is currently visible at all). A systemic
+tax-date is currently visible at all). *(Amended 2026-11-24,
+[ADR-0116](0116-tax-date-entered-vs-implied.md) D8: the sub-label shows whenever
+`transactedAt` is non-null, which now means a tax date was entered, on the posted day
+too.)* A systemic
 tax-date redesign (editor field, reports grouping, exports,
 register UX) is captured in
-the open-work backlog.
+the open-work backlog. *(Closed
+2026-11-25: the stored value and the register in
+[ADR-0116](0116-tax-date-entered-vs-implied.md), the reports' tax-date basis in
+[ADR-0104](0104-reports-are-a-place-you-go.md) D5, and the export of both tax dates in
+[ADR-0117](0117-a-figure-opens-its-transactions.md) D9.)*
 
 ### Strategy-pattern surface
 
@@ -281,7 +290,10 @@ Legend:
   `quantity` + `unitPrice`; suppressed when `quantity = 0` (MD
   emits a zero-qty `sec` split on `div` / `divx` / `inc` / `exp`
   to keep the security_id linkable for per-security queries —
-  but there are no real shares to render).
+  but there are no real shares to render). A transfer of shares
+  (ADR-0065) has one `security` leg per lot it takes: the cell is
+  their summed `quantity` at the weighted average `unitPrice`
+  (ADR-0119 D14).
 - **Source for Fee amt subtitle**: the `fee` leg's `amount`
   (displayed as `|amount|` since the sign is implied by the word
   "fee").
@@ -403,6 +415,9 @@ As built:
 
 - **Slot 3** is the date, with `tax YYYY-MM-DD` on line 2 when the tax date differs
   (`investmentStrategy.renderDateSubLabel`, the bank register's `taxDateSubLabel`).
+  *(Amended 2026-11-24, [ADR-0116](0116-tax-date-entered-vs-implied.md) D8: when a tax
+  date was entered, whatever its day. Migration 189's NOT NULL, named above, was reversed
+  by migration 305, and a NULL `transactedAt` means none was entered.)*
 - **Slot 4** is the action chip, with `header.checkNumber` on line 2 when non-null
   (`investmentStrategy.renderActionSubLabel`). *(2026-10-28, ADR-0108 D15: a read-only
   row's "↗ Split" or "↗ Investment" badge sits on a line of its own above the chip, no

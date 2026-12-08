@@ -363,6 +363,9 @@ export function ReminderEditorDialog({
                                             saveError={null}
                                             cancelOnOutsideClick={false}
                                             onSecondAmountSideChange={setSecondSide}
+                                            // A template carries no tax date; an
+                                            // occurrence takes its own at Post or skip.
+                                            taxDate={false}
                                         />
                                     ) : (
                                         <InvestmentTxnRowEdit
@@ -374,6 +377,9 @@ export function ReminderEditorDialog({
                                             layout="dialog"
                                             onCancel={onClose}
                                             isSaving={saveInvestment.isPending}
+                                            // As for the bank editor: no tax date
+                                            // on a template.
+                                            taxDate={false}
                                             mode={{
                                                 kind: 'fire',
                                                 initialDraft: investmentDraft?.draft,

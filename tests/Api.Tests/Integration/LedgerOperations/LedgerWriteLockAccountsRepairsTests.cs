@@ -19,6 +19,7 @@ using Coffer.Api.Configuration;
 using Coffer.Api.Contracts;
 using Coffer.Api.Db;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
 using Coffer.Api.Ingest;
@@ -139,7 +140,7 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
 
     /// <summary>A spend from <paramref name="from"/> to <paramref name="to"/>, saved through a
     /// context wired as production's (its interceptors recompute), with the ledger's write
-    /// lock taken first.</summary>
+    /// lock taken first and a create's balance guard open on the save (ADR-0119).</summary>
     private async Task<Guid> SeedSpendAsync(Guid ledgerId, Guid from, Guid to, DateTime day, decimal amount)
     {
         var headerId = Guid.NewGuid();
@@ -147,11 +148,10 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         var header = TxnHeaderRow.NewTransaction(headerId, ledgerId, from);
         header.Payee = "Payee A";
         header.PostedAt = day;
-        header.TransactedAt = day;
         db.AddHeader(header, createdAt: day);
         db.Add(new TxnLegRow { Id = Guid.NewGuid(), HeaderId = headerId, LedgerId = ledgerId, AccountId = from, PostingIndex = 0, Amount = amount });
         db.Add(new TxnLegRow { Id = Guid.NewGuid(), HeaderId = headerId, LedgerId = ledgerId, AccountId = to, PostingIndex = 0, Amount = -amount });
-        await db.SaveChangesUnderLedgerLockAsync(ledgerId);
+        await db.SaveCreatedUnderGuardAsync(ledgerId);
         return headerId;
     }
 
@@ -174,8 +174,11 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         Price = price,
     };
 
-    /// <summary>A trade saved in <paramref name="db"/>'s transaction, which took the ledger's
-    /// write lock and which the caller holds open.</summary>
+    /// <summary>A trade saved through the create writer on <paramref name="db"/>. In a
+    /// transaction the caller holds open, one that took the ledger's write lock and opened a
+    /// create's balance guard with the later transfers (<see cref="TxnHeaderSeed.BeginTradeWriteAsync"/>), the writer
+    /// joins it and the caller commits; on its own, the writer takes the lock, opens its
+    /// guard and commits in a transaction of its own.</summary>
     private static async Task TradeInAsync(AppDbContext db, Guid ledgerId, CreateInvestmentTransactionRequest trade)
     {
         var made = await new InvestmentTransactionsRepository(db, TimeProvider.System).CreateAsync(ledgerId, trade);
@@ -183,14 +186,13 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         Assert.Null(made.Refusal);
     }
 
-    /// <summary>A trade saved and committed in a transaction of its own that takes the
-    /// ledger's write lock first.</summary>
+    /// <summary>A trade saved and committed in a transaction of its own, which the writer
+    /// opens as the HTTP path does: the ledger's write lock first, then its create's balance
+    /// guard, verified before the commit.</summary>
     private async Task TradedAsync(World w, CreateInvestmentTransactionRequest trade)
     {
         await using var db = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var write = await db.BeginLedgerWriteAsync(w.Ledger.LedgerId);
         await TradeInAsync(db, w.Ledger.LedgerId, trade);
-        await write.CommitAsync();
     }
 
     private LedgerConsistencyRepository Consistency(AppDbContext db) =>
@@ -216,27 +218,12 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
     private async Task<bool> ProjectionHealthyAsync(Guid ledgerId, string projection) =>
         Assert.Single((await CheckAsync(ledgerId)).Projections, p => p.Projection == projection).Healthy;
 
-    /// <summary>Block until the monitor's start pass has recorded a verdict for the ledger,
-    /// so the pass is not running while a test counts the sessions waiting on a lock.</summary>
-    private async Task WaitForStartPassAsync(Guid ledgerId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using (var db = Db.NewDbContext())
-            {
-                if (await db.LedgerEvents.AsNoTracking()
-                        .AnyAsync(e => e.LedgerId == ledgerId && ConsistencyVerdicts.VerdictKeys.Contains(e.EventKey)))
-                    return;
-            }
-            await Task.Delay(100);
-        }
-        Assert.Fail("The monitor's start pass never recorded a verdict for the ledger.");
-    }
-
     /// <summary>Wait until at least <paramref name="sessions"/> sessions of this test's
     /// database wait on a lock (only <paramref name="pid"/>'s when given), or
     /// <paramref name="running"/> is done. Asked as the superuser: the writes run as the app
-    /// role, whose sessions' wait events another role cannot read.</summary>
+    /// role, whose sessions' wait events another role cannot read. A test that counts all
+    /// waiters waits for the host's boot pass first (<see cref="ApiFactory.WaitForBootPassAsync"/>),
+    /// so the pass is not one of them.</summary>
     private async Task WaitForLockWaitersOrDoneAsync(int sessions, Task running, int? pid = null)
     {
         await using var probe = new NpgsqlConnection(Db.SuperuserConnectionString);
@@ -474,7 +461,7 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         var target = await w.Ledger.AddCategoryAsync("Category T");
         await SeedSpendAsync(w.Ledger.LedgerId, bank.Id, source.Id, FirstDay, -10m);
         await SeedSpendAsync(w.Ledger.LedgerId, bank.Id, target.Id, ThirdDay, -25m);
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         Task<HttpResponseMessage>? repairing = null;
         var waited = false;
@@ -513,10 +500,10 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         var securityId = await w.Ledger.AddSecurityAsync(name: "Security R", ticker: "SECR");
         var brokerage = await BrokerageAsync(w, "Brokerage R");
         await TradedAsync(w, Trade(brokerage, securityId, "buy", 10m, 10m, FirstDay));
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         await using var trader = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await trader.BeginLedgerWriteAsync(w.Ledger.LedgerId);
+        await using var held = await trader.BeginTradeWriteAsync(w.Ledger.LedgerId);
         await TradeInAsync(trader, w.Ledger.LedgerId, Trade(brokerage, securityId, "sell", -3m, 12m, SecondDay));
 
         var editing = EditAccountAsync(w, brokerage, new UpdateAccountRequest { OpeningBalance = 500m });
@@ -540,7 +527,7 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
     {
         await using var w = await WorldAsync();
         var bank = await w.Ledger.AddBankAccountAsync("Checking");
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         var (holder, held) = await HoldLedgerAsync(w.Ledger.LedgerId);
         await using (holder)
@@ -570,7 +557,7 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         var securityId = await w.Ledger.AddSecurityAsync(name: "Security R", ticker: "SECR");
         var brokerage = await BrokerageAsync(w, "Brokerage R");
         await TradedAsync(w, Trade(brokerage, securityId, "buy", 10m, 10m, FirstDay));
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         var (holder, held) = await HoldLedgerAsync(w.Ledger.LedgerId);
         await using (holder)
@@ -658,12 +645,12 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
                 .Where(p => p.SecurityId == securityId && p.PriceDate == DateOnly.FromDateTime(SecondDay))
                 .ExecuteDeleteAsync());
         }
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         // The write's first step re-derives a day only the later-sorting brokerage trades on,
-        // and holds that brokerage's row.
+        // and holds that brokerage's row. Its guard declares both steps' trades.
         await using var writer = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await writer.BeginLedgerWriteAsync(w.Ledger.LedgerId);
+        await using var held = await writer.BeginTradeWriteAsync(w.Ledger.LedgerId, inserts: 2);
         await TradeInAsync(writer, w.Ledger.LedgerId, Trade(high, securityId, "buy", 1m, 11m, FirstDay));
 
         await using var repairDb = Db.NewDbContext();
@@ -708,9 +695,11 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         }
 
         // A save adding a second posting to the header, held open: its recompute has
-        // rewritten every leg's counts, and it holds those legs.
+        // rewritten every leg's counts, and it holds those legs. A bare save of a stored
+        // transaction, which no writer's declaration isolates: its guard compares nothing.
         await using var writer = Db.NewServiceFactory().Create();
-        await using var held = await writer.BeginLedgerWriteAsync(ledger.LedgerId);
+        await using var held = await writer.BeginGuardedWriteAsync(ledger.LedgerId, BalanceWriter.Fixture,
+            BalanceEffect.Unchecked("a posting added to a stored transaction by a bare save, held open so the repair waits for its legs"));
         writer.Add(new TxnLegRow { Id = Guid.NewGuid(), HeaderId = headerId, LedgerId = ledger.LedgerId, AccountId = bank.Id, PostingIndex = 1, Amount = -5m });
         writer.Add(new TxnLegRow { Id = Guid.NewGuid(), HeaderId = headerId, LedgerId = ledger.LedgerId, AccountId = second.Id, PostingIndex = 1, Amount = 5m });
         await writer.SaveChangesAsync();
@@ -805,9 +794,47 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
                     .ExecuteDeleteAsync());
                 break;
             }
+            case ConsistencyProjections.TransferLots:
+            {
+                // A sale before a move, then moved past it by a bare save, which re-plans no
+                // later transfer (every writer of the app does, ADR-0119 D13): the move no
+                // longer holds the lots its source held on its own date.
+                var securityId = await w.Ledger.AddSecurityAsync(name: "Security T", ticker: "SECT");
+                var source = await BrokerageAsync(w, "Brokerage S");
+                var dest = await BrokerageAsync(w, "Brokerage D");
+                await TradedAsync(w, Trade(source, securityId, "buy", 10m, 10m, FirstDay));
+                await TradedAsync(w, Trade(source, securityId, "buy", 10m, 20m, FirstDay.AddDays(2)));
+                Guid sale;
+                await using (var db = Db.NewRequestDbContextAsUser(w.Ledger.UserId))
+                {
+                    var made = await new InvestmentTransactionsRepository(db, TimeProvider.System)
+                        .CreateAsync(ledgerId, Trade(source, securityId, "sell", -5m, 30m, FirstDay.AddDays(1)));
+                    Assert.Null(made.Failure);
+                    sale = made.HeaderId;
+                }
+                await TradedAsync(w, Move(source, dest, securityId, 10m, FirstDay.AddDays(3)));
+                await using (var db = Db.NewServiceFactory().Create())
+                {
+                    var row = await db.TxnHeaders.SingleAsync(h => h.Id == sale);
+                    row.PostedAt = FirstDay.AddDays(5);
+                    await db.SaveUncheckedUnderGuardAsync(ledgerId,
+                        "the sale moved past the move by a write that re-plans no later transfer, which leaves the move out of step");
+                }
+                break;
+            }
             default:
                 throw new ArgumentOutOfRangeException(nameof(projection), projection, null);
         }
+
+        static CreateInvestmentTransactionRequest Move(Guid source, Guid dest, Guid securityId, decimal shares, DateTime day) => new()
+        {
+            BrokerageAccountId = source,
+            PostedAt = day,
+            Action = "transfer_shares",
+            SecurityId = securityId,
+            Shares = shares,
+            TransferAccountId = dest,
+        };
     }
 
     /// <summary>
@@ -822,6 +849,7 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
     [InlineData(ConsistencyProjections.TradePrices)]
     [InlineData(ConsistencyProjections.HoldingsCurrency)]
     [InlineData(ConsistencyProjections.ReminderAutoPost)]
+    [InlineData(ConsistencyProjections.TransferLots)]
     public async Task A_repair_whose_ledger_is_written_past_the_wait_is_refused_as_busy_and_rewrites_nothing(string projection)
     {
         await using var w = await WorldAsync(shortCommandTimeout: true);
@@ -1453,6 +1481,9 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         var factory = new ApiFactory(Db).WithoutDevAuth().WithService<SimpleFinClient>(_ => StubClient(body));
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
         client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={await ledger.IssueSessionCookieAsync()}");
+        // A test seeds a feed-sync job that is already due and runs it itself: the host's first
+        // scheduler tick, which runs due jobs, has finished before then, so it cannot run it too.
+        await factory.WaitForBootPassAsync();
         var world = new World(ledger, factory, client);
         var connection = await ConnectAsync(client, ledger.LedgerId, "bank-a");
         var bank = await ledger.AddBankAccountAsync("Checking");

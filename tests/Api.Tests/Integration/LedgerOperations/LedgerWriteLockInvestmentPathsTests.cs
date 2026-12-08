@@ -422,14 +422,15 @@ public sealed class LedgerWriteLockInvestmentPathsTests : DatabaseTest
         var bought = await SavedAsync(w, Trade(dest.Id, w.Security, "buy", 4m, 12m, SecondDay));
 
         var converted = await TakesTheLockFirstAsync(w, "the conversion", db =>
-            Investments(db).ConvertInKindTransferAsync(w.LedgerId, sold, bought));
+            Investments(db).ConvertInKindTransferAsync(w.LedgerId, sold, [bought], dryRun: false));
 
-        Assert.Equal(InvestmentTransactionsRepository.ConvertInKindResult.Ok, converted.Result);
+        Assert.True(converted.Ok, converted.RefusalDetail);
         await using (var db = Db.NewDbContext())
         {
-            Assert.False(await db.TxnHeaders.AsNoTracking().AnyAsync(h => h.Id == sold || h.Id == bought));
+            // Hidden, never deleted (ADR-0065 D4 amended).
+            Assert.True(await db.TxnHeaders.AsNoTracking().Where(h => h.Id == sold || h.Id == bought).AllAsync(h => h.IsHidden));
             Assert.Equal("transfer_shares",
-                (await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == converted.HeaderId)).Action);
+                (await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == converted.TransferHeaderId)).Action);
         }
         Assert.Equal(6m, await QuantityAsync(w.Holdings, w.Security));
         Assert.Equal(4m, await QuantityAsync(dest.HoldingsAccountId!.Value, w.Security));

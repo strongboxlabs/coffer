@@ -148,7 +148,7 @@ describe('the account editor\'s save body', () => {
             id: ACCOUNT, ledgerId: LEDGER, parentId: null, name: 'Synthetic loan', accountType: 'loan',
             categoryKind: null, currencyCode: 'JPY', isActive: true, isSystem: false,
             institutionName: null, accountNumber: null, routingNumber: null,
-            accountUrl: null, notes: null, openingBalance: 1234.5, openedOn: null, taxStatus: null,
+            accountUrl: null, notes: null, openingBalance: 1234.5, openedOn: null, taxStatus: null, countsInNetWorth: true,
             loanTerms: {
                 originalPrincipal: 1000, annualInterestRate: 4, points: 0, paymentCount: 12,
                 paymentsPerYear: 12, firstPaymentDate: null, escrowAmount: 0,

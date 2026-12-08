@@ -391,10 +391,13 @@ public sealed class CategoryRegisterConversionTests : DatabaseTest
     /// that it reaches the category's legs through <c>idx_txn_legs_account_id</c> and each
     /// leg's paying side through the posting key, and never needs to scan <c>txn_legs</c>
     /// or <c>txn_headers</c>. A scan would cost every category page the whole ledger's legs.
-    /// Planned on a few rows with the planner's scans priced out (<see cref="IndexOnlyPlanner"/>),
-    /// so the outcome is the statement's shape, not the table's size. That the planner
-    /// picks this path at scale is checked in the stress lane
-    /// (<c>CategoryRegisterForeignLegPlanTests</c>).
+    /// Planned with the planner's scans priced out (<see cref="IndexOnlyPlanner"/>), which
+    /// still leaves it to choose between index paths by its estimates, and the ledger's
+    /// headers index (<c>idx_txn_headers_ledger_posted_seq</c>) is another bounded path to
+    /// the same legs. So it is planned on fresh statistics of a ledger whose other lines
+    /// outnumber the category's, where the account index is the selective path and a
+    /// statement it can serve is planned through it. That the planner picks this path at
+    /// scale is checked in the stress lane (<c>CategoryRegisterForeignLegPlanTests</c>).
     /// </summary>
     [Fact]
     public async Task The_foreign_leg_read_can_reach_the_category_through_its_account_index()
@@ -402,6 +405,13 @@ public sealed class CategoryRegisterConversionTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var category = (await ledger.AddCategoryAsync("Category A")).Id;
         await SeedForeignLegsAsync(Db, ledger, category);
+        // The rest of the ledger, which the read must not walk: lines on another account and
+        // category on the same days, so the category's legs are a small part of the ledger's.
+        var bank = await ledger.AddBankAccountAsync("Account C");
+        var other = (await ledger.AddCategoryAsync("Category B")).Id;
+        for (var i = 0; i < 60; i++)
+            await ledger.AddTransactionPairAsync(bank.Id, other, -(i + 1m), Jan(1 + i % 10));
+        await AnalyzeAsync(Db);
 
         var plan = await ForeignLegPlanAsync(Db, ledger, category, new IndexOnlyPlanner());
         AssertReachesTheCategoryThroughItsAccountIndex(plan, Output);
@@ -415,6 +425,15 @@ public sealed class CategoryRegisterConversionTests : DatabaseTest
         for (var day = 1; day <= 10; day++)
             await ledger.AddTransactionPairAsync(euros.Id, category, -(day + 0.5m), Jan(day));
         await SeedRatesAsync(database, ledger, Day(31));
+    }
+
+    /// <summary>Fresh planner statistics on the tables the foreign-leg read plans over.</summary>
+    internal static async Task AnalyzeAsync(TestDatabase database)
+    {
+        await using var conn = database.OpenServiceConnection();
+        await using var analyze = new Npgsql.NpgsqlCommand(
+            "ANALYZE txn_legs; ANALYZE txn_headers; ANALYZE accounts; ANALYZE txn_header_account_balances", conn);
+        await analyze.ExecuteNonQueryAsync();
     }
 
     /// <summary>The plan of the foreign-leg read of <paramref name="category"/>'s page,

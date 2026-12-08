@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
 import { ticks } from '@/components/chart/scale';
 import { currencySymbol, formatCurrency } from '@/lib/money';
@@ -7,10 +8,11 @@ import type { ReportRow } from '@/types/report';
 
 import { ReportChart, axisMoneyFor } from './ReportChart';
 import { CHART_HUES, OTHER_FILL, RANKED_BG, hueFill } from './chartSeries';
-import { chartRowsOf, pivot as pivotRows, type ChartRow } from './ReportView';
+import { chartRowsOf, pivot as pivotRows, type ChartRow } from './reportPivot';
+import { groupTotalsOf } from './reportTestFixtures';
 
-/** The rows as the chart takes them: every figure present. */
-const pivot = (cells: readonly ReportRow[]): ChartRow[] => chartRowsOf(pivotRows(cells))!;
+/** The rows as the chart takes them, every figure present, each group's total the sum of its cells. */
+const pivot = (cells: readonly ReportRow[]): ChartRow[] => chartRowsOf(pivotRows(cells, { groupTotals: groupTotalsOf(cells) }))!;
 
 function row(
     name: string,
@@ -545,6 +547,19 @@ describe('Other whose figures need a missing rate (ADR-0114 D9)', () => {
         expect(barsIn(container, OTHER_FILL)).toHaveLength(0);
     });
 
+    it('is no stop for the keyboard, lighting nothing, where a drawn series is one', () => {
+        render(
+            <ReportChart currency="USD" groupBy="Category" bucketed stack="grouped" periods={PERIODS}
+                rows={pivot([cell('2026-01', 'id-a', 'Kept A', 100, { drawn: true })])}
+                rest={MIXED_REST}
+            />,
+        );
+
+        expect(legendItem('Kept A')).toHaveAttribute('tabindex', '0');
+        expect(legendItem('Other (3)')).toHaveTextContent(/^Other \(3\)\s*·\s*no rate$/);
+        expect(legendItem('Other (3)')).not.toHaveAttribute('tabindex');
+    });
+
     it('names a period\'s missing rate when only that period has none', () => {
         render(
             <ReportChart currency="USD" groupBy="Category" bucketed stack="grouped" periods={PERIODS}
@@ -819,5 +834,269 @@ describe('a chart past nine series draws every one and names each', () => {
         const { container } = chart();
         fireEvent.mouseOver(legendItem('Payee C'));
         expect(bars(container).filter((r) => r.getAttribute('class')!.includes('opacity-25'))).toHaveLength(11);
+    });
+
+    it('lights a series from the keyboard as hovering does: focus on its entry lights it, leaving lets go', async () => {
+        const user = userEvent.setup();
+        const { container } = chart();
+        const dimmed = () => bars(container).filter((r) => r.getAttribute('class')!.includes('opacity-25'));
+
+        // The key is the chart's only stop, largest series first.
+        await user.tab();
+        expect(legendItem('Payee A')).toHaveFocus();
+        expect(dimmed()).toHaveLength(11);
+        expect(legendItem('Payee B')).toHaveClass('opacity-40');
+        expect(legendItem('Payee A')).not.toHaveClass('opacity-40');
+
+        // The light moves with focus.
+        await user.tab();
+        expect(legendItem('Payee B')).toHaveFocus();
+        expect(dimmed()).toHaveLength(11);
+        expect(legendItem('Payee A')).toHaveClass('opacity-40');
+        expect(legendItem('Payee B')).not.toHaveClass('opacity-40');
+
+        // Out of the key, nothing is lit.
+        await user.tab({ shift: true });
+        await user.tab({ shift: true });
+        expect(document.body).toHaveFocus();
+        expect(dimmed()).toHaveLength(0);
+        expect(legendItem('Payee B')).not.toHaveClass('opacity-40');
+    });
+
+    it('rings a legend entry with focus as the app rings any control with focus', () => {
+        chart();
+        expect(legendItem('Payee A')).toHaveClass(
+            'focus-visible:outline-none', 'focus-visible:ring-2', 'focus-visible:ring-inset', 'focus-visible:ring-accent',
+        );
+    });
+});
+
+// ---------------------------------------------------------------------------
+// Totals and segments that open their transactions (ADR-0104 D4). The first series is
+// the larger, the second the smaller, and Other folds two groups. Every name and
+// figure is synthetic.
+// ---------------------------------------------------------------------------
+
+const DRILL_CELLS = [
+    cell('2026-01', 'id-a', 'Dining A', 60, { drawn: true }),
+    cell('2026-02', 'id-a', 'Dining A', 40, { drawn: true }),
+    cell('2026-01', 'id-b', 'Grocer B', 30, { drawn: true }),
+    cell('2026-02', 'id-b', 'Grocer B', 50, { drawn: true }),
+];
+const DRILL_REST = { count: 2, total: 15, byPeriod: [{ period: '2026-01', amount: 10 }, { period: '2026-02', amount: 5 }] };
+// Past what the segments add up to in January: the server's own figure.
+const PERIOD_TOTALS = [{ period: '2026-01', amount: 100.01 }, { period: '2026-02', amount: 95 }];
+
+/** The rect a segment is drawn as, by its series and period, from its title or its name. */
+const segment = (c: HTMLElement, series: string, period: string) =>
+    [...c.querySelectorAll('svg rect')].find((r) =>
+        (r.getAttribute('aria-label') ?? r.querySelector('title')?.textContent ?? '').startsWith(`${series} · ${period} ·`))!;
+const topOf = (r: Element) => Number(r.getAttribute('y'));
+
+describe('the totals over time (ADR-0104 D4)', () => {
+    it('puts each period\'s total above its column, from the server, and the range\'s at the head of the legend', () => {
+        const { container } = render(
+            <ReportChart currency="USD" groupBy="Category" bucketed stack="stacked" periods={PERIODS}
+                rows={pivot(DRILL_CELLS)} rest={DRILL_REST} periodTotals={PERIOD_TOTALS} total={195.01} />,
+        );
+        const jan = container.querySelector<HTMLElement>('[data-period-total="2026-01"]')!;
+        expect(jan).toHaveTextContent(/^\$100\.01$/);
+        expect(container.querySelector('[data-period-total="2026-02"]')).toHaveTextContent(/^\$95\.00$/);
+        // Above the highest segment of its column: Other, stacked last.
+        const highest = Math.min(...['Dining A', 'Grocer B', 'Other (2)'].map((s) => topOf(segment(container, s, '2026-01'))));
+        expect((parseFloat(jan.style.top) / 100) * 180).toBeCloseTo(highest, 0);
+        expect(jan.className).toContain('-translate-y-full');
+        expect(container.querySelector('[data-legend-total]')).toHaveTextContent(/^Total\s*\$195\.01$/);
+    });
+
+    it('sits a grouped cluster\'s total above its tallest bar', () => {
+        const { container } = render(
+            <ReportChart currency="USD" groupBy="Category" bucketed stack="grouped" periods={PERIODS}
+                rows={pivot(DRILL_CELLS)} rest={DRILL_REST} periodTotals={PERIOD_TOTALS} total={195.01} />,
+        );
+        const feb = container.querySelector<HTMLElement>('[data-period-total="2026-02"]')!;
+        expect((parseFloat(feb.style.top) / 100) * 180).toBeCloseTo(topOf(segment(container, 'Grocer B', '2026-02')), 0);
+    });
+
+    it('hides a total wider than its column, each column a container of the totals\' own font', () => {
+        const { container } = render(
+            <ReportChart currency="USD" groupBy="Category" bucketed stack="stacked" periods={PERIODS}
+                rows={pivot(DRILL_CELLS)} rest={DRILL_REST} periodTotals={PERIOD_TOTALS} />,
+        );
+        const jan = container.querySelector<HTMLElement>('[data-period-total="2026-01"]')!;
+        // January's total as printed is seven characters; with a character's gap, eight.
+        expect(jan.className).toContain('@max-[8ch]/total:hidden');
+        expect(container.querySelector('[data-period-total="2026-02"]')!.className).toContain('@max-[7ch]/total:hidden');
+        expect(jan.parentElement!.className).toContain('@container/total');
+        expect(jan.parentElement!.className).toContain('font-mono');
+        expect(container.querySelector<HTMLElement>('[data-period-totals]')!.style.gridTemplateColumns).toBe('repeat(2, minmax(0px, 1fr))');
+    });
+
+    it('draws no totals it is not given', () => {
+        const { container } = render(
+            <ReportChart currency="USD" groupBy="Category" bucketed stack="stacked" periods={PERIODS} rows={pivot(DRILL_CELLS)} />,
+        );
+        expect(bars(container)).toHaveLength(4);
+        expect(container.querySelector('[data-period-totals]')).toBeNull();
+        expect(container.querySelector('[data-legend-total]')).toBeNull();
+    });
+});
+
+describe('a segment opens its transactions', () => {
+    const drillChart = (onDrill = vi.fn(), over: Partial<Parameters<typeof ReportChart>[0]> = {}) => render(
+        <ReportChart currency="USD" groupBy="Category" bucketed stack="stacked" periods={PERIODS}
+            rows={pivot(DRILL_CELLS)} rest={DRILL_REST} periodTotals={PERIOD_TOTALS} onDrill={onDrill} {...over} />,
+    );
+
+    it('is a button in a group of them, named as its tooltip was', () => {
+        drillChart();
+        const plot = screen.getByRole('group', { name: /^3 series\. Largest: Dining A/ });
+        const buttons = within(plot).getAllByRole('button');
+        expect(buttons).toHaveLength(6);
+        expect(within(plot).getByRole('button', { name: 'Grocer B · 2026-02 · $50.00' })).toBeInTheDocument();
+    });
+
+    it('opens its group in its period, and Other everything the cut did not draw', async () => {
+        const user = userEvent.setup();
+        const onDrill = vi.fn();
+        drillChart(onDrill);
+        await user.click(screen.getByRole('button', { name: 'Grocer B · 2026-02 · $50.00' }));
+        expect(onDrill).toHaveBeenLastCalledWith({
+            group: { by: 'group', groupId: 'id-b' }, name: { parents: [], leaf: 'Grocer B' },
+            period: '2026-02', window: 'current', amount: 50, currencyCode: 'USD',
+        });
+        await user.click(screen.getByRole('button', { name: 'Other (2) · 2026-01 · $10.00' }));
+        expect(onDrill).toHaveBeenLastCalledWith({
+            group: { by: 'rest' }, name: { parents: [], leaf: 'Other (2)' },
+            period: '2026-01', window: 'current', amount: 10, currencyCode: 'USD',
+        });
+    });
+
+    it('is one stop for Tab: the arrows move between periods and series, Enter opens', async () => {
+        const user = userEvent.setup();
+        const onDrill = vi.fn();
+        drillChart(onDrill);
+        /** A segment by its series and period, whatever its figure. */
+        const seg = (name: string) => screen.getByRole('button', { name: (n) => n.startsWith(`${name} · `) });
+
+        await user.tab();
+        expect(seg('Dining A · 2026-01')).toHaveFocus();
+        await user.keyboard('{ArrowRight}');
+        expect(seg('Dining A · 2026-02')).toHaveFocus();
+        await user.keyboard('{ArrowUp}');
+        expect(seg('Grocer B · 2026-02')).toHaveFocus();
+        // Past the top of the column, focus stays.
+        await user.keyboard('{ArrowUp}{ArrowUp}');
+        expect(seg('Other (2) · 2026-02')).toHaveFocus();
+        await user.keyboard('{ArrowLeft}');
+        expect(seg('Other (2) · 2026-01')).toHaveFocus();
+        await user.keyboard('{End}{ArrowDown}');
+        expect(seg('Grocer B · 2026-02')).toHaveFocus();
+        expect(onDrill).not.toHaveBeenCalled();
+        await user.keyboard('{Enter}');
+        expect(onDrill).toHaveBeenLastCalledWith(expect.objectContaining({ group: { by: 'group', groupId: 'id-b' }, period: '2026-02', amount: 50 }));
+
+        // Tab leaves the plot for the key: its segments were one stop.
+        await user.tab();
+        expect(legendItem('Dining A')).toHaveFocus();
+    });
+
+    it('names itself and says it opens its transactions while pointed at or focused, lighting its series', async () => {
+        const user = userEvent.setup();
+        const { container } = drillChart();
+        const grocer = screen.getByRole('button', { name: 'Grocer B · 2026-02 · $50.00' });
+
+        await user.hover(grocer);
+        const hint = screen.getByRole('tooltip');
+        expect(hint).toHaveTextContent(/^Grocer B · 2026-02 · \$50\.00\s*Click for transactions$/);
+        expect(bars(container).filter((r) => r.getAttribute('class')!.includes('opacity-25'))).toHaveLength(4);
+        await user.unhover(grocer);
+        expect(screen.queryByRole('tooltip')).toBeNull();
+
+        act(() => (grocer as unknown as HTMLElement).focus());
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Click for transactions');
+        expect(grocer.getAttribute('class')).not.toContain('opacity-25');
+    });
+
+    it('keeps the open segment outlined', () => {
+        const { container } = drillChart(vi.fn(), {
+            drilled: {
+                group: { by: 'group', groupId: 'id-a' }, name: { parents: [], leaf: 'Dining A' },
+                period: '2026-01', window: 'current', amount: 60, currencyCode: 'USD',
+            },
+        });
+        const outlined = bars(container).filter((r) => /(^| )stroke-accent( |$)/.test(r.getAttribute('class')!));
+        expect(outlined).toEqual([segment(container, 'Dining A', '2026-01')]);
+    });
+
+    it('opens no grouped hairline where a series has no figure in the period', () => {
+        const { container } = render(
+            <ReportChart currency="USD" groupBy="Category" bucketed stack="grouped" periods={PERIODS}
+                rows={pivot([...DRILL_CELLS, cell('2026-01', 'id-c', 'Phone C', 5, { drawn: true })])} onDrill={vi.fn()} />,
+        );
+        const hairline = segment(container, 'Phone C', '2026-02');
+        expect(hairline.getAttribute('height')).toBe('1.0');
+        expect(hairline).not.toHaveAttribute('role');
+        expect(segment(container, 'Phone C', '2026-01')).toHaveAttribute('role', 'button');
+    });
+
+    it('is an image of marks only without onDrill, as on a home tile', () => {
+        const { container } = render(
+            <ReportChart currency="USD" groupBy="Category" bucketed stack="stacked" periods={PERIODS} rows={pivot(DRILL_CELLS)} rest={DRILL_REST} />,
+        );
+        expect(screen.getByRole('img', { name: /series/ })).toBeInTheDocument();
+        expect(bars(container)).toHaveLength(6);
+        for (const r of bars(container)) {
+            expect(r).not.toHaveAttribute('role');
+            expect(r).not.toHaveAttribute('tabindex');
+        }
+    });
+});
+
+describe('a ranked bar opens its transactions', () => {
+    const ranked = (onDrill = vi.fn()) => render(
+        <ReportChart currency="USD" groupBy="Category" bucketed={false} periods={[]}
+            rows={pivot([cell(null, 'id-a', 'Dining A', 100, { drawn: true }), cell(null, 'id-b', 'Grocer B', 80, { drawn: true })])}
+            rest={{ count: 2, total: 15, byPeriod: [] }} onDrill={onDrill} />,
+    );
+
+    it('opens its group, or Other, over the whole range', async () => {
+        const user = userEvent.setup();
+        const onDrill = vi.fn();
+        ranked(onDrill);
+        const items = screen.getAllByRole('listitem');
+        await user.click(within(items[1]!).getByRole('button'));
+        expect(onDrill).toHaveBeenLastCalledWith({
+            group: { by: 'group', groupId: 'id-b' }, name: { parents: [], leaf: 'Grocer B' },
+            period: null, window: 'current', amount: 80, currencyCode: 'USD',
+        });
+        await user.click(within(items[2]!).getByRole('button'));
+        expect(onDrill).toHaveBeenLastCalledWith(expect.objectContaining({ group: { by: 'rest' }, amount: 15 }));
+    });
+
+    it('is one stop for Tab, Up and Down moving between bars, and hints as a figure does', async () => {
+        const user = userEvent.setup();
+        const onDrill = vi.fn();
+        ranked(onDrill);
+        const [a, b, other] = screen.getAllByRole('listitem').map((i) => within(i).getByRole('button'));
+        expect([a, b, other].map((x) => x!.getAttribute('tabindex'))).toEqual(['0', '-1', '-1']);
+        await user.tab();
+        expect(a).toHaveFocus();
+        expect(screen.getByRole('tooltip')).toHaveTextContent(/^Click for transactions$/);
+        await user.keyboard('{ArrowDown}{ArrowDown}');
+        expect(other).toHaveFocus();
+        await user.keyboard('{ArrowUp}{Enter}');
+        expect(onDrill).toHaveBeenLastCalledWith(expect.objectContaining({ group: { by: 'group', groupId: 'id-b' } }));
+    });
+
+    it('opens nothing for a kind the server named no kind for', () => {
+        render(
+            <ReportChart currency="USD" groupBy="CategoryKind" bucketed={false} periods={[]}
+                rows={pivot([cell(null, null, 'expense', 100, { kind: 'Expense' }), cell(null, null, 'income', 80)])} onDrill={vi.fn()} />,
+        );
+        const [expense, income] = screen.getAllByRole('listitem');
+        expect(within(expense!).getByRole('button')).toHaveTextContent('Expenses');
+        expect(income).toHaveTextContent('Income');
+        expect(within(income!).queryByRole('button')).toBeNull();
     });
 });

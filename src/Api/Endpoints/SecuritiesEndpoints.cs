@@ -29,6 +29,7 @@ public static class SecuritiesEndpoints
         group.MapGet("/{securityId:guid}", GetAsync);
         group.MapPatch("/{securityId:guid}", PatchAsync);
         group.MapGet("/{securityId:guid}/transactions", ListTransactionsAsync);
+        group.MapGet("/{securityId:guid}/holdings", GetHoldingsAsync);
 
         // Prices CRUD (slice A3 follow-on). Nested under the security
         // since prices are owned by it; the URL shape mirrors the
@@ -132,6 +133,9 @@ public static class SecuritiesEndpoints
             SecuritiesRepository.CreateResult.NotPublicNeedsSymbol =>
                 BusinessError.Problem(BusinessError.Codes.SecurityQuoteSymbolRequired,
                     "Enter a quote symbol before marking it non-public — a bare ticker is always public."),
+            SecuritiesRepository.CreateResult.ShareDecimalsInvalid =>
+                BusinessError.Problem(BusinessError.Codes.SecurityShareDecimalsInvalid,
+                    "Share decimals must be a whole number from 0 to 12."),
             _ => Results.Problem("Unknown create-security result.", statusCode: 500),
         };
     }
@@ -176,6 +180,9 @@ public static class SecuritiesEndpoints
             SecuritiesRepository.PatchResult.NotPublicNeedsSymbol =>
                 BusinessError.Problem(BusinessError.Codes.SecurityQuoteSymbolRequired,
                     "Enter a quote symbol before marking it non-public — a bare ticker is always public."),
+            SecuritiesRepository.PatchResult.ShareDecimalsInvalid =>
+                BusinessError.Problem(BusinessError.Codes.SecurityShareDecimalsInvalid,
+                    "Share decimals must be a whole number from 0 to 12."),
             _ => Results.Problem("Unknown patch-security result.", statusCode: 500),
         };
     }
@@ -251,6 +258,34 @@ public static class SecuritiesEndpoints
             limit ?? 25, cancellationToken)
             .ConfigureAwait(false);
         return Results.Ok(page);
+    }
+
+    /// <summary>
+    /// <c>GET .../securities/{sid}/holdings</c> — where the security is held today: each
+    /// brokerage's shares, cost basis and value in its own currency with its open lots, and
+    /// the total in the reporting currency. <c>today</c> is the caller's local date.
+    /// </summary>
+    private static async Task<IResult> GetHoldingsAsync(
+        Guid ledgerId,
+        Guid securityId,
+        DateOnly? today,
+        ICurrentUserAccessor currentUser,
+        LedgersRepository ledgers,
+        InvestmentReportingRepository investments,
+        CancellationToken cancellationToken)
+    {
+        var visible = await ledgers.GetVisibleByIdAsync(
+            currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
+        if (visible is null)
+            return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
+                "Ledger not found or not visible to this user.");
+
+        var holdings = await investments.SecurityHoldingsAsync(ledgerId, securityId, today, cancellationToken)
+                                         .ConfigureAwait(false);
+        if (holdings is null)
+            return BusinessError.Problem(BusinessError.Codes.SecurityNotInLedger,
+                "Security does not belong to this ledger.");
+        return Results.Ok(holdings);
     }
 
     private static async Task<IResult> ListPricesAsync(

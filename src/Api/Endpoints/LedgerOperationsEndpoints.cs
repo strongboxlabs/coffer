@@ -100,6 +100,11 @@ public static class LedgerOperationsEndpoints
                 + SelectionLimits.MaxIds + " the bulk path handles in one call. "
                 + "Nothing was deleted — a partly-undone import is worse than none.");
 
+        if (result.InKindConverted)
+            return BusinessError.Problem("import-holds-in-kind-conversion",
+                "An in-kind transfer was made from transactions this import created. "
+                + "Delete that transfer first, then undo the import. Nothing was deleted.");
+
         return Results.Ok(result);
     }
 

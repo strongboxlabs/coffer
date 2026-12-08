@@ -113,13 +113,13 @@ public static class MigrationRunner
             builder = builder.WithScript(step.Name, script);
 
         var upgrader = builder.Build();
+        var pending = upgrader.GetScriptsToExecute().Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
+        RefuseTooOld(KnownScriptNames(migrationsDirectory), pending);
 
         // When one upgrade runs several recompute steps, only the last computes: the
         // values are then computed once, under the final schema and rule, and the earlier
         // steps journal without computing (each would compute what the last recomputes).
-        var last = ComputingStep(
-            steps.Select(s => s.Step.Name).ToList(),
-            upgrader.GetScriptsToExecute().Select(s => s.Name).ToHashSet(StringComparer.Ordinal));
+        var last = ComputingStep(steps.Select(s => s.Step.Name).ToList(), pending);
         foreach (var (step, script) in steps)
             script.Computes = step.Name == last;
 
@@ -186,6 +186,51 @@ public static class MigrationRunner
         names.UnionWith(CSharpSteps.Select(s => s.Name));
         return names;
     }
+
+    /// <summary>The last migration 0.128.0 shipped. Twelve migrations before it rewrite
+    /// transaction money, the newest arriving in 0.128.0, and no runtime guard can hold a
+    /// migration (ADR-0119).</summary>
+    internal const int OldestUpgradableMigration = 266;
+
+    /// <summary>The first migration written under the balance guard's rule
+    /// (<c>BalanceGuardSqlCatalogTests</c>).</summary>
+    internal const int FirstGuardedMigration = 309;
+
+    /// <summary>What an install older than 0.128.0 is told.</summary>
+    internal const string TooOldMessage =
+        "This install is older than Coffer 0.128.0, the oldest version this release upgrades from. "
+        + "Upgrade to 0.145.0 first, start it once so it finishes its own upgrade, then upgrade to this release. "
+        + "Nothing was changed.";
+
+    /// <summary>
+    /// Refuse to upgrade an install older than 0.128.0 to a release from
+    /// <see cref="FirstGuardedMigration"/> on (ADR-0119): it would run, on its existing
+    /// transactions and unguarded, migrations that rewrite transaction money. Every
+    /// migration up to <see cref="OldestUpgradableMigration"/> must already be applied, or
+    /// none of them (a fresh install, which runs them on no data).
+    /// </summary>
+    /// <remarks>A directory that holds no guarded migration is an older release's own
+    /// upgrade, which an upgrade rehearsal stages, and is left alone.</remarks>
+    /// <exception cref="InvalidOperationException">The install is older than 0.128.0.</exception>
+    internal static void RefuseTooOld(IReadOnlySet<string> known, IReadOnlySet<string> pending)
+    {
+        static int? Number(string name)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(name, @"^(\d+)_.*\.sql$");
+            return m.Success ? int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : null;
+        }
+        var numbered = known.Select(n => (Name: n, Number: Number(n))).Where(n => n.Number is not null).ToList();
+        if (!numbered.Any(n => n.Number >= FirstGuardedMigration)) return;
+        var old = numbered.Where(n => n.Number <= OldestUpgradableMigration).Select(n => n.Name).ToList();
+        var oldPending = old.Count(pending.Contains);
+        if (oldPending == 0 || oldPending == old.Count) return;
+        throw new InstallTooOldException(TooOldMessage);
+    }
+
+    /// <summary>The database is older than 0.128.0 (<see cref="RefuseTooOld"/>): an install
+    /// at its start, or a whole-database backup a restore brings forward, which says so in
+    /// its own words.</summary>
+    public sealed class InstallTooOldException(string message) : InvalidOperationException(message);
 
     /// <summary>
     /// Of the recompute steps <paramref name="steps"/>, the one that computes in a run

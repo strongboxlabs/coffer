@@ -32,8 +32,12 @@ public sealed record IngestedTransaction(
     /// transaction (cleared / settled).</summary>
     DateTime PostedAt,
     /// <summary>Optional UTC instant when the user transacted —
-    /// SimpleFIN v2 <c>transacted_at</c> / OFX <c>DTUSER</c>.
-    /// Falls back to <see cref="PostedAt"/> when null.</summary>
+    /// SimpleFIN v2 <c>transacted_at</c> / OFX bank <c>DTUSER</c>. Null when
+    /// the feed supplied none. The orchestrator stores it as the row's tax
+    /// date only when it falls on another UTC day than <see cref="PostedAt"/>
+    /// (<c>IngestOrchestrator.FeedTaxDate</c>), otherwise NULL (not entered);
+    /// never as <see cref="PostedAt"/>. An OFX settlement date is not a tax
+    /// date and does not come here (ADR-0116).</summary>
     DateTime? TransactedAt,
     /// <summary>Signed amount in the account's currency. Sign
     /// follows the user's perspective on the target account

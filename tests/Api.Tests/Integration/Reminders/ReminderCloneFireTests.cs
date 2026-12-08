@@ -75,7 +75,6 @@ public sealed class ReminderCloneFireTests : DatabaseTest
             var template = TxnHeaderRow.NewTemplate(templateId, ledger.LedgerId, bank.Id, externalId: "mdreminder:t1");
             template.Payee = "Rent";
             template.PostedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-            template.TransactedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             db.TxnHeaders.Add(template);
             db.TxnLegs.Add(new TxnLegRow
             {
@@ -113,6 +112,9 @@ public sealed class ReminderCloneFireTests : DatabaseTest
             Assert.Equal(seriesId, header.RecurringTransactionId);
             Assert.Equal(occurrence, header.OccurrenceDate);
             Assert.Equal(occurrence, DateOnly.FromDateTime(header.PostedAt));
+            // A clone of the template, which carries no tax date: none entered
+            // (ADR-0116), never the posted date.
+            Assert.Null(header.TransactedAt);
 
             // Legs cloned.
             Assert.Equal(2, await db.TxnLegs.AsNoTracking().CountAsync(l => l.HeaderId == committedId));

@@ -249,7 +249,7 @@ The Vite + React SPA works in Safari on iOS and Chrome on Android without any na
 
 - **Register layout:** a dense spreadsheet-style column grid is unusable on a narrow screen. Use a responsive layout that switches to a card-per-transaction view (amount + payee + date + category) at narrow viewports. react-virtuoso works correctly in both layouts.
 - **Touch targets:** shadcn/ui components are touch-friendly by default. Ensure action buttons (categorize, hide, split) have minimum 44px touch targets.
-- **Reports / charts:** there is no chart library to be responsive (ADR-0099). The one chart, `SpendCurve`, is inline SVG with a `viewBox`, which scales by construction.
+- **Reports / charts:** there is no chart library to be responsive (ADR-0099). Every chart is hand-rolled inline SVG with a `viewBox` (the kit in `src/Web/src/components/chart/`, ADR-0104 D6), which scales by construction.
 - **Merge review queue:** the side-by-side comparison view needs to stack vertically on mobile — design as a column layout with a clear "match" / "no match" action bar at the bottom of the screen.
 
 ---
@@ -702,7 +702,7 @@ flowchart LR
 | `TransactionRuleEngine` | *Not built.* Original plan was a transaction-rules engine running rule rows over each sync; the rules table was dropped in migration 044 and the feature is parked as "Rule-based auto-categorization on sync" in the open-work backlog. |
 | `RegisterRepository` (EF Core) | Cursor-paginated register queries against `resolved_transactions`; the keyset page and the filter are LINQ (`RegisterQuery`) over the stored memo-and-tags presentation (`StoredNotesQuery`). It also reads the one first page of entries across a ledger's accounts behind `GET /transactions/entries` (ADR-0109, 2026-11-03 amendment), through the same filter, key query and entry assembly, and the balances check. |
 | `TransactionsRepository` | Manual-transaction create, recon-status / delete mutations, the PATCH path. EF Core; no raw SQL. No second repository owns overrides: `TransactionOverridesRepository` retired with ADR-0025, and ADR-0100 inverted the override layer it wrote to. |
-| `ReportService` | Aggregation queries for spending trends, net worth, cashflow. (Phase 8; the MCP reporting layer per ADR-0063 is the first slice.) |
+| `ReportingRepository` | The reports' aggregation over `resolved_transactions` (Income and Expenses, the home screen's Cash flow, budget progress, MCP `transaction_summary`), and the line list behind it: the transactions behind a figure, the budget's category drill, the Transactions report and its CSV ([ADR-0117](decisions/0117-a-figure-opens-its-transactions.md)). The reports of the other kinds ([ADR-0118](decisions/0118-investment-balance-and-loan-reports.md)) read elsewhere: Net worth and Account balances from `AccountsReportingRepository` (one valuation of every account at a list of instants, net worth's accounts picked through `NetWorthScope`), Portfolio, Asset allocation, Capital gains, Investment income and Returns from `InvestmentReportingRepository` (split into partial files by report), and the Loan schedule from `LoanScheduleRepository`; the MCP tools read the same (ADR-0063). |
 | ~~`SseController`~~ | **Not built.** No SSE endpoint and no `LISTEN`/`NOTIFY` exist; the SPA refreshes through React Query invalidation (ADR-0079). Listed here as absent rather than deleted, because the surrounding table annotates other unbuilt components the same way and silently dropping the row would read as "it shipped". |
 
 ---

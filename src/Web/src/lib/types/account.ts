@@ -55,6 +55,10 @@ export interface AccountSummary {
     /** The file-import provider this account last imported with (mig 223). Null until
      *  the first such import; preselects the brokerage picker. */
     importProviderKey?: string | null;
+    /** False when the account is left out of net worth (ADR-0118); inert on a category.
+     *  The API always sends it; optional here only so existing test fixtures need not
+     *  change (as `institutionName`), and a reader takes an absent one as counted. */
+    countsInNetWorth?: boolean;
 }
 
 /** Editable amortization terms (ADR-0050 slice 3), mirror of API
@@ -138,6 +142,8 @@ export interface UpdateAccountRequest {
     /** Tax treatment (ADR-0066): 'taxable' | 'tax_deferred' | 'tax_free' |
      *  'other'. Omit = unchanged; '' clears (→ null). */
     taxStatus?: string;
+    /** Count the account in net worth (ADR-0118). Omit = unchanged. */
+    countsInNetWorth?: boolean;
 }
 
 /** Response of `PATCH /api/ledgers/{ledgerId}/accounts/{accountId}`. Mirror of API
@@ -191,6 +197,8 @@ export interface AccountDetail {
     openedOn: string | null;
     /** Tax treatment (ADR-0066); null = unknown. */
     taxStatus: string | null;
+    /** False when the account is left out of net worth (ADR-0118). */
+    countsInNetWorth: boolean;
     /** Present only on loan accounts that have terms; null otherwise. */
     loanTerms: LoanTermsInput | null;
     /** Present only on loan accounts with a managed payment reminder set up

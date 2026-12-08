@@ -15,6 +15,17 @@
 # from the CLASS TIMINGS table this script prints). `rest` is the COMPLEMENT of the
 # others, which is what makes the partition total: every Api.Tests test runs in
 # exactly one shard, so adding a test class cannot silently leave tests unrun. Assumes a .NET SDK on PATH and the repo checked out.
+#
+# After the shards, what the run cost, each between its own markers and none able
+# to fail the job:
+#   CLASS TIMINGS    seconds per test class, from the shards' trx files: what the
+#                    rebalance packs (rebalance-shards.sh reads this block by name)
+#   SLOWEST TESTS    the 50 slowest test cases, from the same trx files
+#   HOST TIMINGS     per Api.Tests shard, the test hosts it booted, the first requests
+#                    they served and the factories it disposed, and the seconds each
+#                    took in all, one line from each shard's log
+#   GUEST RESOURCES  nproc and memory at the start and end of the shards, and a
+#                    summary of vmstat sampled every 5 s while they ran
 # =============================================================================
 set -uo pipefail
 
@@ -41,6 +52,85 @@ fi
 logdir="$(mktemp -d)"
 declare -A PID
 
+# ---------------------------------------------------------------------------
+# GUEST RESOURCES. What the machine had, and how busy it was, while the shards ran:
+# nproc and `free -m` at the start and the end, and `vmstat 5` sampled in the
+# background throughout, summarized at the end. A measurement only: nothing here
+# can fail the job (every step tolerates a missing tool), and the sampler is
+# stopped on every way out of this script.
+# ---------------------------------------------------------------------------
+sampler_pid=''
+stop_sampler() {
+    if [[ -n "$sampler_pid" ]]; then
+        kill "$sampler_pid" 2>/dev/null || true
+        wait "$sampler_pid" 2>/dev/null || true
+        sampler_pid=''
+    fi
+}
+trap stop_sampler EXIT
+
+guest_snapshot() {
+    echo "$1: nproc $(nproc 2>/dev/null || echo '?')"
+    if command -v free >/dev/null 2>&1; then
+        free -m 2>/dev/null | sed 's/^/  /' || true
+    fi
+}
+
+start_sampler() {
+    guest_snapshot start >"$logdir/guest-start.txt" 2>&1 || true
+    command -v vmstat >/dev/null 2>&1 || return 0
+    # Line-buffered where stdbuf exists, so a sample is in the file when it is taken.
+    if command -v stdbuf >/dev/null 2>&1; then
+        stdbuf -oL vmstat -n -S M 5 >"$logdir/vmstat.txt" 2>/dev/null &
+    else
+        vmstat -n -S M 5 >"$logdir/vmstat.txt" 2>/dev/null &
+    fi
+    sampler_pid=$!
+}
+
+# The vmstat columns by name, from its header. The first sample is the average since
+# boot, not this run, so it is skipped.
+summarize_vmstat() {
+    awk -v nproc="$(nproc 2>/dev/null || echo '?')" '
+        $1 == "r" { for (i = 1; i <= NF; i++) col[$i] = i; next }
+        !("r" in col) || $1 !~ /^[0-9]+$/ { next }
+        ++rows == 1 { next }
+        {
+            n++
+            r = $(col["r"]) + 0; free = $(col["free"]) + 0
+            if (n == 1 || free < minfree) minfree = free
+            if (r > maxr) maxr = r
+            # Swap: what is in use, and whether pages move. A page read back in (si) is a
+            # wait the tests pay; swap that only fills (so) with free memory to spare is
+            # idle pages, which costs nothing.
+            swpd = ("swpd" in col) ? $(col["swpd"]) + 0 : 0
+            si = ("si" in col) ? $(col["si"]) + 0 : 0
+            so = ("so" in col) ? $(col["so"]) + 0 : 0
+            if (swpd > maxswpd) maxswpd = swpd
+            if (si > maxsi) maxsi = si
+            if (so > maxso) maxso = so
+            if (si > 0) nsi++
+            if (so > 0) nso++
+            split("us sy wa id", k, " ")
+            for (j = 1; j <= 4; j++) {
+                v = (k[j] in col) ? $(col[k[j]]) + 0 : 0
+                sum[k[j]] += v
+                if (n == 1 || v > max[k[j]]) max[k[j]] = v
+            }
+        }
+        END {
+            if (n == 0) { print "vmstat: no samples"; exit 0 }
+            printf "vmstat: %d samples, 5 s apart\n", n
+            printf "  free memory (MiB): min %d\n", minfree
+            printf "  swap (MiB): in use max %d; swapped in max %d/s in %d samples, out max %d/s in %d samples\n",
+                maxswpd, maxsi, nsi + 0, maxso, nso + 0
+            printf "  run queue: max %d (nproc %s)\n", maxr, nproc
+            printf "  cpu %%: us mean %.0f max %d, sy mean %.0f max %d, wa mean %.0f max %d, id mean %.0f max %d\n",
+                sum["us"] / n, max["us"], sum["sy"] / n, max["sy"], sum["wa"] / n, max["wa"], sum["id"] / n, max["id"]
+        }
+    ' "$logdir/vmstat.txt"
+}
+
 launch() {
     local name="$1"; shift
     # Single-shard mode: run the one we were asked for in the FOREGROUND (so the
@@ -66,6 +156,15 @@ launch() {
 api_shard() {
     # The trx is what the per-class timings below are read from; a shard's own
     # directory keeps one shard's results from overwriting another's.
+    #
+    # EXPERIMENT (one CI run, then kept or reverted): DOTNET_JITMinOpts=1 makes the
+    # JIT compile every method of the test process without optimisation. A host's
+    # boot is mostly JIT of request delegates, which are dynamic methods and so never
+    # start in the quick tier: locally this cut boot_mean_ms from 965 to 286. Code
+    # that runs hot is slower without optimisation (the full Demo seed went from
+    # 20.4 s to 25.1 s), so it stays only if the job's wall time drops and nothing
+    # new fails. Test processes only; production is never run this way.
+    DOTNET_JITMinOpts=1 \
     COFFER_RESTORE_STAGING_DIR="$logdir/staging-${2:-shard}" \
     dotnet test tests/Api.Tests/Api.Tests.csproj --configuration Release --no-build \
         --filter "$1" --logger "console;verbosity=minimal" \
@@ -98,6 +197,9 @@ fi
 # shellcheck source=scripts/dotnet-shard-filters.sh
 source "$filters"
 
+# Only around the parallel shards: a single shard (--shard) exits inside its launch.
+[[ -n "$SHARD" ]] || start_sampler
+
 launch trx_a     api_shard "$SHARD_FILTER_trx_a" trx_a
 launch trx_b     api_shard "$SHARD_FILTER_trx_b" trx_b
 launch trx_c     api_shard "$SHARD_FILTER_trx_c" trx_c
@@ -119,6 +221,8 @@ for name in "${!PID[@]}"; do
         failures+=("$name")
     fi
 done
+stop_sampler
+guest_snapshot end >"$logdir/guest-end.txt" 2>&1 || true
 
 for name in "${failures[@]}"; do
     echo "================ $name.log ================"
@@ -151,7 +255,47 @@ if [[ "${#trx_files[@]}" -gt 0 ]]; then
     else
         echo "class timings: none read from the trx files (not a test failure)"
     fi
+    # The test cases the class figures are sums of: which cases a slow class's time is in.
+    if slowest="$(bash "$repo_root/scripts/test-class-timings.sh" --tests 50 "${trx_files[@]}")"; then
+        echo
+        echo "==== SLOWEST TESTS (seconds, shard, test) ===="
+        printf '%s\n' "$slowest"
+        echo "==== END SLOWEST TESTS ===="
+    else
+        echo "slowest tests: none read from the trx files (not a test failure)"
+    fi
 fi
+
+# What each shard's test hosts cost: one line per Api.Tests process, written by its
+# fixture at the end of its run (HostTimings in tests/Api.Tests/Integration/Infra/
+# ApiFactory.cs). Only this line is read from a shard's log; the logs themselves are
+# printed above for failed shards only. Never fails the run.
+echo
+echo "==== HOST TIMINGS (shard: hosts booted, build-to-started seconds; first requests, seconds; factories disposed, seconds) ===="
+for name in trx_a trx_b trx_c feeds accounts backup ingest rest; do
+    [[ -f "$logdir/$name.log" ]] || continue
+    host_line="$(grep -F 'HOST TIMINGS:' "$logdir/$name.log" | sed -n '$p')" || true
+    if [[ -n "$host_line" ]]; then
+        # One line, its three groups apart: boots, first requests, disposes.
+        fields="${host_line#*HOST TIMINGS: }"
+        fields="${fields/ first_requests=/  |  first_requests=}"
+        fields="${fields/ disposes=/  |  disposes=}"
+        printf '  %-10s %s\n' "$name" "$fields"
+    else
+        printf '  %-10s %s\n' "$name" "(no line: no host in this process, or it did not finish)"
+    fi
+done
+echo "==== END HOST TIMINGS ===="
+
+echo
+echo "==== GUEST RESOURCES ===="
+cat "$logdir/guest-start.txt" "$logdir/guest-end.txt" 2>/dev/null || true
+if [[ -s "$logdir/vmstat.txt" ]]; then
+    summarize_vmstat || echo "vmstat: no summary (not a test failure)"
+else
+    echo "vmstat: not sampled (no vmstat on this machine, or it did not start)"
+fi
+echo "==== END GUEST RESOURCES ===="
 
 echo
 echo "dotnet shards wall-clock: $(( $(date +%s) - wall_start ))s"

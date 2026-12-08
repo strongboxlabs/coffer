@@ -303,7 +303,6 @@ public sealed class StoredNotesWriterTests : DatabaseTest
             header.ProviderKey = "qif";
             header.Payee = "Payee Imported";
             header.PostedAt = Day(5, 1);
-            header.TransactedAt = header.PostedAt;
             db.TxnHeaders.Add(header);
             var legs = new[]
             {
@@ -323,7 +322,7 @@ public sealed class StoredNotesWriterTests : DatabaseTest
             var plan = Coffer.Domain.Annotations.AnnotationPlanner.Seed(shape, resolved);
             Assert.True(plan.IsValid);
             await AnnotationWriter.ApplyAsync(db, header, legs, plan, CancellationToken.None);
-            await db.SaveChangesUnderLedgerLockAsync(w.Ledger.LedgerId);
+            await db.SaveCreatedUnderGuardAsync(w.Ledger.LedgerId);
         }
         await using (var db = Db.NewDbContext())
             Assert.True(await db.TxnLegNoteTags.AnyAsync(t => t.HeaderId == id), "the recompute wrote no tag rows");
@@ -546,7 +545,6 @@ public sealed class StoredNotesWriterTests : DatabaseTest
         header.ProviderKey = "qif";
         header.Payee = "Payee Stamped";
         header.PostedAt = Day(5, 2);
-        header.TransactedAt = header.PostedAt;
         var legs = new[]
         {
             Leg(id, w.Ledger.LedgerId, w.BankA.Id, -5m, 0),
@@ -801,9 +799,12 @@ public sealed class StoredNotesWriterTests : DatabaseTest
         return TradePrices(db, w);
     }
 
-    /// <summary>The production interceptor chain, in its production order, with
-    /// <paramref name="first"/> first, <paramref name="commands"/> watching every command,
-    /// and <paramref name="beforeNotes"/> just before the notes interceptor.</summary>
+    /// <summary>The production chain's recompute and notes interceptors, in their production
+    /// order, with <paramref name="first"/> first, <paramref name="commands"/> watching every
+    /// command, and <paramref name="beforeNotes"/> just before the notes interceptor. The
+    /// balance guard's touch interceptor, which production registers first, is left out:
+    /// these saves change one transaction's fields to make a later step fail, and what they
+    /// test is that step's rollback, not the guard (ADR-0119).</summary>
     private Microsoft.EntityFrameworkCore.DbContextOptions<AppDbContext> ProductionChain(
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor first,
         Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor commands,

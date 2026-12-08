@@ -222,9 +222,9 @@ export function useSelection(args: UseSelectionArgs): UseSelectionResult {
             dateTo: filter?.dateTo,
             amountMin: filter?.amountMin,
             amountMax: filter?.amountMax,
-            securityId: filter?.securityId,
-            tag: filter?.tag,
-            categoryId: filter?.categoryId,
+            securityIds: filter?.securityIds,
+            tags: filter?.tags,
+            categoryIds: filter?.categoryIds,
             includeSubcategories: filter?.includeSubcategories,
         };
     }, [state, accountId, statusFilter, filter]);

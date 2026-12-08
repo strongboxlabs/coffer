@@ -483,6 +483,24 @@ public sealed class SchemaDriftGuardTests : DatabaseTest
         await ledger.AddSecurityComponentAsync(security, "equity", 60m, region: "us");
         await ledger.AddSecurityComponentAsync(security, "fixed_income", 40m, region: "us");
 
+        // An in-kind conversion through the convert → in_kind_conversions and
+        // in_kind_conversion_originals (migration 310). The buy carries a fee, so the convert
+        // writes both corrections: each correction column, and each deferred reference,
+        // round-trips non-NULL.
+        var other = await ledger.AddInvestmentAccountAsync("Brokerage");
+        async Task<Guid> PostInvId(CreateInvestmentTransactionRequest req)
+        {
+            var resp = await client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/investment-transactions", req);
+            Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
+            return (await resp.Content.ReadFromJsonAsync<CreateInvestmentTransactionResponse>())!.HeaderId;
+        }
+        var inKindSell = await PostInvId(new CreateInvestmentTransactionRequest { BrokerageAccountId = inv.Id, Action = "sell", SecurityId = security, Shares = -2m, Price = 160m, PostedAt = Utc(2022, 1, 1) });
+        var inKindBuy = await PostInvId(new CreateInvestmentTransactionRequest { BrokerageAccountId = other.Id, Action = "buy", SecurityId = security, Shares = 2m, Price = 160m, PostedAt = Utc(2022, 1, 1), FeeAccountId = dining.Id, FeeAmount = 3m });
+        var converted = await InKindConvert.ConvertAsync(Db, ledger, inKindSell, inKindBuy);
+        Assert.True(converted.Ok, converted.RefusalDetail);
+        Assert.NotNull(converted.SourceCorrectionHeaderId);
+        Assert.NotNull(converted.DestinationCorrectionHeaderId);
+
         // Self-references that CROSS A CHUNK BOUNDARY. The restore below replays a
         // capture taken at one row per chunk, keyset-ordered on id, so a row whose
         // id sorts before the row it references lands in an earlier chunk, which
@@ -646,7 +664,6 @@ public sealed class SchemaDriftGuardTests : DatabaseTest
             var template = TxnHeaderRow.NewTemplate(templateId, ledger.LedgerId, bank.Id);
             template.Payee = "Rent";
             template.PostedAt = Utc(2026, 1, 1);
-            template.TransactedAt = Utc(2026, 1, 1);
             db.TxnHeaders.Add(template);
             db.TxnLegs.AddRange(
                 new TxnLegRow
@@ -707,6 +724,7 @@ public sealed class SchemaDriftGuardTests : DatabaseTest
             {
                 Id = reportId, LedgerId = ledger.LedgerId, OwnerUserId = ledger.UserId,
                 Name = "Monthly spend", Spec = """{"kind":"spending"}""",
+                Description = "What went out each month",
                 CreatedAt = Utc(2026, 1, 1), UpdatedAt = Utc(2026, 1, 1),
             });
             db.ReportPins.Add(new ReportPinRow

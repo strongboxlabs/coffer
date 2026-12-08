@@ -1,12 +1,12 @@
 import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/money';
 import type { RateUnavailable } from '@/lib/types';
-import type { ReturnsBenchmark, ReturnsReason, ReturnsSeries, ReturnsSeriesPoint } from '@/types/report';
+import type { ReturnsBenchmark, ReturnsReason, ReturnsSeries } from '@/types/report';
 
 import { NoRate } from '../home/Money';
 import {
-    benchmarkGapSentence, benchmarkLabel, drawableBenchmark, formatFraction, formatIndex, formatRate,
-    indexReasonSentence, reasonSentence, reasonShort, seriesName,
+    benchmarkLabel, drawableBenchmark, formatFraction, formatIndex, formatRate,
+    reasonSentence, reasonShort, returnsNote, seriesName,
 } from './returnsModel';
 
 const TH = 'sticky top-0 z-10 border-b border-border bg-surface-muted px-2 py-1 text-right text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted';
@@ -69,7 +69,7 @@ export function ReturnsTable({ series, benchmark = null, sinceInception, scrollC
                 </thead>
                 {series.map((s) => (
                     <SeriesRows
-                        key={s.scope === 'ledger' ? 'ledger' : s.accountId}
+                        key={s.scope === 'account' ? s.accountId : s.scope}
                         series={s}
                         heading={series.length > 1}
                         benchmark={bench}
@@ -79,31 +79,6 @@ export function ReturnsTable({ series, benchmark = null, sinceInception, scrollC
             </table>
         </div>
     );
-}
-
-function noteFor(
-    points: readonly ReturnsSeriesPoint[], i: number, benchmark: ReturnsBenchmark | null, sinceInception: boolean,
-): string {
-    const p = points[i]!;
-    if (p.index === null) {
-        // The benchmark pauses with the index, and resumes from its own last value too.
-        if (benchmark && p.indexUnavailableReason === 'no_invested_base') {
-            return 'No invested balance at this point; the index and the benchmark resume from their last values when money returns.';
-        }
-        return indexReasonSentence(p);
-    }
-    const own = (() => {
-        const earlier = points.slice(0, i).some((q) => q.index !== null);
-        // A range of dates that opens with money invested starts where it opens, not
-        // where the money first went in: its first row is only the range's first.
-        if (!earlier) return !sinceInception && i === 0 ? '' : 'First invested point.';
-        if (points[i - 1]!.index === null) {
-            return 'Resumes after a gap; the period return is measured from the index at the gap’s start.';
-        }
-        return p.periodReturn === null ? reasonSentence(p.periodReturnUnavailableReason) : '';
-    })();
-    const gap = benchmark ? benchmarkGapSentence(p, benchmark.symbol) : '';
-    return [own, gap].filter((s) => s !== '').join(' ');
 }
 
 /**
@@ -137,18 +112,33 @@ function SeriesRows({ series, heading, benchmark, sinceInception }: {
     return (
         <tbody>
             {heading ? (
+                // The series heads its own row group, so a screen reader says it with each
+                // of the rows under it: every series lists the same period ends, and the
+                // period end alone cannot tell the ledger's row from an account's. A column
+                // group scope would head nothing, as the table has no column groups.
                 <tr data-series-heading>
-                    <th scope="colgroup" colSpan={benchmark ? 8 : 7} className="border-b border-border bg-surface-muted px-2 py-1 text-left text-[0.6875rem] font-semibold text-text-muted">
+                    <th scope="rowgroup" colSpan={benchmark ? 8 : 7} className="border-b border-border bg-surface-muted px-2 py-1 text-left text-[0.6875rem] font-semibold text-text-muted">
                         {seriesName(series)}
-                        {series.scope === 'account' ? <span className="ml-2 font-normal text-text-subtle">{series.currencyCode}</span> : null}
+                        {/* The currency is spoken in its own words, with its separator: the
+                            margin that sets it off on screen is no break in the name a screen
+                            reader reads, which would join the two, and a separator at the edge
+                            of an element is trimmed from that name. */}
+                        {series.scope === 'account' ? (
+                            <>
+                                <span aria-hidden="true" className="ml-2 font-normal text-text-subtle">{series.currencyCode}</span>
+                                <span className="sr-only">, {series.currencyCode}</span>
+                            </>
+                        ) : null}
                     </th>
                 </tr>
             ) : null}
             {series.points.map((p, i) => (
                 <tr key={p.periodEnd}>
-                    <td className="whitespace-nowrap border-b border-border px-2 py-1 text-left font-mono tabular-nums text-text">
+                    {/* The period end heads its row, so each figure is read with its
+                        date. At the weight a plain cell had: a header cell is bold. */}
+                    <th scope="row" className="whitespace-nowrap border-b border-border px-2 py-1 text-left font-mono font-normal tabular-nums text-text">
                         {p.periodEnd.slice(0, 10)}
-                    </td>
+                    </th>
                     {p.index === null
                         ? <NullCell reason={p.indexUnavailableReason} missing={p.rateUnavailable} speak={false} />
                         : <td className={TD}>{formatIndex(p.index)}</td>}
@@ -175,7 +165,7 @@ function SeriesRows({ series, heading, benchmark, sinceInception }: {
                         <td className={TD}>{formatRate(p.mwrTrailingYear)}</td>
                     )}
                     <td className="border-b border-border px-2 py-1 text-left text-[0.6875rem] text-text-muted">
-                        {noteFor(series.points, i, benchmark, sinceInception)}
+                        {returnsNote(series.points, i, benchmark, sinceInception)}
                     </td>
                 </tr>
             ))}

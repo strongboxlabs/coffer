@@ -368,10 +368,10 @@ public sealed class StoredNotesBackfillTests : DatabaseTest
 
     private static Task HeaderAsync(string cs, Guid id, Guid? originating, string? memo = null, string? action = null) =>
         ExecAsync(cs, $"""
-            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, memo, posted_at, transacted_at, created_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, memo, posted_at, created_at,
                                      originating_account_id)
             VALUES ('{id}', '{Ledger}', 'manual', {Lit(action)}, 'Payee {id.ToString()[^3..]}', {Lit(memo)},
-                    '2026-03-01', '2026-03-01', '2026-03-01', {Lit(originating?.ToString())});
+                    '2026-03-01', '2026-03-01', {Lit(originating?.ToString())});
             """);
 
     private static async Task<Guid> LegAsync(

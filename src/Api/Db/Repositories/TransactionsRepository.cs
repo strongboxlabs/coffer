@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Domain.Annotations;
+using Coffer.Domain.Investment;
 
 namespace Coffer.Api.Db.Repositories;
 
@@ -39,18 +41,26 @@ namespace Coffer.Api.Db.Repositories;
 /// <para><b>The ledger write lock</b> (migration 275). Every method whose save can
 /// recompute balances or holdings takes it as the first statement of its transaction,
 /// before the reads its write is planned from (<see cref="LedgerWriteLock"/>); the
-/// recompute functions refuse a transaction that wrote without it. Methods that write
-/// only notes, tags or reconciliation status recompute neither and take no lock.</para>
+/// recompute functions refuse a transaction that wrote without it. The reconciliation
+/// status writers take it too, as their status is in the balance guard's cleared sums, and
+/// so does the tag writer, which orders its in-kind lock check against a convert
+/// (ADR-0119).</para>
 /// </remarks>
 public sealed class TransactionsRepository
 {
     private readonly AppDbContext _db;
     private readonly TimeProvider _clock;
+    private readonly Microsoft.Extensions.Logging.ILogger<TransactionsRepository>? _logger;
 
-    public TransactionsRepository(AppDbContext db, TimeProvider clock)
+    /// <param name="logger">Where a bulk recategorize logs a balance guard refusal it turns
+    /// into a reject (ADR-0119: one error line per refusal). The container supplies it; a
+    /// repository built by hand logs nothing.</param>
+    public TransactionsRepository(
+        AppDbContext db, TimeProvider clock, Microsoft.Extensions.Logging.ILogger<TransactionsRepository>? logger = null)
     {
         _db = db;
         _clock = clock;
+        _logger = logger;
     }
 
     /// <summary>
@@ -175,6 +185,11 @@ public sealed class TransactionsRepository
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
 
+        // A create adds one transaction and touches nothing that exists (ADR-0119). Inside a
+        // reminder fire's transaction, the fire's guard covers it.
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.Create, BalanceEffect.Inserts(1), cancellationToken)
+            .ConfigureAwait(false);
+
         var resolved = await AnnotationWriter.ResolveAsync(_db, ledgerId, intent, cancellationToken)
             .ConfigureAwait(false);
         var plan = AnnotationPlanner.Seed(shape, resolved);
@@ -199,9 +214,10 @@ public sealed class TransactionsRepository
         header.Payee = HeaderText.Normalize(payee);
         header.CheckNumber = checkNumber;
         header.PostedAt = postedAt;
-        // NOT NULL since mig 189: a null request value means "no distinct tax
-        // date", which is stored as the posted date.
-        header.TransactedAt = transactedAt ?? postedAt;
+        // The tax date as entered (ADR-0116): null = not entered, stored NULL; any
+        // value, one on the posted day included, is stored as sent. The implied tax
+        // date (COALESCE(transacted_at, posted_at)) is derived, never written here.
+        header.TransactedAt = transactedAt;
         // Stamped only when the reminder fire path supplies them.
         header.RecurringTransactionId = recurringTransactionId;
         header.OccurrenceDate = occurrenceDate;
@@ -214,6 +230,7 @@ public sealed class TransactionsRepository
         await AnnotationWriter.ApplyAsync(_db, header, legs, plan, cancellationToken).ConfigureAwait(false);
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return CreateOutcome.Created(headerId);
     }
@@ -305,12 +322,12 @@ public sealed class TransactionsRepository
         /// The bank endpoint surfaces this as
         /// <c>transaction-header-is-investment</c>.</summary>
         HeaderNotBankShape,
-        /// <summary>Migration 230: the request carried <c>postedAt</c> or
-        /// <c>transactedAt</c> explicitly set to null. Both columns are NOT
-        /// NULL, so there is no cleared state to move to. Rejected rather than
-        /// ignored — silently doing nothing with a field the caller named is
-        /// the exact failure the presence-based header fields exist to
-        /// remove.</summary>
+        /// <summary>Migration 230: the request carried <c>postedAt</c>
+        /// explicitly set to null. The column is NOT NULL, so there is no
+        /// cleared state to move to. Rejected rather than ignored — silently
+        /// doing nothing with a field the caller named is the exact failure the
+        /// presence-based header fields exist to remove. (An explicit null
+        /// <c>transactedAt</c> clears the entered tax date, mig 305.)</summary>
         HeaderDateNull,
         /// <summary>The write primitive refused the notes (a read-only row, a side
         /// not on the transaction, bad line notes, a tag set grown past the limit);
@@ -363,7 +380,9 @@ public sealed class TransactionsRepository
             ? null
             : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
-        // A merged-away header is not in the ledger to a write by id (MergedAway).
+        // A merged-away header is not in the ledger to a write by id (MergedAway). A row an
+        // in-kind conversion locks is refused (InKindLinks).
+        await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
         var header = await _db.TxnHeaders.AsNoTracking().NotMergedAway()
             .Where(h => h.Id == headerId && h.LedgerId == ledgerId)
             .Select(h => new { h.Action })
@@ -399,6 +418,13 @@ public sealed class TransactionsRepository
         if (dryRun)
             return new(RecategorizeResult.Ok, categoryLeg.Name, newCat.Name);
 
+        // The real leg stays as it is; the category leg moves to the new category at the
+        // real leg's amount negated (RecategorizeRule, ADR-0119). Stated from this
+        // writer's intent, not from the edit it builds.
+        var guard = await _db.BeginBalanceGuardAsync(write!, ledgerId, BalanceWriter.Recategorize,
+                BalanceEffect.Replace(headerId, new RecategorizeRule(newCategoryId)), cancellationToken)
+            .ConfigureAwait(false);
+
         // Reuse the canonical bank-transaction edit: keep the single posting (matched
         // by its source-side leg id) with its counterparty repointed to the new
         // category. PatchAsync owns the reshape + the derived-state recompute. A
@@ -423,6 +449,7 @@ public sealed class TransactionsRepository
         if (patch.Result != PatchResult.Ok)
             return new(RecategorizeResult.ApplyFailed, categoryLeg.Name, newCat.Name);
 
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(RecategorizeResult.Ok, categoryLeg.Name, newCat.Name);
     }
@@ -458,7 +485,9 @@ public sealed class TransactionsRepository
             ? null
             : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
-        // A merged-away header is not in the ledger to a write by id (MergedAway).
+        // A merged-away header is not in the ledger to a write by id (MergedAway). A row an
+        // in-kind conversion locks is refused (InKindLinks).
+        await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
         var header = await _db.TxnHeaders.AsNoTracking().NotMergedAway()
             .Where(h => h.Id == headerId && h.LedgerId == ledgerId)
             .Select(h => new { h.Action })
@@ -543,6 +572,14 @@ public sealed class TransactionsRepository
         if (dryRun)
             return new(SplitPostingRecategorizeResult.Ok, moved, fromName, toCat.Name);
 
+        // Every line on fromCategory moves to toCategory; every leg on the source account
+        // stays as it is (SplitRecategorizeRule, ADR-0119), stated from this writer's
+        // intent, not from the edit it builds.
+        var guard = await _db.BeginBalanceGuardAsync(write!, ledgerId, BalanceWriter.SplitPostingRecategorize,
+                BalanceEffect.Replace(headerId, new SplitRecategorizeRule(sourceAccountId, fromCategoryId, toCategoryId)),
+                cancellationToken)
+            .ConfigureAwait(false);
+
         // A repoint (see RecategorizeAsync): the moved legs keep their notes, and
         // ownership follows them only if the owner had no other leg.
         var patch = await PatchCoreAsync(ledgerId, headerId, new PatchTransactionRequest
@@ -556,6 +593,7 @@ public sealed class TransactionsRepository
         if (patch.Result != PatchResult.Ok)
             return new(SplitPostingRecategorizeResult.ApplyFailed, moved, fromName, toCat.Name);
 
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(SplitPostingRecategorizeResult.Ok, moved, fromName, toCat.Name);
     }
@@ -567,6 +605,14 @@ public sealed class TransactionsRepository
     /// and the bulk goes on to the next.
     /// </summary>
     public const string LedgerWriteBusyReject = Errors.BusinessError.Codes.LedgerWriteBusy;
+
+    /// <summary>The reject reason of a header a bulk recategorize could not move because the
+    /// balance guard refused it (ADR-0119): the refusal's own code. It wrote nothing.</summary>
+    public const string BalanceGuardReject = Errors.BusinessError.Codes.BalanceGuardRefused;
+
+    /// <summary>The reject reason of a header a bulk recategorize did not move because an
+    /// in-kind conversion locks it (InKindLinks): the lock's own code. It wrote nothing.</summary>
+    public const string InKindLockedReject = Errors.BusinessError.Codes.InKindRowLocked;
 
     public enum BulkSplitPostingResult { Ok, TargetNotInLedger, NoHeaders }
 
@@ -622,6 +668,24 @@ public sealed class TransactionsRepository
                 // rejected, as any header that could not be moved is.
                 _db.ChangeTracker.Clear();
                 rejects.Add(new(headerId, LedgerWriteBusyReject));
+                continue;
+            }
+            catch (BalanceGuardViolation refusal)
+            {
+                // The balance guard refused this header's move (ADR-0119): it rolled back and
+                // wrote nothing, and is rejected; the headers already moved passed their own.
+                // A refusal is a defect, logged once here as everywhere else.
+                Errors.BalanceGuardExceptionHandler.Log(_logger, refusal);
+                _db.ChangeTracker.Clear();
+                rejects.Add(new(headerId, BalanceGuardReject));
+                continue;
+            }
+            catch (InKindLockedException)
+            {
+                // An in-kind conversion locks this header (InKindLinks): it wrote nothing,
+                // and is rejected with the lock's own code.
+                _db.ChangeTracker.Clear();
+                rejects.Add(new(headerId, InKindLockedReject));
                 continue;
             }
             switch (r.Result)
@@ -702,6 +766,21 @@ public sealed class TransactionsRepository
                 rejects.Add(new(headerId, LedgerWriteBusyReject));
                 continue;
             }
+            catch (BalanceGuardViolation refusal)
+            {
+                // As in the split-posting bulk: refused by the balance guard, rolled back, logged.
+                Errors.BalanceGuardExceptionHandler.Log(_logger, refusal);
+                _db.ChangeTracker.Clear();
+                rejects.Add(new(headerId, BalanceGuardReject));
+                continue;
+            }
+            catch (InKindLockedException)
+            {
+                // As in the split-posting bulk: locked by an in-kind conversion.
+                _db.ChangeTracker.Clear();
+                rejects.Add(new(headerId, InKindLockedReject));
+                continue;
+            }
             switch (r.Result)
             {
                 case RecategorizeResult.Ok: recategorized++; break;
@@ -778,7 +857,15 @@ public sealed class TransactionsRepository
         // Header-in-ledger guard for the WHOLE batch (RLS also scopes the query to the
         // caller's ledgers, so a foreign header simply doesn't resolve here). Any id
         // that doesn't resolve → reject the batch, tag nothing. A merged-away header does
-        // not resolve either: it is reported as an unknown id (MergedAway).
+        // not resolve either: it is reported as an unknown id (MergedAway). A row an in-kind
+        // conversion locks refuses the batch (InKindLinks; the transfer itself takes tags).
+        // Under the ledger write lock, which a convert also takes, so the check and the write
+        // see the same conversions: a convert cannot hide and link a row between them. A dry
+        // run writes nothing and takes no lock.
+        await using var write = dryRun
+            ? null
+            : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        await InKindLinks.RefuseLockedAsync(_db, ids, correctionAllowed: false, cancellationToken).ConfigureAwait(false);
         var headers = await _db.TxnHeaders.NotMergedAway()
             .Where(h => h.LedgerId == ledgerId && ids.Contains(h.Id))
             .ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -786,9 +873,6 @@ public sealed class TransactionsRepository
         var unknown = ids.Where(id => !foundSet.Contains(id)).ToList();
         if (unknown.Count > 0)
             return new(SetTagsResult.HeadersNotInLedger, 0, requested, unknown, []);
-
-        await using var transaction = await _db.Database
-            .BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
 
         // Resolve ONCE for the batch; names that share a key are one tag, reported
         // under the first spelling given.
@@ -823,7 +907,7 @@ public sealed class TransactionsRepository
         await AnnotationWriter.ApplyManyAsync(_db, planned, cancellationToken).ConfigureAwait(false);
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(SetTagsResult.Ok, ids.Count, names, [], placements);
     }
 
@@ -1170,6 +1254,12 @@ public sealed class TransactionsRepository
                 && !rv.IsHidden
                 && rv.PostedAt >= windowStart
                 && rv.PostedAt <= windowEnd
+                // No row an in-kind conversion names is a merge's winner, so none is
+                // offered as one (InKindLinks; the merge's own gate refuses it too).
+                && !_db.InKindConversionOriginals.Any(o => o.HeaderId == rv.HeaderId)
+                && !_db.InKindConversions.Any(c => c.TransferHeaderId == rv.HeaderId
+                                                   || c.SourceCorrectionHeaderId == rv.HeaderId
+                                                   || c.DestinationCorrectionHeaderId == rv.HeaderId)
             // Group the source-account legs per header; HAVING enforces
             // the effective amount match.
             group rv by new { rv.HeaderId, rv.PostedAt } into g
@@ -1321,7 +1411,10 @@ public sealed class TransactionsRepository
         //
         // A merged-away header is not in the ledger to an edit, an approve or a
         // recategorize (MergedAway). The merge reads it as it is: its own gate below
-        // refuses a tombstone at either end, as merge-source-invalid.
+        // refuses a tombstone at either end, as merge-source-invalid. A row an in-kind
+        // conversion locks is refused to every one of them, in the lock's words
+        // (InKindLinks).
+        await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
         var headers = request.MergeFromHeaderId is null ? _db.TxnHeaders.NotMergedAway() : _db.TxnHeaders;
         var header = await headers
             .FirstOrDefaultAsync(h => h.Id == headerId && h.LedgerId == ledgerId,
@@ -1335,13 +1428,12 @@ public sealed class TransactionsRepository
         // caller can route the user there.
         if (header.Action is not null) return PatchResult.HeaderNotBankShape;
 
-        // Migration 230 — the header fields now clear on an explicit null, but
-        // both date columns are NOT NULL (transacted_at since mig 189, whose
-        // "no distinct tax date" is the posted date, not a null). Naming one
-        // and setting it null is therefore a request the schema cannot honour;
-        // say so instead of ignoring the field.
-        if ((request.HasPostedAt && request.PostedAt is null)
-            || (request.HasTransactedAt && request.TransactedAt is null))
+        // Migration 230 — the header fields clear on an explicit null. posted_at
+        // is NOT NULL, so naming it and setting it null is a request the schema
+        // cannot honour; say so instead of ignoring the field. transacted_at is
+        // nullable since mig 305 (NULL = not entered), so its explicit null is a
+        // clear, decided below.
+        if (request.HasPostedAt && request.PostedAt is null)
         {
             return PatchResult.HeaderDateNull;
         }
@@ -1350,12 +1442,21 @@ public sealed class TransactionsRepository
         // editor sends midnight UTC of the picked day, and assigning it would
         // overwrite a feed row's time of day on a save that never touched the
         // date. Decided here, against the stored row, so an unchanged date
-        // neither writes nor, on its own, captures originals.
+        // neither writes nor, on its own, captures originals. The tax date has
+        // a third state: an explicit null clears an entered value, and clearing
+        // a row that holds none is not an edit either.
         var dates = new HeaderDateEdit(
             request.HasPostedAt && HeaderDates.Changes(header.PostedAt, request.PostedAt!.Value)
                 ? request.PostedAt!.Value : null,
-            request.HasTransactedAt && HeaderDates.Changes(header.TransactedAt, request.TransactedAt!.Value)
-                ? request.TransactedAt!.Value : null);
+            !request.HasTransactedAt
+                ? TaxDateEdit.Unchanged
+                : request.TransactedAt is { } requestedTransactedAt
+                    ? HeaderDates.Changes(header.TransactedAt, requestedTransactedAt)
+                        ? TaxDateEdit.Set(requestedTransactedAt)
+                        : TaxDateEdit.Unchanged
+                    : header.TransactedAt is null
+                        ? TaxDateEdit.Unchanged
+                        : TaxDateEdit.Clear);
 
         PostingsReshapePlan? postingsPlan = null;
         if (request.Postings is { } postings)
@@ -1422,7 +1523,10 @@ public sealed class TransactionsRepository
             if (sourceId == headerId)
                 return PatchResult.MergeSourceInvalid;
 
-            mergeSource = await _db.TxnHeaders
+            // A row an in-kind conversion names, in any role, is no merge's winner: the
+            // merge would restamp its date or fold cash into it, and the conversion's rows
+            // stay as it wrote them (InKindLinks).
+            mergeSource = await _db.TxnHeaders.NotInKindLinked(_db)
                 .FirstOrDefaultAsync(h => h.Id == sourceId && h.LedgerId == ledgerId,
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -1483,6 +1587,33 @@ public sealed class TransactionsRepository
                     return new PatchOutcome(PatchResult.NotesRefused, notesPlan.Violations[0]);
             }
         }
+
+        // The header's legs become what the bank edit's contract gives for this request
+        // (BankPatchRule); a merge also takes the editor row out of every live sum and moves
+        // the winner, unchanged, to its date (ADR-0119). Inside a recategorize's guard, that
+        // guard covers it.
+        //
+        // A merge's winner may be an investment row: its legs of shares move to the loser's
+        // date, so the later transfers out of those positions, from the earlier of its two
+        // places on, are re-planned after the merge, and so is the winner itself when it is
+        // a transfer of shares, whose own plan its new place changes (ADR-0119 D13). A bank
+        // edit holds no shares: its set is empty.
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                mergeSource is null
+                    ? []
+                    : [
+                        .. await WalkPlaces.OfHeadersAsync(_db, [headerId, mergeSource.Id], comingBack: false, cancellationToken).ConfigureAwait(false),
+                        .. await WalkPlaces.OfHeaderMovedToAsync(_db, mergeSource.Id, request.PostedAt ?? header.PostedAt, cancellationToken).ConfigureAwait(false),
+                    ],
+                [headerId], mergeSource?.Action == LedgerActions.TransferShares ? [mergeSource.Id] : null, cancellationToken)
+            .ConfigureAwait(false);
+        var effect = BalanceEffect.Replace(headerId, new BankPatchRule(request)) + later.Effect;
+        if (mergeSource is not null)
+            effect += BalanceEffect.NotLive(headerId)
+                      + BalanceEffect.MovesTo(mergeSource.Id, request.PostedAt ?? header.PostedAt);
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId,
+                mergeSource is null ? BalanceWriter.BankPatch : BalanceWriter.BankMerge, effect, cancellationToken)
+            .ConfigureAwait(false);
 
         // ---- APPLY ---------------------------------------------------
         // From here on, no early returns. Each concern only pushes
@@ -1598,6 +1729,9 @@ public sealed class TransactionsRepository
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } replanRefused)
+            throw LaterTransfers.Refused(replanRefused);
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return PatchResult.Ok;
     }
@@ -1774,6 +1908,7 @@ public sealed class TransactionsRepository
         // A leg repointed from a category register to an account in another currency is
         // a relabel (ADR-0114 D13): the category's figure is kept, and the account's leg
         // mirrors it, read in that account's currency.
+        var repointed = new List<Guid>();
         for (var i = 0; i < plan.Items.Count; i++)
         {
             var item = plan.Items[i];
@@ -1785,6 +1920,7 @@ public sealed class TransactionsRepository
                 keep.PostingIndex = i;
                 keep.Amount = amounts.Source;
                 counter.PostingIndex = i;
+                if (counter.AccountId != item.CounterpartyAccountId) repointed.Add(counter.Id);
                 counter.AccountId = item.CounterpartyAccountId;
                 counter.Amount = amounts.Counterparty;
             }
@@ -1793,16 +1929,42 @@ public sealed class TransactionsRepository
                 AddPostingLegs(plan.HeaderId, plan.LedgerId, plan.SourceAccountId, item, amounts, postingIndex: i);
             }
         }
+
+        // A leg that changes account leaves its reconciliation status behind (ADR-0082
+        // amendment): a status is the account's own statement about the leg, so it is not
+        // carried onto a category, which holds none, or onto an account that never
+        // reconciled it.
+        if (repointed.Count > 0)
+        {
+            _db.TxnLegRecon.RemoveRange(await _db.TxnLegRecon
+                .Where(r => repointed.Contains(r.LegId))
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false));
+        }
         // Memos and tags are not touched here: a kept leg keeps its own, and the
         // write primitive's plan, applied after this, places every value.
     }
 
     /// <summary>
     /// The header dates a PATCH actually changes, decided against the stored row
-    /// by <see cref="HeaderDates"/>: null where the request omitted the date or
-    /// sent one on the stored day.
+    /// by <see cref="HeaderDates"/>: <see cref="PostedAt"/> is null where the
+    /// request omitted the date or sent one on the stored day;
+    /// <see cref="TransactedAt"/> says whether the entered tax date is left
+    /// alone, set, or cleared to NULL.
     /// </summary>
-    private sealed record HeaderDateEdit(DateTime? PostedAt, DateTime? TransactedAt);
+    private sealed record HeaderDateEdit(DateTime? PostedAt, TaxDateEdit TransactedAt);
+
+    /// <summary>
+    /// What a PATCH does to the entered tax date (ADR-0116): leave it, set it to
+    /// a value on another day than the stored one (or onto a row with none), or
+    /// clear an entered value to NULL (not entered).
+    /// </summary>
+    private sealed record TaxDateEdit(bool IsEdit, DateTime? Value)
+    {
+        public static readonly TaxDateEdit Unchanged = new(false, null);
+        public static readonly TaxDateEdit Clear = new(true, null);
+        public static TaxDateEdit Set(DateTime value) => new(true, value);
+    }
 
     /// <summary>
     /// Did the request CARRY any header field? Presence, not nullness
@@ -1815,7 +1977,7 @@ public sealed class TransactionsRepository
         r.HasPayee
         || r.HasCheckNumber
         || dates.PostedAt is not null
-        || dates.TransactedAt is not null;
+        || dates.TransactedAt.IsEdit;
 
     /// <summary>
     /// Apply the header fields the request CARRIED to the canonical row,
@@ -1839,7 +2001,13 @@ public sealed class TransactionsRepository
     /// state a time of day: a date on the stored day is the editor's
     /// representation of "unchanged", not a value the user typed, so
     /// <paramref name="dates"/> carries only the dates that change the day
-    /// (<see cref="HeaderDates"/>).</para>
+    /// (<see cref="HeaderDates"/>). The tax date is stored as entered, NULL
+    /// meaning not entered (ADR-0116): a carried date onto a NULL row is an
+    /// entry, and a carried null clears an entered value; a null onto a NULL
+    /// row is not an edit and captures nothing on its own. That holds only
+    /// because the editors send null for a blank tax-date field, never the
+    /// posted date: the server cannot tell an echoed posted date from a typed
+    /// one.</para>
     ///
     /// <para>This is the same helper the investment path calls, which is the
     /// point: one capture rule, not two that agree today.</para>
@@ -1860,7 +2028,9 @@ public sealed class TransactionsRepository
         if (r.HasCheckNumber) header.CheckNumber = HeaderText.Normalize(r.CheckNumber);
         // Null where the request omitted the date or sent the stored day.
         if (dates.PostedAt is { } postedAt) header.PostedAt = postedAt;
-        if (dates.TransactedAt is { } transactedAt) header.TransactedAt = transactedAt;
+        // A posted-date move never touches the tax date: an entered one stays put,
+        // and a not-entered one follows posted_at through the implied rule.
+        if (dates.TransactedAt.IsEdit) header.TransactedAt = dates.TransactedAt.Value;
     }
 
     /// <summary>
@@ -1932,6 +2102,9 @@ public sealed class TransactionsRepository
     {
         Ok,
         HeaderNotFound,
+        /// <summary>The account is a category or a holdings account, which is never
+        /// reconciled (ADR-0082): a 422.</summary>
+        AccountNotReconcilable,
     }
 
     /// <summary>
@@ -1959,8 +2132,28 @@ public sealed class TransactionsRepository
         Guid currentUserId,
         CancellationToken cancellationToken = default)
     {
+        // The ledger write lock (migration 275), first, as every writer of a transaction's
+        // money takes it (ADR-0119): a cleared status is in the balance guard's cleared
+        // sums, so it is set where no other write to the ledger can land between the
+        // guard's two reads.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+
+        // Only a real account is reconciled (ADR-0082): a category holds no money of its own,
+        // and a holdings account is its brokerage's.
+        var account = await _db.Accounts.AsNoTracking()
+            .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
+            .Select(a => new { a.AccountType, IsHoldings = _db.Accounts.Any(b => b.HoldingsAccountId == a.Id) })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (account is null) return SetReconStatusResult.HeaderNotFound;
+        if (account.AccountType == "category" || account.IsHoldings) return SetReconStatusResult.AccountNotReconcilable;
+
         // A merged-away header has no leg to set, as an id that does not exist has none
-        // (MergedAway).
+        // (MergedAway). An original an in-kind conversion hid is refused: it is locked until
+        // the conversion is undone. A correction's status is its account's to set
+        // (InKindLinks).
+        await InKindLinks.RefuseLockedAsync(_db, [headerId], correctionAllowed: true, cancellationToken).ConfigureAwait(false);
         var live = _db.TxnHeaders.NotMergedAway();
         var legIds = await _db.TxnLegs
             .Where(l => l.HeaderId == headerId
@@ -1973,6 +2166,12 @@ public sealed class TransactionsRepository
         if (legIds.Count == 0)
             return SetReconStatusResult.HeaderNotFound;
 
+        // The account's cleared sum on the header's day moves by each of its legs that enters
+        // or leaves cleared; nothing else moves (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.ReconStatusSet,
+                BalanceEffect.SetRecon(accountId, [headerId], newStatus), cancellationToken)
+            .ConfigureAwait(false);
+
         foreach (var legId in legIds)
         {
             await UpsertLegReconAsync(
@@ -1980,6 +2179,8 @@ public sealed class TransactionsRepository
                 .ConfigureAwait(false);
         }
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return SetReconStatusResult.Ok;
     }
 
@@ -2074,8 +2275,10 @@ public sealed class TransactionsRepository
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
 
-        // A merged-away header is not found (MergedAway). Deleting a winner still
-        // un-merges its losers below.
+        // A merged-away header is not found (MergedAway). A row an in-kind conversion locks
+        // is refused (InKindLinks): deleting its transfer is the undo. Deleting a winner
+        // still un-merges its losers below.
+        await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
         var header = await _db.TxnHeaders.NotMergedAway()
             .FirstOrDefaultAsync(
                 h => h.Id == headerId && h.LedgerId == ledgerId,
@@ -2087,6 +2290,24 @@ public sealed class TransactionsRepository
         // to /investment-transactions.
         if (header.Action is not null)
             return DeleteOutcome.HeaderNotBankShape;
+
+        // A bank row holds no shares, but a row merged into it may: an imported row edited
+        // into a trade while it awaited review, which an investment merge folds into any
+        // settled row. A hard delete brings it back to its place, so the later transfers out
+        // of its positions are re-planned after the delete, and it is judged itself when it
+        // is a transfer of shares (ADR-0119 D13). A soft hide leaves its losers merged.
+        var returning = await WalkPlaces.LosersAsync(_db, header.DeletesOutright() ? [headerId] : [], cancellationToken)
+            .ConfigureAwait(false);
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                await WalkPlaces.OfHeadersAsync(_db, returning, comingBack: true, cancellationToken).ConfigureAwait(false),
+                [headerId], returning, cancellationToken)
+            .ConfigureAwait(false);
+
+        // The row leaves every live sum; a hard delete of a merge winner brings its losers
+        // back on their own day (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.BankDelete,
+                BalanceEffect.NotLive(headerId) + BalanceEffect.Losers(headerId) + later.Effect, cancellationToken)
+            .ConfigureAwait(false);
 
         // A REMINDER OCCURRENCE IS NEVER HARD-DELETED, even though it has no
         // external_id.
@@ -2110,6 +2331,9 @@ public sealed class TransactionsRepository
             await MergeLosers.TrackAsync(_db, [header.Id], cancellationToken).ConfigureAwait(false);
             _db.TxnHeaders.Remove(header);
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+                throw LaterTransfers.Refused(refused);
+            await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             return DeleteOutcome.HardDeleted;
         }
@@ -2121,6 +2345,9 @@ public sealed class TransactionsRepository
         header.IsHidden = true;
         header.NeedsReview = false;
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } hiddenRefused)
+            throw LaterTransfers.Refused(hiddenRefused);
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return DeleteOutcome.SoftHidden;
     }

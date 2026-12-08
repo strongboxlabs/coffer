@@ -22,6 +22,9 @@ export interface SecuritySummary {
     /** The currency `latestPrice` is in, and so the amount beside it (the price
      *  times `totalQuantity`), by the detail's rule (`SecurityDetail.priceCurrencyCode`). */
     priceCurrencyCode: string;
+    /** The most decimal places a typed share count of this security may carry, 0 to 12
+     *  (ADR-0120). The trade editor refuses a typed count with more. */
+    shareDecimals: number;
 }
 
 /**
@@ -94,6 +97,11 @@ export interface SecurityDetail {
     /** Why `unrealizedGain` is null when a rate is missing: the value's and the basis's
      *  missing rates. Empty otherwise. */
     unrealizedGainRateUnavailable: RateUnavailable[];
+    /** The most decimal places a typed share count may carry, 0 to 12 (ADR-0120). */
+    shareDecimals: number;
+    /** A trade leg of this security sits on a live Moneydance-import row: Check
+     *  consistency judges those trades at `shareDecimals` (ADR-0084 D7). */
+    hasMoneydanceImportedTrades: boolean;
 }
 
 export interface SecurityPricePoint {
@@ -115,6 +123,9 @@ export interface CreateSecurityRequest {
     autoPrice?: boolean;
     /** ADR-0054 D2: is quoteSymbol a public ticker (defaults true)? */
     quoteSymbolPublic?: boolean;
+    /** ADR-0120: the most decimal places a typed share count may carry, a whole
+     *  number from 0 to 12 (defaults to 4 server-side). */
+    shareDecimals?: number;
 }
 
 /** Body of `PATCH /api/ledgers/{lid}/securities/{sid}`. Every field is
@@ -133,6 +144,8 @@ export interface PatchSecurityRequest {
     autoPrice?: boolean | null;
     /** ADR-0054 D2: null = leave alone. false requires a quote symbol. */
     quoteSymbolPublic?: boolean | null;
+    /** ADR-0120: null = leave alone; otherwise a whole number from 0 to 12. */
+    shareDecimals?: number | null;
     // Rich classification (ADR-0067): omit = leave alone; '' clears (→ null).
     vehicleType?: string;
     region?: string;
@@ -240,3 +253,40 @@ export const SECURITY_ASSET_CLASSES = [
     'real_assets',
     'alternative',
 ] as const;
+
+/** One open lot of a position, in its brokerage's currency (GET .../securities/{sid}/holdings). */
+export interface SecurityHoldingLot {
+    /** `yyyy-MM-dd`. */
+    acquiredOn: string;
+    quantity: number;
+    unitCost: number;
+    cost: number;
+    value: number | null;
+    unrealizedGain: number | null;
+    /** Long after more than a year held. */
+    term: 'Long' | 'Short';
+}
+
+/** A brokerage's position in the security today, in the brokerage's own currency. */
+export interface SecurityHolding {
+    accountId: string;
+    accountName: string;
+    currencyCode: string;
+    quantity: number;
+    costBasis: number;
+    value: number | null;
+    unrealizedGain: number | null;
+    lots: readonly SecurityHoldingLot[];
+    rateUnavailable?: readonly RateUnavailable[];
+}
+
+/** Where a security is held today; the total is in the reporting currency. */
+export interface SecurityHoldings {
+    accounts: readonly SecurityHolding[];
+    totalQuantity: number;
+    totalCostBasis: number | null;
+    totalValue: number | null;
+    totalUnrealizedGain: number | null;
+    currencyCode: string;
+    rateUnavailable?: readonly RateUnavailable[];
+}

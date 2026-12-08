@@ -40,9 +40,11 @@ vi.mock('@/routes/ledgers/TxnRowEdit', () => ({
             postings: { counterpartyAccountId: string; amount: number; legMemo: string | null }[];
             payee: string | null; memo: string | null; checkNumber: string | null; postedAt: string;
         }) => void;
+        taxDate?: boolean;
     }) => (
         <button
             data-testid="bank-editor-save"
+            data-tax-date={String(props.taxDate ?? true)}
             onClick={() => props.onSaveCreate({
                 sourceAccountId: 'acct-bank',
                 postings: [{ counterpartyAccountId: 'cat-1', amount: -50, legMemo: null }],
@@ -57,9 +59,11 @@ vi.mock('@/routes/ledgers/TxnRowEdit', () => ({
 vi.mock('@/routes/ledgers/investment-edit/InvestmentTxnRowEdit', () => ({
     InvestmentTxnRowEdit: (props: {
         mode: { onSubmit: (req: { brokerageAccountId: string; action: string; postedAt: string }) => void };
+        taxDate?: boolean;
     }) => (
         <button
             data-testid="inv-editor-save"
+            data-tax-date={String(props.taxDate ?? true)}
             onClick={() => props.mode.onSubmit({
                 brokerageAccountId: 'acct-inv', action: 'buy', postedAt: '2026-07-01',
             })}
@@ -175,6 +179,15 @@ describe('ReminderEditorDialog', () => {
         expect(await screen.findByTestId('bank-editor-save')).toBeInTheDocument();
         expect(screen.getByTestId('recurrence-builder')).toBeInTheDocument();
         expect(screen.getByText('Checking')).toBeInTheDocument();
+    });
+
+    it('hides the Tax date field in both series editors: a template carries none', async () => {
+        renderDialog();
+        await userEvent.click(await screen.findByTestId('pick-bank'));
+        expect(await screen.findByTestId('bank-editor-save')).toHaveAttribute('data-tax-date', 'false');
+
+        await userEvent.click(screen.getByTestId('pick-inv'));
+        expect(await screen.findByTestId('inv-editor-save')).toHaveAttribute('data-tax-date', 'false');
     });
 
     it('create bank save: maps editor body + schedule into createReminderBank and fires onSaved', async () => {

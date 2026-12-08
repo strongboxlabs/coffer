@@ -1,6 +1,6 @@
 # 0090 — Ledger management is not a system option, and breadcrumbs are not navigation
 
-* Status: Accepted
+* Status: Accepted (amended 2026-11-25 with [ADR-0083](0083-multi-user-management-invites.md): the rail's last-viewed fallback holds only while the ledger list still offers that ledger)
 * Date: 2026-08-03
 * Relates: [ADR-0021](0021-ui-layout-and-principles.md) (sidebar shell + UI principles), [ADR-0060](0060-whole-db-backup-and-admin-role.md) (`/system`), [ADR-0069](0069-category-management-surface.md) (nav-swap amendment — tabs as URL state), [ADR-0088](0088-setup-asks-one-question.md) (the hub is the post-setup home)
 
@@ -84,6 +84,11 @@ surfaces. That is a deliberate trade-off — a stable rail over a strictly hones
 one — and it was made before this ADR. **The rail is left exactly as it was.**
 Both problems that matter here (no first-class entry, nonsense breadcrumb) are
 fixable without touching it.
+
+*(Amended 2026-11-25, [ADR-0083](0083-multi-user-management-invites.md).)* The last-viewed
+fallback holds only while the ledger list still offers that ledger: after the reader deletes
+a ledger or removes themselves from it, the rail moves to the first visible ledger instead of
+naming one it can no longer open.
 
 ## Consequences
 

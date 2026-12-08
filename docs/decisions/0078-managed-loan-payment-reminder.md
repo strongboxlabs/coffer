@@ -3,7 +3,8 @@
 Status: Accepted; D2 amended 2026-11-14 and D3 2026-11-16 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (D2: setup and
 fire are refused when the paying account or a real escrow account is in another currency
 than the loan's; D3: the payment rounds up to one minor unit of the loan's currency, and
-the split rounds at its places)
+the split rounds at its places); D3 amended 2026-11-24 by [ADR-0085](0085-reporting-ignores-is-active.md) (owed stays
+the register's running balance: the opening-balance arrival rule the net-worth history applies is not applied to the split)
 Date: 2026-07-16
 Relates: [ADR-0047](0047-reminders-recurring-transactions.md), [ADR-0050](0050-account-editor-and-loan-amortization.md), [ADR-0034](0034-header-walk-running-balance.md), [ADR-0037](0037-snapshots-and-backups.md)
 
@@ -79,7 +80,12 @@ payment, posted after it, takes the next `seq` and so follows it; a row after th
 payment's `posted_at` (a later date, or a later time on its day) does not. The read is
 `account_balance_as_of_instants` at the payment's `posted_at` (`posted_at <= as_of`,
 ties included), the as-of balance the net-worth history uses, so it honors merges and
-overrides like every running balance (D3). The payment's `posted_at` is the occurrence
+overrides like every running balance (D3). *(Amended 2026-11-24, [ADR-0085](0085-reporting-ignores-is-active.md): the
+net-worth history now applies the opening-balance arrival rule on top of that read, and
+leaves an account out of a point before the end of today at which its dated non-zero
+opening balance has not arrived. The split deliberately does not: the register's running
+balance starts from the opening balance whatever `opened_on` says (`balance_walk`, migration 277), so a payment dated
+before the start date stands on it there, and "owed" stays that running balance.)* The payment's `posted_at` is the occurrence
 date at midnight UTC, the same instant the fire stamps on the row.
 - **Decided: an adjusted fire is priced at the date it posts, not the occurrence's.**
   `/fire/bank` takes an optional posted date; when it differs from the occurrence date,

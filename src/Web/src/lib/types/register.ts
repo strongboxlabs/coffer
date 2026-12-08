@@ -111,6 +111,8 @@ export interface RegisterRowBase extends RegisterRowNotes {
     payee: string | null;
     amount: number;
     postedAt: string;
+    /** The tax date AS ENTERED, the stored value; null = not entered. Never
+     *  the implied tax date (that is the posted date when this is null). */
     transactedAt: string | null;
     /** Normalized 3-state reconciliation vocabulary (migration 030). */
     status: ReconStatus;

@@ -84,7 +84,9 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         });
 
     /// <summary>A spend from <paramref name="bank"/> saved in <paramref name="db"/>'s
-    /// transaction, which the caller holds open.</summary>
+    /// transaction, which the caller holds open under a create's balance guard
+    /// (<see cref="TxnHeaderSeed.BeginCreateWriteAsync"/>): the writer joins it, and the
+    /// caller verifies and commits.</summary>
     private static async Task SpendInAsync(
         AppDbContext db, World w, Guid bank, Guid category, DateTime day, decimal amount, string payee)
     {
@@ -154,27 +156,12 @@ public sealed class RecomputeOverlapTests : DatabaseTest
                 p.Mismatches.Select(m => $"{m.Scope}: {m.Field} stored {m.Stored}, expected {m.Expected}")))));
     }
 
-    /// <summary>Block until the monitor's start pass has recorded a verdict for the ledger,
-    /// so the pass is not running while a test counts the sessions waiting on a lock.</summary>
-    private async Task WaitForStartPassAsync(Guid ledgerId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using (var db = Db.NewDbContext())
-            {
-                if (await db.LedgerEvents.AsNoTracking()
-                        .AnyAsync(e => e.LedgerId == ledgerId && ConsistencyVerdicts.VerdictKeys.Contains(e.EventKey)))
-                    return;
-            }
-            await Task.Delay(100);
-        }
-        Assert.Fail("The monitor's start pass never recorded a verdict for the ledger.");
-    }
-
     /// <summary>Wait until at least <paramref name="sessions"/> sessions of this test's
     /// database wait on a lock (only <paramref name="pid"/>'s when given), or
     /// <paramref name="running"/> is done. Asked as the superuser: the writes run as the app
-    /// role, whose sessions' wait events another role cannot read.</summary>
+    /// role, whose sessions' wait events another role cannot read. A test that counts all
+    /// waiters waits for the host's boot pass first (<see cref="ApiFactory.WaitForBootPassAsync"/>),
+    /// so the pass is not one of them.</summary>
     private async Task WaitForLockWaitersOrDoneAsync(int sessions, Task running, int? pid = null)
     {
         await using var probe = new NpgsqlConnection(Db.SuperuserConnectionString);
@@ -297,7 +284,7 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         var bank = await w.Ledger.AddBankAccountAsync("Checking");
         var category = await w.Ledger.AddCategoryAsync("Groceries");
         await w.Ledger.AddTransactionPairAsync(bank.Id, category.Id, -25m, ThirdDay);
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         // The bank account's stored balance rows, held so the repair waits at its delete.
         await using var holder = Db.NewDbContext();
@@ -337,10 +324,10 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         var bank = await w.Ledger.AddBankAccountAsync("Checking");
         var category = await w.Ledger.AddCategoryAsync("Groceries");
         await w.Ledger.AddTransactionPairAsync(bank.Id, category.Id, -25m, ThirdDay);
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         await using var first = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await first.Database.BeginTransactionAsync();
+        await using var held = await first.BeginCreateWriteAsync(w.Ledger.LedgerId);
         await SpendInAsync(first, w, bank.Id, category.Id, FirstDay, -10m, "Payee A");
 
         var saving = SpendAsync(w, bank.Id, category.Id, SecondDay, -5m, "Payee B");
@@ -368,10 +355,10 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         var bank = await w.Ledger.AddBankAccountAsync("Checking");
         var category = await w.Ledger.AddCategoryAsync("Groceries");
         await w.Ledger.AddTransactionPairAsync(bank.Id, category.Id, -25m, FirstDay);
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         await using var first = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await first.Database.BeginTransactionAsync();
+        await using var held = await first.BeginCreateWriteAsync(w.Ledger.LedgerId);
         await SpendInAsync(first, w, bank.Id, category.Id, SecondDay, -10m, "Payee A");
 
         var saving = SpendAsync(w, bank.Id, category.Id, ThirdDay, -5m, "Payee B");
@@ -409,7 +396,7 @@ public sealed class RecomputeOverlapTests : DatabaseTest
             Assert.Equal(1, await seed.RealizedGains.Where(g => g.LedgerId == w.Ledger.LedgerId)
                 .ExecuteUpdateAsync(s => s.SetProperty(g => g.RealizedGain, g => g.RealizedGain + 1m)));
         }
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         // The position's realized gains, held so the repair waits at its delete.
         await using var holder = Db.NewDbContext();
@@ -455,10 +442,10 @@ public sealed class RecomputeOverlapTests : DatabaseTest
             Assert.Equal(1, await seed.RealizedGains.Where(g => g.LedgerId == w.Ledger.LedgerId)
                 .ExecuteUpdateAsync(s => s.SetProperty(g => g.RealizedGain, g => g.RealizedGain + 1m)));
         }
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         await using var sale = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await sale.Database.BeginTransactionAsync();
+        await using var held = await sale.BeginTradeWriteAsync(w.Ledger.LedgerId);
         var sold = await new InvestmentTransactionsRepository(sale, TimeProvider.System)
             .CreateAsync(w.Ledger.LedgerId, Trade(brokerage, securityId, "sell", -2m, 13m, ThirdDay));
         Assert.Null(sold.Failure);
@@ -496,7 +483,7 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         {
             Assert.Equal(1, await seed.Holdings.Where(h => h.LedgerId == w.Ledger.LedgerId).ExecuteDeleteAsync());
         }
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         // The position's realized gains, held so the repair waits at its delete, after it
         // has created the holding.
@@ -538,7 +525,7 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         var brokerage = await BrokerageAsync(w, "Brokerage R");
         await TradedAsync(w, brokerage, securityId, "buy", 10m, 10m, FirstDay);
         await TradedAsync(w, brokerage, securityId, "sell", -3m, 12m, SecondDay);
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         // The position's realized gains, held so the flip's recompute waits at its delete.
         await using var holder = Db.NewDbContext();
@@ -581,10 +568,10 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         var brokerage = await BrokerageAsync(w, "Brokerage R");
         await TradedAsync(w, brokerage, securityId, "buy", 10m, 10m, FirstDay);
         await TradedAsync(w, brokerage, securityId, "sell", -3m, 12m, SecondDay);
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         await using var first = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await first.Database.BeginTransactionAsync();
+        await using var held = await first.BeginTradeWriteAsync(w.Ledger.LedgerId);
         var firstSale = await new InvestmentTransactionsRepository(first, TimeProvider.System)
             .CreateAsync(w.Ledger.LedgerId, Trade(brokerage, securityId, "sell", -3m, 13m, ThirdDay));
         Assert.Null(firstSale.Failure);

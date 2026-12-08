@@ -132,7 +132,7 @@ public sealed class ReturnsTwoAmountTransferTests : DatabaseTest
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-            ledger.LedgerId, accountId, fromUtc: null, toUtc: WindowEnd, nowUtc: WindowEnd);
+            ledger.LedgerId, accountId is { } one ? [one] : null, fromUtc: null, toUtc: WindowEnd, nowUtc: WindowEnd);
     }
 
     private static ContributionSourceTotals SourceOf(ReturnsResult r, string source) =>

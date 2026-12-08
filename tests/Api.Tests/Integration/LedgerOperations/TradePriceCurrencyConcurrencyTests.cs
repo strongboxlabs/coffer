@@ -81,6 +81,9 @@ public sealed class TradePriceCurrencyConcurrencyTests : DatabaseTest
         var factory = new ApiFactory(Db).WithoutDevAuth();
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
         client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={await ledger.IssueSessionCookieAsync()}");
+        // Some waits below count lock waiters across the database, with no pid to filter by
+        // (a trade sent over HTTP): the boot tick's consistency pass must be over first.
+        await factory.WaitForBootPassAsync();
         var world = new World(ledger, factory, client, Guid.Empty, securityId);
         world = world with { Brokerage = await BrokerageAsync(world, "Brokerage A") };
         if (buy) await BuyAsync(world, world.Brokerage, FirstDay, 10m);
@@ -329,7 +332,7 @@ public sealed class TradePriceCurrencyConcurrencyTests : DatabaseTest
 
         // The trade, held open: saved, its day re-derived in dollars, not committed.
         await using var trade = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await trade.Database.BeginTransactionAsync();
+        await using var held = await trade.BeginTradeWriteAsync(w.Ledger.LedgerId);
         var bought = await new InvestmentTransactionsRepository(trade, TimeProvider.System)
             .CreateAsync(w.Ledger.LedgerId, Buy(w, w.Brokerage, SecondDay, 12m));
         Assert.Null(bought.Failure);
@@ -498,7 +501,7 @@ public sealed class TradePriceCurrencyConcurrencyTests : DatabaseTest
 
         // A later buy on the same day, held open: the rule's pick once it commits.
         await using var trade = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await trade.Database.BeginTransactionAsync();
+        await using var held = await trade.BeginTradeWriteAsync(w.Ledger.LedgerId);
         var bought = await new InvestmentTransactionsRepository(trade, TimeProvider.System)
             .CreateAsync(w.Ledger.LedgerId, Buy(w, w.Brokerage, FirstDay, 12m));
         Assert.Null(bought.Failure);
@@ -630,7 +633,7 @@ public sealed class TradePriceCurrencyConcurrencyTests : DatabaseTest
         await DriftAsync(w.Brokerage, "EUR");
 
         await using var trade = Db.NewRequestDbContextAsUser(w.Ledger.UserId);
-        await using var held = await trade.Database.BeginTransactionAsync();
+        await using var held = await trade.BeginTradeWriteAsync(w.Ledger.LedgerId);
         var bought = await new InvestmentTransactionsRepository(trade, TimeProvider.System)
             .CreateAsync(w.Ledger.LedgerId, Buy(w, w.Brokerage, FirstDay, 10m));
         Assert.Null(bought.Failure);

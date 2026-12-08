@@ -133,6 +133,26 @@ describe('TaggedTransactionsPage', () => {
         expect(await screen.findByRole('link', { name: '—' })).toBeInTheDocument();
     });
 
+    it('draws a line with no status and no other side with nothing in their place', async () => {
+        // A brokerage's buy names no other side, as its register names none, and a category's
+        // leg between two categories has no clearing status. Neither is printed as a word: the
+        // Category cell is empty, as for any line with nothing on its other side, and the page
+        // draws no status of any kind.
+        fetchLines.mockResolvedValue(page([
+            line({
+                payee: 'Payee T', accountName: 'Brokerage A', counterpartyAccountId: null,
+                counterpartyAccountName: null, status: null, amount: -200,
+            }),
+        ]));
+        renderPage();
+
+        const row = (await screen.findByRole('link', { name: 'Payee T' })).closest('tr')!;
+        expect(within(row).getAllByRole('cell').map((c) => c.textContent)).toEqual([
+            formatLedgerDate('2026-03-05T00:00:00Z'), 'Brokerage A', 'Payee T', '', '', formatCurrency(-200, 'USD'),
+        ]);
+        expect(row.querySelector('[aria-label], [title]')).toBeNull();
+    });
+
     it('asks for the first page, fifty lines, with no filter', async () => {
         renderPage();
         await screen.findByRole('link', { name: 'Corner Cafe' });
@@ -151,12 +171,23 @@ describe('TaggedTransactionsPage', () => {
             LEDGER_ID, TAG_ID, { accountId: 'a2' }, { limit: 50, offset: 0 }));
     });
 
+    // The server matches what the register's search does (payee, memo, check number, the
+    // other side and the tags in play), so the box is the register's and says so.
+    it('names its search box as the register does, and says what it matches', async () => {
+        renderPage();
+        await screen.findByRole('link', { name: 'Corner Cafe' });
+
+        const box = screen.getByRole('searchbox', { name: 'Search transactions' });
+        expect(box).toHaveAttribute('placeholder', 'Search…');
+        expect(box).toHaveAccessibleDescription('Search payee, memo, check #, category, or tag');
+    });
+
     it('waits for a pause in typing before it searches', async () => {
         renderPage();
         await screen.findByRole('link', { name: 'Corner Cafe' });
         fetchLines.mockClear();
 
-        await userEvent.type(screen.getByRole('searchbox', { name: 'Search payee or memo' }), 'caf');
+        await userEvent.type(screen.getByRole('searchbox', { name: 'Search transactions' }), 'caf');
         // Three keystrokes, not three requests.
         expect(fetchLines).not.toHaveBeenCalled();
         await waitFor(() => expect(fetchLines).toHaveBeenCalledTimes(1));
@@ -266,6 +297,32 @@ describe('TaggedTransactionsPage', () => {
         // an error that flashes before the page learns the tag is gone.
         expect(fetchLines).toHaveBeenCalledTimes(linesReadBeforeTheMerge);
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('reads the saved reports and the rail\'s pins again after a merge here, since it repoints reports', async () => {
+        const target = tag({ id: 'other-tag', name: 'Travel', transactionCount: 9, usageCount: 9 });
+        vi.spyOn(apiModule, 'fetchTags').mockResolvedValue([target]);
+        vi.spyOn(apiModule, 'patchTag').mockRejectedValue(
+            new apiModule.ApiError(422, 'A tag with that name exists.', 'tag-name-exists'),
+        );
+        vi.spyOn(apiModule, 'mergeTag').mockResolvedValue({ transactionsRepointed: 3, savedReportsRepointed: 1 });
+        const { queryClient } = renderPage({ tags: [tag(), target] });
+        const invalidated = vi.spyOn(queryClient, 'invalidateQueries');
+        const keys = () => invalidated.mock.calls.map((c) => c[0]?.queryKey);
+
+        await userEvent.click(await screen.findByRole('button', { name: 'Edit tag…' }));
+        const edit = await screen.findByRole('dialog');
+        const name = within(edit).getByLabelText(/name/i);
+        await userEvent.clear(name);
+        await userEvent.type(name, 'Travel');
+        await userEvent.click(within(edit).getByRole('button', { name: /save/i }));
+        await userEvent.click(await within(edit).findByRole('button', { name: /Merge “Trip” into “Travel” instead/ }));
+        // Anchor: the refused rename refreshed nothing, so the check after the merge cannot pass early.
+        expect(keys()).toEqual([]);
+        await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /^merge$/i }));
+
+        expect(await screen.findByRole('status')).toHaveTextContent('Merged “Trip” into “Travel”');
+        expect(keys()).toEqual(expect.arrayContaining([['saved-reports', LEDGER_ID], ['report-pins', LEDGER_ID]]));
     });
 
     it('refreshes the home screen after the tag is renamed here, since its rows draw tags', async () => {

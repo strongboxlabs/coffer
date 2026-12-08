@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { describe, it, expect, beforeEach, onTestFinished, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { AccountCategoryPicker } from './AccountCategoryPicker';
@@ -74,6 +75,27 @@ describe('AccountCategoryPicker (tree-aware)', () => {
         await userEvent.type(input, 'Bills/Electricity{Enter}');
 
         expect(onChangeId).toHaveBeenCalledWith('elec');
+    });
+
+    // A child whose parent is not offered is listed at the top, under its parents' path,
+    // which gives way before its own name. The own name is the category's, never the
+    // path cut at its last "/": a name may hold one.
+    it('keeps a child\'s own name whole under its parents\' path, even when the name holds the separator', async () => {
+        render(
+            <AccountCategoryPicker
+                accounts={[cat('parent', 'Category A', null), cat('child', 'Part 1/Part 2', 'parent')]}
+                isEligible={(a) => a.id === 'child'}
+                valueId={null}
+                onChangeId={vi.fn()}
+                label="Category"
+                ariaLabel="Category"
+            />,
+        );
+        await userEvent.click(screen.getByRole('combobox', { name: 'Category' }));
+
+        const label = within(screen.getByRole('option')).getByTitle('Category A/Part 1/Part 2');
+        expect(within(label).getByText('Category A/')).toHaveClass('truncate');
+        expect(within(label).getByText('Part 1/Part 2')).toHaveClass('shrink-0');
     });
 });
 
@@ -495,5 +517,66 @@ describe('AccountCategoryPicker inside a dialog', () => {
         } finally {
             laidOut.mockRestore();
         }
+    });
+});
+
+describe('a press on the field', () => {
+    // A pick closes the list and leaves focus in the field, so the next value is one
+    // press away there, as it is when focus first arrives. The report's Filter takes
+    // several accounts and categories this way, one after another.
+    function Picking() {
+        const [valueId, setValueId] = useState<string | null>(null);
+        return (
+            <AccountCategoryPicker
+                accounts={CATS}
+                isEligible={isCategory}
+                valueId={valueId}
+                onChangeId={setValueId}
+                ariaLabel="Category"
+            />
+        );
+    }
+
+    it('opens the list after a pick closed it, focus still in the field', async () => {
+        const user = userEvent.setup();
+        render(<Picking />);
+        const input = screen.getByRole<HTMLInputElement>('combobox', { name: 'Category' });
+        await user.click(input);
+        await user.click(screen.getByRole('option', { name: 'Gas' }));
+        expect(input).toHaveFocus();
+        expect(input).toHaveValue('Auto/Gas');
+        expect(input).toHaveAttribute('aria-expanded', 'false');
+
+        await user.click(input);
+
+        expect(input).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.getByRole('listbox')).toBeInTheDocument();
+        // Opened as focus opens it: the pick's path, selected, so typing replaces it.
+        expect(input).toHaveValue('Auto/Gas');
+        expect([input.selectionStart, input.selectionEnd]).toEqual([0, 'Auto/Gas'.length]);
+    });
+
+    it('leaves an open list open, with what was typed in it', async () => {
+        const user = userEvent.setup();
+        render(<Picking />);
+        const input = screen.getByRole('combobox', { name: 'Category' });
+        await user.click(input);
+        await user.type(input, 'Bills/');
+
+        await user.click(input);
+
+        expect(screen.getByRole('listbox')).toBeInTheDocument();
+        expect(input).toHaveValue('Bills/');
+    });
+
+    it('opens nothing while the field is pending', async () => {
+        const user = userEvent.setup();
+        render(
+            <AccountCategoryPicker accounts={CATS} isEligible={isCategory} valueId="gas" onChangeId={vi.fn()} ariaLabel="Category" pending />,
+        );
+        const input = screen.getByRole('combobox', { name: 'Category' });
+        await user.click(input);
+        await user.click(input);
+        expect(screen.queryByRole('listbox')).toBeNull();
     });
 });

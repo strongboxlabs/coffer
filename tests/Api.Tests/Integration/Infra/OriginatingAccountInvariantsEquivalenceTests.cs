@@ -257,7 +257,8 @@ public sealed class OriginatingAccountInvariantsEquivalenceTests : DatabaseTest
     /// names, over the same grid: the upgrade and the import judge a ledger alike.
     /// </summary>
     /// <remarks>
-    /// Run on a database of its own at head, by re-running 263 over two grids. The
+    /// Run on a database of its own at head, by re-running 263 over two grids from
+    /// 0.145.0's migrations (<see cref="UpgradeRehearsal.StageBeforeGuarded"/>). The
     /// backfill before the assertion fills an owner wherever a header with legs has
     /// none, so the grids leave that one case out; every other header reaches the
     /// assertion as built, and the upgrade must refuse with the check's counts.
@@ -284,7 +285,10 @@ public sealed class OriginatingAccountInvariantsEquivalenceTests : DatabaseTest
                 connection);
             Assert.Equal(1, await forget.ExecuteNonQueryAsync());
         }
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => Task.Run(() => UpgradeRehearsal.RunStaged(cs, work)));
+        // 263 again over the grids, from 0.145.0's migrations: this release refuses to run a
+        // migration up to 266 on a database past it (ADR-0119).
+        var rerun = UpgradeRehearsal.StageBeforeGuarded(Directory.CreateTempSubdirectory("coffer-mig263-grid-rerun-").FullName);
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => Task.Run(() => UpgradeRehearsal.RunStaged(cs, rerun)));
 
         var message = string.Join(" || ", Chain(ex).Select(e => e.Message));
         Assert.Contains(string.Create(CultureInfo.InvariantCulture,
@@ -430,10 +434,10 @@ public sealed class OriginatingAccountInvariantsEquivalenceTests : DatabaseTest
                 var action = shape.Action is null ? "NULL" : $"'{shape.Action}'";
                 var ownerSql = owner is null ? "NULL" : $"'{ids[owner]}'";
                 sql.Append(CultureInfo.InvariantCulture, $"""
-                    INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at, created_at,
+                    INSERT INTO txn_headers (id, ledger_id, origin, posted_at, created_at,
                                              action, originating_account_id)
                     VALUES ('{header}', '{ledger.LedgerId}', 'manual', TIMESTAMPTZ '2026-03-02 12:00:00+00',
-                            TIMESTAMPTZ '2026-03-02 12:00:00+00', TIMESTAMPTZ '2026-03-02 12:00:00+00',
+                            TIMESTAMPTZ '2026-03-02 12:00:00+00',
                             {action}, {ownerSql});
 
                     """);

@@ -162,7 +162,7 @@ public static class CategoriesEndpoints
             AccountsRepository.MergeCategoryResult.Ok =>
                 Results.Ok(new MergeCategoryResponse(
                     outcome.TransactionsMoved, outcome.ChildrenReparented, request.DryRun,
-                    outcome.BudgetTargetsMoved, outcome.BudgetTargetsDropped)),
+                    outcome.BudgetTargetsMoved, outcome.BudgetTargetsDropped, outcome.SavedReportsRepointed)),
             AccountsRepository.MergeCategoryResult.SourceNotInLedger =>
                 BusinessError.Problem(BusinessError.Codes.AccountNotInLedger,
                     "Source category does not belong to this ledger."),

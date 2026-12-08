@@ -57,7 +57,7 @@ function seriesOf(scope: 'ledger' | 'account', name: string | null, id: string |
             benchmarkRateUnavailable: c.benchMissing ?? [],
         };
     });
-    return { scope, accountId: id, accountName: name, currencyCode: currency, points };
+    return { scope, accountIds: null, accountId: id, accountName: name, currencyCode: currency, points };
 }
 
 /** A ledger line with a benchmark beside it the whole way. */
@@ -101,7 +101,7 @@ const LIST: Benchmark[] = [
 function resultOf(series: ReturnsSeries[], benchmark: ReturnsBenchmark | null): ReturnsSeriesResult {
     return {
         from: '2026-01-01T00:00:00Z', to: '2026-06-30T00:00:00Z', interval: 'month', series, benchmark,
-        computedAt: '2026-07-01T00:00:00Z', engineVersion: 'test',
+        computedAt: '2026-07-01T00:00:00Z', engineVersion: 'test', summary: null,
     };
 }
 
@@ -176,6 +176,8 @@ const benchLine = (chart: HTMLElement) => [...chart.querySelectorAll('polyline')
 /** The legend entry that names `name`. */
 const legendEntry = (figure: Element, name: string) => [...figure.querySelectorAll('figcaption [data-legend-entry]')]
     .find((e) => e.textContent?.includes(name))!;
+/** A table row's cells in column order: the period end that heads the row, then its figures. */
+const cellsOf = (row: HTMLElement) => [within(row).getByRole('rowheader'), ...within(row).getAllByRole('cell')];
 
 describe('the Benchmark control', () => {
     it('lists None and the ledger’s benchmarks in their order, each with its currency, the pick marked', async () => {
@@ -332,17 +334,21 @@ describe('the Benchmark control', () => {
         renderReturns('kind=returns', resultOf([LEDGER_VS], null), {
             accounts: [...ACCOUNTS, BROKERAGE_C],
             benchmarks: [NO_RATE_INTO_CAD, LIST[2]!],
-            holdSeries: (q) => q.get('accountId') === 'acct-cad',
+            holdSeries: (q) => q.get('accountIds') === 'acct-cad',
         });
 
         // Settled on the ledger's line, in the reporting currency: VT is pickable.
         await screen.findByRole('img', { name: /Ledger time-weighted return index/ });
-        await screen.findByRole('option', { name: 'Brokerage C' });
         await user.click(screen.getByRole('button', { name: 'Benchmark: None' }));
         expect(screen.getByRole('option', { name: /Total World Fund \(VT\)/ })).not.toHaveAttribute('aria-disabled');
         await user.keyboard('{Escape}');
 
-        await user.selectOptions(screen.getByLabelText('Accounts'), 'acct-cad');
+        // The Filter's accounts (ADR-0118): Brokerage C alone.
+        await user.click(screen.getByRole('button', { name: 'Filter' }));
+        await user.click(within(screen.getByRole('group', { name: 'Filters' })).getByRole('searchbox', { name: 'Search accounts' }));
+        await user.click(await screen.findByRole('checkbox', { name: /^Brokerage C/ }));
+        // The first Esc closes the list, the second the popover.
+        await user.keyboard('{Escape}{Escape}');
         // The ledger's series stays on screen behind Running… while the account's is held.
         expect(await screen.findByText('Running…')).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Benchmark: None' }));
@@ -401,14 +407,14 @@ describe('the Benchmark control', () => {
         expect(screen.getByText(/The benchmark, Total World Fund \(VT\), is an index with no gain in money, so it is drawn on Index only\./))
             .toBeInTheDocument();
         // The subtitle names no comparison the view does not draw.
-        expect(screen.getByText('Gain · monthly · since inception')).toBeInTheDocument();
+        expect(screen.getByText('Returns · monthly · since inception')).toBeInTheDocument();
     });
 
     it('shows in the table, where the benchmark has a column', async () => {
         renderReturns('kind=returns&view=table&benchmark=VT', resultOf([LEDGER_VS], VT));
 
         expect(await screen.findByRole('button', { name: 'Benchmark: Total World Fund (VT)' })).toBeInTheDocument();
-        expect(screen.getByText('Table · monthly · since inception · vs VT')).toBeInTheDocument();
+        expect(screen.getByText('Returns · monthly · since inception · vs VT')).toBeInTheDocument();
     });
 
     it('drops a symbol of the wrong shape from the URL rather than sending it', async () => {
@@ -518,7 +524,7 @@ describe('the footnotes', () => {
             + 'The benchmark, Total World Fund (VT), is a total return (the fund’s dividend-adjusted close), set to 100 at the same start. '
             + 'While nothing is invested it pauses too, and it resumes from its own last value.',
         )).toBeInTheDocument();
-        expect(screen.getByText('Index · monthly · since inception · vs VT')).toBeInTheDocument();
+        expect(screen.getByText('Returns · monthly · since inception · vs VT')).toBeInTheDocument();
     });
 
     it('keeps "Not benchmarked." with None', async () => {
@@ -576,21 +582,20 @@ describe('the table’s benchmark column', () => {
         renderReturns('kind=returns&view=table&benchmark=VT', resultOf([LEDGER_VS, ACCOUNT_VS], VT));
 
         const table = await screen.findByRole('table');
-        const heads = within(table).getAllByRole('columnheader')
-            .filter((h) => h.getAttribute('scope') !== 'colgroup')
-            .map((h) => h.textContent);
+        // The series headings head rows, not columns, so these are the columns alone.
+        const heads = within(table).getAllByRole('columnheader').map((h) => h.textContent);
         expect(heads).toEqual([
             'Period end', 'Index', 'VT index, benchmark, total return', 'Period return', 'Days covered', 'Gain',
             'Money-weighted, 12 mo', 'Note',
         ]);
         const head = within(table).getByRole('columnheader', { name: 'VT index, benchmark, total return' });
         expect(head).toHaveAttribute('title', 'Total World Fund (VT): total return, set to 100 at this block’s first invested point');
-        // A heading spans every column.
-        expect(within(table).getByRole('columnheader', { name: /^Brokerage A/ })).toHaveAttribute('colspan', '8');
+        // A heading spans every column, the benchmark's too.
+        expect(within(table).getByRole('rowheader', { name: /^Brokerage A/ })).toHaveAttribute('colspan', '8');
 
         const rows = within(table).getAllByRole('row').filter((r) => r.textContent?.startsWith('2026-06-30'));
-        expect(within(rows[0]!).getAllByRole('cell').map((c) => c.textContent).slice(1, 3)).toEqual(['112.4', '104.4']);
-        expect(within(rows[1]!).getAllByRole('cell').map((c) => c.textContent).slice(1, 3)).toEqual(['109.0', '104.4']);
+        expect(cellsOf(rows[0]!).map((c) => c.textContent).slice(1, 3)).toEqual(['112.4', '104.4']);
+        expect(cellsOf(rows[1]!).map((c) => c.textContent).slice(1, 3)).toEqual(['109.0', '104.4']);
         expect(screen.getByText(/VT index is Total World Fund \(VT\) as a total return, set to 100 at each block’s first invested point\./))
             .toBeInTheDocument();
     });
@@ -600,7 +605,7 @@ describe('the table’s benchmark column', () => {
 
         const table = await screen.findByRole('table');
         const paused = within(table).getAllByRole('row').find((r) => r.textContent?.startsWith('2026-03-31'))!;
-        const cells = within(paused).getAllByRole('cell').map((c) => c.textContent);
+        const cells = cellsOf(paused).map((c) => c.textContent);
         expect(cells.slice(1, 3)).toEqual(['—', '—']);
         expect(cells[7]).toBe('No invested balance at this point; the index and the benchmark resume from their last values when money returns.');
     });
@@ -614,7 +619,7 @@ describe('the table’s benchmark column', () => {
 
         const table = await screen.findByRole('table');
         const row = within(table).getAllByRole('row').find((r) => r.textContent?.startsWith('2026-02-28'))!;
-        const cells = within(row).getAllByRole('cell').map((c) => c.textContent);
+        const cells = cellsOf(row).map((c) => c.textContent);
         expect(cells.slice(1, 3)).toEqual(['104.0', '—']);
         expect(cells[7]).toBe('No stored VT history for Feb 27, 2026.');
     });
@@ -630,10 +635,10 @@ describe('the table’s benchmark column', () => {
 
         const table = await screen.findByRole('table');
         const row = within(table).getAllByRole('row').find((r) => r.textContent?.startsWith('2026-02-28'))!;
-        const cell = within(row).getAllByRole('cell')[2]!;
+        const cell = cellsOf(row)[2]!;
         const mark = within(cell).getByText('no rate');
         expect(mark).toHaveAttribute('title', 'No CAD to USD rate for Feb 27, 2026.');
-        expect(within(row).getAllByRole('cell')[7]).toHaveTextContent('No CAD to USD rate for Feb 27, 2026.');
+        expect(cellsOf(row)[7]).toHaveTextContent('No CAD to USD rate for Feb 27, 2026.');
         expect(screen.getByText(/Its closes are in CAD, converted into USD at each day’s rate\.$/)).toBeInTheDocument();
     });
 
@@ -647,7 +652,7 @@ describe('the table’s benchmark column', () => {
 
         const table = await screen.findByRole('table');
         const row = within(table).getAllByRole('row').find((r) => r.textContent?.startsWith('2026-02-28'))!;
-        const cells = within(row).getAllByRole('cell');
+        const cells = cellsOf(row);
         expect(within(cells[1]!).getByText('no rate')).toHaveAttribute('title', 'No EUR to USD rate for Feb 27, 2026.');
         expect(cells[6]).toHaveTextContent('No EUR to USD rate for Feb 27, 2026.');
         // And the note under the table, with the link.
@@ -679,9 +684,14 @@ describe('the ledger-level conversion note', () => {
         const accounts = [...ACCOUNTS, { id: 'acct-e', ledgerId: LEDGER, name: 'Euro Checking', accountType: 'bank', currencyCode: 'EUR', isActive: true }];
         renderReturns('kind=returns', resultOf([LEDGER_VS], null), { accounts });
         await screen.findByRole('img', { name: /Ledger time-weighted return index/ });
-        await screen.findByRole('option', { name: 'Brokerage A' });
+        // Settled: the accounts the note reads are here (the Filter lists them).
+        const user = userEvent.setup();
+        await user.click(screen.getByRole('button', { name: 'Filter' }));
+        await user.click(within(screen.getByRole('group', { name: 'Filters' })).getByRole('searchbox', { name: 'Search accounts' }));
+        await screen.findByRole('checkbox', { name: /^Brokerage A/ });
+        await user.keyboard('{Escape}{Escape}');
 
-        expect(screen.getByText('Index · monthly · since inception')).toBeInTheDocument();
+        expect(screen.getByText('Returns · monthly · since inception')).toBeInTheDocument();
         expect(screen.queryByText(/Totals are in/)).toBeNull();
     });
 

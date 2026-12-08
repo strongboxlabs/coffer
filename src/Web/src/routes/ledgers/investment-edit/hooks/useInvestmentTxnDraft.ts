@@ -23,6 +23,8 @@ export interface InvestmentTxnDraftHook {
      * filled AND no per-field error is set. The orchestrator uses
      * this to disable the Save button. */
     isValid: boolean;
+    /** Picks the action. The brokerage follows it: the seed's on a transfer of
+     *  shares (its source), the register's on every other action. */
     setAction:             (next: LedgerInvestmentAction | null) => void;
     setPostedAt:           (next: string) => void;
     setTransactedAt:       (next: string) => void;
@@ -99,7 +101,28 @@ export function useInvestmentTxnDraft(args: {
         errors,
         dirty,
         isValid,
-        setAction:             (v) => update('action', v),
+        // The brokerage follows the action (ADR-0119 D14). A transfer of shares is its
+        // source's, which the seed names (opened from its destination, that is not the
+        // register's account); every other action is the register's, so a transfer of
+        // shares opened from its destination and changed to another action is saved
+        // where the user is looking, not silently on the source. A transfer account
+        // that would become the brokerage itself takes the brokerage being left, so a
+        // cash transfer from the destination reads destination to source, and its
+        // second amount is dropped as a changed transfer account drops it.
+        setAction:             (v) => setDraft((prev) => {
+            const brokerage = v === 'transfer_shares'
+                ? initial.brokerageAccountId ?? args.brokerageAccountId
+                : args.brokerageAccountId;
+            if (brokerage === prev.brokerageAccountId) return { ...prev, action: v };
+            if (prev.transferAccountId !== brokerage) {
+                return { ...prev, action: v, brokerageAccountId: brokerage };
+            }
+            const { transferAmount: _a, transferAmountFixed: _f, ...rest } = prev;
+            return {
+                ...rest, action: v, brokerageAccountId: brokerage,
+                transferAccountId: prev.brokerageAccountId,
+            };
+        }),
         setPostedAt:           (v) => update('postedAt', v),
         setTransactedAt:       (v) => update('transactedAt', v),
         setPayee:              (v) => update('payee', v),

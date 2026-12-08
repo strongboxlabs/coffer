@@ -393,6 +393,27 @@ table imports as vehicle type Other and fails the
 `security-types-recognised` check, which the wizard shows as a warning.
 Ledgers imported earlier keep their securities unclassified.
 
+### 15. Tax date (`td`) — transformed (ADR-0116, migration 305)
+
+**Status: kept where it says something.** Moneydance writes `td` on every
+transaction, usually equal to `dt`, so a `td` on the posting day does not say
+that anyone entered a tax date. The importer
+stores `td` in `txn_headers.transacted_at` only when it falls on another UTC
+calendar day than `dt`. A `td` on the same day is stored as NULL, which Coffer
+reads as "not entered", and the implied tax date is then the posted date
+([ADR-0116](decisions/0116-tax-date-entered-vs-implied.md) D1, D2). Both import
+routes follow the rule. The raw `td` stays in `provider_raw_payload`, so nothing
+is lost.
+
+- **Reminders.** A reminder's `txn.td` is not imported: a series carries no tax
+  date, and an occurrence gets one only when it is posted (ADR-0116 D11).
+- **Ledgers imported earlier.** The importer copied `td` onto every row, and
+  migration 189 made the column NOT NULL. Migration
+  305 sets NULL wherever the stored tax date is on its posted UTC day, which
+  brings those ledgers to what the importer writes now. It also clears a tax
+  date someone entered on the posted day before the upgrade, which cannot be
+  told apart (see [upgrading.md](upgrading.md)).
+
 ---
 
 ## Wholesale-dropped item types

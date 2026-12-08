@@ -1,11 +1,18 @@
+import { useState } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-import type { ReportSpec } from '@/types/report';
+import type { ReportRow, ReportSpec } from '@/types/report';
 
-import { chartRowsOf, periodsOf, pivot, specFromSearch } from './ReportView';
+import { periodsOf } from './reportPeriods';
+import { chartRowsOf, pivot as pivotWith } from './reportPivot';
 import { RangePicker, describeRange } from './RangePicker';
+import { specFromSearch } from './reportSpec';
+import { groupTotalsOf } from './reportTestFixtures';
+
+/** The rows of cells whose group totals the server sent as their sums (reportPivot.test has the totals themselves). */
+const pivot = (cells: readonly ReportRow[]) => pivotWith(cells, { groupTotals: groupTotalsOf(cells) });
 
 describe('specFromSearch', () => {
     it('fills a bare URL in with a runnable spec', () => {
@@ -81,11 +88,72 @@ describe('describeRange', () => {
         expect(describeRange({ ...base, windowCount, windowUnit, windowAlign })).toBe(expected);
     });
 
-    it('reads out a fixed range as its dates', () => {
-        expect(describeRange({
-            ...base, dateMode: 'Static',
-            from: '2025-01-01T00:00:00Z', to: '2026-01-01T00:00:00Z',
-        })).toBe('2025-01-01 → 2026-01-01');
+    it.each([
+        // The presets, by their names.
+        [1, 'Month', 'Last month'],
+        [1, 'Quarter', 'Last quarter'],
+        [1, 'Year', 'Last year'],
+        // Any other count, never read as the to-date window of the same count.
+        [3, 'Month', 'Last 3 complete months'],
+        [2, 'Year', 'Last 2 complete years'],
+        [1, 'Day', 'Yesterday'],
+        [7, 'Day', 'Last 7 days before today'],
+    ] as const)('reads %i complete %s as "%s"', (windowCount, windowUnit, expected) => {
+        expect(describeRange({ ...base, windowCount, windowUnit, windowAlign: true, windowComplete: true })).toBe(expected);
+    });
+
+    it('never reads a rolling window as complete', () => {
+        expect(describeRange({ ...base, windowCount: 1, windowUnit: 'Month', windowAlign: false, windowComplete: true }))
+            .toBe('Last 1 month (to the day)');
+    });
+
+    // A fixed range's `to` is stored exclusive; it is read by the last day it includes.
+    const fixed = (from: string | undefined, to: string | undefined): ReportSpec =>
+        ({ ...base, dateMode: 'Static', from, to });
+
+    it.each([
+        ['a month end', '2025-03-10T00:00:00Z', '2025-04-01T00:00:00Z', '2025-03-10 → 2025-03-31'],
+        ['a year end', '2025-06-15T00:00:00Z', '2026-01-01T00:00:00Z', '2025-06-15 → 2025-12-31'],
+        ['a leap day', '2024-02-10T00:00:00Z', '2024-03-01T00:00:00Z', '2024-02-10 → 2024-02-29'],
+        ['28 February', '2025-02-10T00:00:00Z', '2025-03-01T00:00:00Z', '2025-02-10 → 2025-02-28'],
+        // Near misses of a whole period are custom ranges, read by their days.
+        ['the end of two whole months', '2025-03-01T00:00:00Z', '2025-05-01T00:00:00Z', '2025-03-01 → 2025-04-30'],
+        ['the day before a year end', '2025-01-01T00:00:00Z', '2025-12-31T00:00:00Z', '2025-01-01 → 2025-12-30'],
+    ])('reads a fixed range ending on %s by the last day it includes', (_, from, to, expected) => {
+        expect(describeRange(fixed(from, to))).toBe(expected);
+    });
+
+    it('reads a calendar year as the year, as the item that set it is named', () => {
+        expect(describeRange(fixed('2025-01-01T00:00:00Z', '2026-01-01T00:00:00Z'))).toBe('2025');
+    });
+
+    it.each([
+        // The Overview's cash-flow drill: the 1st of a month to the 1st of the next.
+        ['2025-03-01T00:00:00Z', '2025-04-01T00:00:00Z', '2025-03'],
+        ['2025-12-01T00:00:00Z', '2026-01-01T00:00:00Z', '2025-12'],
+        ['2024-02-01T00:00:00Z', '2024-03-01T00:00:00Z', '2024-02'],
+    ])('reads a whole month, %s to %s, as %s, the form of its month column', (from, to, expected) => {
+        expect(describeRange(fixed(from, to))).toBe(expected);
+    });
+
+    it.each([
+        // A drill-down's "Open as Transactions report" from a quarter's column.
+        ['2026-07-01T00:00:00Z', '2026-10-01T00:00:00Z', '2026-Q3'],
+        ['2026-10-01T00:00:00Z', '2027-01-01T00:00:00Z', '2026-Q4'],
+        ['2026-01-01T00:00:00Z', '2026-04-01T00:00:00Z', '2026-Q1'],
+        // Three whole months that are not a calendar quarter are a custom range.
+        ['2026-03-01T00:00:00Z', '2026-06-01T00:00:00Z', '2026-03-01 → 2026-05-31'],
+        // A quarter cut short (to date) is too.
+        ['2026-10-01T00:00:00Z', '2026-11-26T00:00:00Z', '2026-10-01 → 2026-11-25'],
+    ])('reads a whole quarter, %s to %s, as %s, the form of its quarter column', (from, to, expected) => {
+        expect(describeRange(fixed(from, to))).toBe(expected);
+    });
+
+    it('keeps an open side open, and an unbounded range as it was', () => {
+        expect(describeRange(fixed('2025-03-10T00:00:00Z', undefined))).toBe('2025-03-10 → …');
+        expect(describeRange(fixed(undefined, '2026-01-01T00:00:00Z'))).toBe('… → 2025-12-31');
+        expect(describeRange(fixed(undefined, undefined))).toBe('All time');
+        expect(describeRange({ ...fixed(undefined, undefined), kind: 'returns' })).toBe('Since inception');
     });
 });
 
@@ -116,13 +184,74 @@ describe('RangePicker', () => {
             spec={{ ...spec, dateMode: 'Static', from: '2025-01-01T00:00:00Z', to: '2026-01-01T00:00:00Z' }}
             onChange={onChange} />);
 
-        await user.click(screen.getByRole('button', { name: /2025-01-01/ }));
+        await user.click(screen.getByRole('button', { name: 'Range: 2025' }));
         await user.click(screen.getByRole('button', { name: 'Last 3 months' }));
 
         expect(onChange).toHaveBeenCalledWith(expect.objectContaining({
             dateMode: 'Sliding', windowCount: 3, windowUnit: 'Month', windowAlign: true,
             from: undefined, to: undefined,
         }));
+    });
+
+    it('offers the to-date windows among the sliding ones, and the complete periods as a group of their own', async () => {
+        const user = userEvent.setup();
+        render(<RangePicker spec={spec} onChange={vi.fn()} />);
+        await user.click(screen.getByRole('button', { name: /last 12 months/i }));
+
+        const items = screen.getAllByRole('listitem').map((li) => li.textContent);
+        expect(items.slice(0, 12)).toEqual([
+            'Last 30 days', 'Month to date', 'Last 3 months', 'Quarter to date', 'Last 12 months', 'Year to date', 'Last 3 years',
+            'Last 5 years', 'Last 10 years',
+            'Last month', 'Last quarter', 'Last year',
+        ]);
+        expect(screen.getByText('Complete periods')).toBeInTheDocument();
+    });
+
+    it.each([
+        ['Month to date', { windowCount: 1, windowUnit: 'Month', windowAlign: true, windowComplete: undefined }],
+        ['Quarter to date', { windowCount: 1, windowUnit: 'Quarter', windowAlign: true, windowComplete: undefined }],
+        ['Last 30 days', { windowCount: 30, windowUnit: 'Day', windowAlign: false, windowComplete: undefined }],
+        ['Year to date', { windowCount: 1, windowUnit: 'Year', windowAlign: true, windowComplete: undefined }],
+        ['Last 5 years', { windowCount: 5, windowUnit: 'Year', windowAlign: true, windowComplete: undefined }],
+        ['Last 10 years', { windowCount: 10, windowUnit: 'Year', windowAlign: true, windowComplete: undefined }],
+        // Whole past periods: aligned, and ending where the current one starts.
+        ['Last month', { windowCount: 1, windowUnit: 'Month', windowAlign: true, windowComplete: true }],
+        ['Last quarter', { windowCount: 1, windowUnit: 'Quarter', windowAlign: true, windowComplete: true }],
+        ['Last year', { windowCount: 1, windowUnit: 'Year', windowAlign: true, windowComplete: true }],
+    ] as const)('sets %s as its sliding window', async (label, window) => {
+        const onChange = vi.fn();
+        const user = userEvent.setup();
+        render(<RangePicker
+            spec={{ ...spec, dateMode: 'Static', from: '2025-01-01T00:00:00Z', to: '2026-01-01T00:00:00Z' }}
+            onChange={onChange} />);
+        await user.click(screen.getByRole('button', { name: 'Range: 2025' }));
+
+        await user.click(screen.getByRole('button', { name: label }));
+
+        expect(onChange).toHaveBeenCalledWith({ dateMode: 'Sliding', from: undefined, to: undefined, ...window });
+    });
+
+    it('reads a complete period, once picked, by its name, and marks it rather than the to-date window', async () => {
+        const user = userEvent.setup();
+        render(<Host start={spec} />);
+        await user.click(screen.getByRole('button', { name: 'Range: Last 12 months' }));
+        await user.click(screen.getByRole('button', { name: 'Last quarter' }));
+
+        await user.click(screen.getByRole('button', { name: 'Range: Last quarter' }));
+
+        expect(screen.getByRole('button', { name: 'Last quarter' })).toHaveClass('bg-accent-soft');
+        expect(screen.getByRole('button', { name: 'Quarter to date' })).not.toHaveClass('bg-accent-soft');
+    });
+
+    it('offers no complete periods on Returns, whose series always runs to today', async () => {
+        const user = userEvent.setup();
+        render(<RangePicker spec={{ ...spec, kind: 'returns' }} onChange={vi.fn()} inception />);
+        await user.click(screen.getByRole('button', { name: /^Range: / }));
+
+        // Anchored on the sliding group the Returns picker does show.
+        expect(screen.getByRole('button', { name: 'Month to date' })).toBeInTheDocument();
+        expect(screen.queryByText('Complete periods')).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Last month' })).toBeNull();
     });
 
     it('a calendar year is a fixed range with an exclusive upper bound', async () => {
@@ -142,6 +271,96 @@ describe('RangePicker', () => {
             from: `${year}-01-01T00:00:00Z`,
             to: `${year + 1}-01-01T00:00:00Z`,
         }));
+    });
+
+    /** The picker over a spec it changes, each patch applied as the view applies it. */
+    function Host({ start }: { start: ReportSpec }) {
+        const [current, setCurrent] = useState(start);
+        return <RangePicker spec={current} onChange={(p) => setCurrent((c) => ({ ...c, ...p }))} />;
+    }
+
+    it('reads a calendar year, once picked, by the year it was picked as', async () => {
+        const user = userEvent.setup();
+        render(<Host start={spec} />);
+        await user.click(screen.getByRole('button', { name: 'Range: Last 12 months' }));
+
+        const year = new Date().getUTCFullYear() - 2;
+        await user.click(screen.getByRole('button', { name: String(year) }));
+
+        expect(screen.getByRole('button', { name: `Range: ${year}` })).toHaveTextContent(String(year));
+    });
+
+    // The To field takes and shows the last day included; the spec stores the day
+    // after it, the exclusive bound the API reads.
+    describe('the To date', () => {
+        async function openCustom(start: ReportSpec, onChange = vi.fn()) {
+            const user = userEvent.setup();
+            render(<RangePicker spec={start} onChange={onChange} />);
+            await user.click(screen.getByRole('button', { name: /^Range: / }));
+            await user.click(screen.getByRole('button', { name: 'Custom dates…' }));
+            return { user, onChange, to: () => screen.getByLabelText('Range to') };
+        }
+
+        it.each([
+            ['2025-03-31', '2025-04-01T00:00:00Z'],
+            ['2025-12-31', '2026-01-01T00:00:00Z'],
+            ['2024-02-28', '2024-02-29T00:00:00Z'],
+            ['2024-02-29', '2024-03-01T00:00:00Z'],
+            ['2025-02-28', '2025-03-01T00:00:00Z'],
+        ])('stores %s, picked, as the bound after it, %s', async (picked, stored) => {
+            const { onChange, to } = await openCustom(spec);
+
+            fireEvent.change(to(), { target: { value: picked } });
+
+            expect(onChange).toHaveBeenLastCalledWith({ dateMode: 'Static', to: stored });
+        });
+
+        it('shows the last day a stored range includes, and the first day as stored', async () => {
+            const { to } = await openCustom({
+                ...spec, dateMode: 'Static', from: '2025-01-15T00:00:00Z', to: '2025-04-01T00:00:00Z',
+            });
+
+            expect(to()).toHaveValue('2025-03-31');
+            expect(screen.getByLabelText('Range from')).toHaveValue('2025-01-15');
+        });
+
+        it('shows the day picked when the picker is opened again, and the closed control reads it', async () => {
+            const user = userEvent.setup();
+            render(<Host start={spec} />);
+            await user.click(screen.getByRole('button', { name: 'Range: Last 12 months' }));
+            await user.click(screen.getByRole('button', { name: 'Custom dates…' }));
+            fireEvent.change(screen.getByLabelText('Range from'), { target: { value: '2025-01-15' } });
+            fireEvent.change(screen.getByLabelText('Range to'), { target: { value: '2025-03-31' } });
+
+            await user.keyboard('{Escape}');
+            expect(screen.queryByLabelText('Range to')).toBeNull();
+            const toggle = screen.getByRole('button', { name: 'Range: 2025-01-15 → 2025-03-31' });
+            await user.click(toggle);
+
+            expect(screen.getByLabelText('Range to')).toHaveValue('2025-03-31');
+        });
+
+        it('clears the bound when the day is cleared', async () => {
+            const { onChange, to } = await openCustom({
+                ...spec, dateMode: 'Static', from: '2025-01-15T00:00:00Z', to: '2025-04-01T00:00:00Z',
+            });
+
+            fireEvent.change(to(), { target: { value: '' } });
+
+            expect(onChange).toHaveBeenLastCalledWith({ dateMode: 'Static', to: undefined });
+        });
+
+        it('stops at the last day with a next day the API reads, and writes nothing past it', async () => {
+            const { onChange, to } = await openCustom(spec);
+            expect(to()).toHaveAttribute('max', '9999-12-30');
+
+            // Anchored on a day that is written, then the one that has no next day.
+            fireEvent.change(to(), { target: { value: '9999-12-30' } });
+            expect(onChange).toHaveBeenLastCalledWith({ dateMode: 'Static', to: '9999-12-31T00:00:00Z' });
+            fireEvent.change(to(), { target: { value: '9999-12-31' } });
+
+            expect(onChange).toHaveBeenCalledTimes(1);
+        });
     });
 
     // Esc dismisses it (ADR-0023 §L), marked and stopped as a list's is (§F),
@@ -398,5 +617,25 @@ describe('periodsOf', () => {
     it('has no axis at all when the spec asked for no time bucket', () => {
         expect(periodsOf([row('2026-01', 1)], 'None', '2026-01-01T00:00:00Z', '2026-02-01T00:00:00Z'))
             .toEqual([]);
+    });
+
+    // A walk from the 29th, 30th or 31st stepped a month at a time from that day,
+    // and 31 January plus a month is 3 March: February had no column.
+    it.each([
+        ['2026-01-29T00:00:00Z'], ['2026-01-30T00:00:00Z'], ['2026-01-31T00:00:00Z'], ['2024-01-30T00:00:00Z'],
+    ])('gives every month a column for a custom range starting on %s', (from) => {
+        const year = from.slice(0, 4);
+        expect(periodsOf([], 'Month', from, `${year}-04-15T00:00:00Z`))
+            .toEqual([`${year}-01`, `${year}-02`, `${year}-03`, `${year}-04`]);
+    });
+
+    it('gives every quarter and year a column for a range starting late in its period', () => {
+        expect(periodsOf([], 'Quarter', '2026-03-31T00:00:00Z', '2026-12-01T00:00:00Z'))
+            .toEqual(['2026-Q1', '2026-Q2', '2026-Q3', '2026-Q4']);
+        expect(periodsOf([], 'Year', '2024-02-29T00:00:00Z', '2026-01-02T00:00:00Z'))
+            .toEqual(['2024', '2025', '2026']);
+        // A day is its own period: a range from the 31st starts on the 31st.
+        expect(periodsOf([], 'Day', '2026-01-31T00:00:00Z', '2026-02-02T00:00:00Z'))
+            .toEqual(['2026-01-31', '2026-02-01']);
     });
 });

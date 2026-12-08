@@ -290,9 +290,8 @@ public sealed class InvestmentNotesWriterTests : DatabaseTest
             Shares = 4m, Price = 10m, Amount = 40m, Memo = "in", Tags = ["b"],
         });
 
-        var resp = await w.Client.PostAsJsonAsync($"/api/ledgers/{w.Ledger.LedgerId}/in-kind-transfers/convert",
-            new ConvertInKindTransferRequest { SellHeaderId = sell, BuyHeaderId = buy });
-        Assert.True(resp.IsSuccessStatusCode, await resp.Content.ReadAsStringAsync());
+        var converted = await InKindConvert.ConvertAsync(Db, w.Ledger, sell, buy);
+        Assert.True(converted.Ok, converted.RefusalDetail);
 
         await using var db = Db.NewDbContext();
         var transfer = await db.TxnHeaders.AsNoTracking()

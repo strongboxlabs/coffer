@@ -50,4 +50,9 @@ public sealed class LedgerSnapshotRow
     /// the snapshots panel shows the stored size instead
     /// (<c>ledger_snapshot_stored_sizes</c>, migration 271).</summary>
     public int ContentSizeUncompressed { get; init; }
+
+    /// <summary>The ledger's digest at capture (<see cref="Guard.LedgerDigest"/>, migration
+    /// 311): what a restore of this snapshot must reproduce. NULL on a snapshot captured
+    /// before it, which a restore then does not check.</summary>
+    public string? LedgerDigest { get; init; }
 }

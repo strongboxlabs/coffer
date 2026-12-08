@@ -1,7 +1,10 @@
 # 0032 — Triggers as a last resort; validation invariants live in API code
 
 * Status: Accepted (principle locked; per-trigger removal slices tracked
-  in the open-work backlog)
+  in the open-work backlog). Amended 2026-12-02 by
+  [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md): the balance guard is the API's
+  validation of every write that rewrites transactions, in the write's own transaction, and no
+  trigger; a migration may write transaction money only when the guard's SQL catalog lists it.
 * Date: 2026-05-29
 * Related: ADR-0019 (symmetric postings), ADR-0022 (txn_headers and legs),
   ADR-0029 (investment transaction editor)

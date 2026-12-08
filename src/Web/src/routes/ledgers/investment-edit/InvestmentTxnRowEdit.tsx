@@ -1,4 +1,4 @@
-import { Fragment, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useId, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
@@ -39,7 +39,9 @@ import {
     TAG_LIMIT,
 } from '@/lib/annotations/notes';
 import { DateField } from '../components/DateField';
-import { formatCurrency, formatShares, formatSignedAmount, roundToMinorUnits } from '@/lib/money';
+import {
+    formatCurrency, formatShares, formatSignedAmount, productAtMinorUnits, quotientAtPlaces, roundToMinorUnits,
+} from '@/lib/money';
 import { formatInvestmentAction } from '../register/strategies/investmentStrategy';
 import type {
     AccountSummary,
@@ -63,6 +65,7 @@ import {
     draftToCreateRequest,
     draftToPatchRequest,
     draftToStoredRequest,
+    exceedsSharePlaces,
     type InvestmentTxnDraft,
 } from './validation';
 
@@ -73,7 +76,7 @@ import { FifoPreviewPopover } from './fields/FifoPreviewPopover';
 import { PriceField } from './fields/PriceField';
 import { SecurityField } from './fields/SecurityField';
 import { SharesField } from './fields/SharesField';
-import { TransferField } from './fields/TransferField';
+import { TransferField, TransferSourceField } from './fields/TransferField';
 import { TransferAmountField } from './fields/TransferAmountField';
 
 /** A dialog inside an editor (the editors mark their container data-editing). */
@@ -173,7 +176,9 @@ export type InvestmentTxnRowEditMode =
           /** `initialDraft` is a stored template being edited (a reminder
            *  EDIT), not a copy: memo and tags are then sent only when they
            *  differ from it, and the tag limit measures growth from it.
-           *  Omitted / false: a create, held to the limit from none. */
+           *  Omitted / false: a create, held to the limit from none, except that
+           *  an occurrence (a seed with this omitted, never false) opens on its
+           *  template's share count, which the post compares with (ADR-0120). */
           initialIsStored?: boolean;
           /** Commit handler — receives the create-shaped request; the host wraps
            *  it (FireInvestmentReminderRequest for /fire/investment, or
@@ -251,6 +256,10 @@ interface InvestmentTxnRowEditCommonProps {
      *  the bank" (ADR-0114 D15): Amount's description, muted under it. Only the home
      *  screen's Review passes it. */
     amountNote?: string | null;
+    /** Show the Tax date field. Defaults to true. The reminder series editor
+     *  turns it off: a template carries no tax date, and an occurrence takes
+     *  its own when it is posted. Off, a save sends no tax date. */
+    taxDate?: boolean;
 }
 
 /**
@@ -279,6 +288,7 @@ export function InvestmentTxnRowEdit({
     mode,
     hints = true,
     amountNote = null,
+    taxDate = true,
 }: InvestmentTxnRowEditProps) {
     const dialog = hostLayout === 'dialog';
     // The fields' touch size in a narrow dialog (components/ui/fieldSize).
@@ -314,6 +324,17 @@ export function InvestmentTxnRowEdit({
         setFeeAccountId, setFeeAmount,
     } = draftHook;
 
+    // The brokerage the transaction is on, as the save sends it: the draft's. The
+    // register's account (the prop) is where the editor was opened, which a save
+    // names only as the register to answer its entries for (?account_id=). They
+    // differ on a transfer of shares opened from its destination's register: its
+    // draft is oriented source to destination whichever side opened it
+    // (legsToDraft), so the lot preview, the holdings ordering, the frequent
+    // counterparties, the destination picker's exclusion and the currency are the
+    // source's (ADR-0119 D14). On every other row the two are the same account.
+    const draftBrokerageId = draft.brokerageAccountId ?? brokerageAccountId;
+    const openedElsewhere = draftBrokerageId !== brokerageAccountId;
+
     // What the editor opened with. An edit sends memo and tags only when they
     // differ from it, so an untouched save writes neither.
     const [opened] = useState(() => ({
@@ -329,6 +350,11 @@ export function InvestmentTxnRowEdit({
         feeAmount: mode.initialDraft?.feeAmount ?? null,
         transferAmount: mode.initialDraft?.transferAmount ?? null,
     }));
+    // The share count the editor opened with, and whether the count now held was
+    // worked out from the amount and price rather than typed.
+    const [openedShares] = useState(() => mode.initialDraft?.shares ?? null);
+    const [openedSecurityId] = useState(() => mode.initialDraft?.securityId ?? null);
+    const [sharesDerived, setSharesDerived] = useState(false);
     // The tag limit measures growth from what is stored. A create stores
     // nothing yet, so it is held to the limit itself; so is a host's create
     // (a reminder or an occurrence), unless it edits a stored template.
@@ -342,6 +368,9 @@ export function InvestmentTxnRowEdit({
         queryKey: ['securities', ledgerId],
         queryFn: () => fetchSecurities(ledgerId),
         staleTime: 60_000,
+        // The share-places message links to the security's page in another tab, where
+        // its setting is raised: coming back re-reads it, however recent the last read.
+        refetchOnWindowFocus: 'always',
     });
 
     // Holdings for the brokerage account being edited — drives the
@@ -352,8 +381,8 @@ export function InvestmentTxnRowEdit({
     // future-dated buy is not bubbled up, one sold only by a future-dated
     // sale still is. Ordering only.
     const holdingsQuery = useQuery({
-        queryKey: ['holdings', ledgerId, brokerageAccountId],
-        queryFn: () => fetchHoldings(ledgerId, brokerageAccountId),
+        queryKey: ['holdings', ledgerId, draftBrokerageId],
+        queryFn: () => fetchHoldings(ledgerId, draftBrokerageId),
         staleTime: 60_000,
     });
     const holdingsSecurityIds = useMemo(
@@ -367,8 +396,8 @@ export function InvestmentTxnRowEdit({
     // categories, pinned to the top of the Category / Transfer / Fee
     // pickers. One query per editor open, shared across the fields.
     const frequentQuery = useQuery({
-        queryKey: ['frequent-counterparties', ledgerId, brokerageAccountId],
-        queryFn: () => fetchFrequentCounterparties(ledgerId, brokerageAccountId),
+        queryKey: ['frequent-counterparties', ledgerId, draftBrokerageId],
+        queryFn: () => fetchFrequentCounterparties(ledgerId, draftBrokerageId),
         staleTime: 60_000,
     });
 
@@ -438,9 +467,19 @@ export function InvestmentTxnRowEdit({
     // The brokerage's currency, the one every amount in this editor is in: the
     // host's, else the account list's. Null while neither has it (the list still
     // loading, or without the brokerage): no figure is printed until it is known.
-    const currency = hostCurrency
-        ?? accounts.find((a) => a.id === brokerageAccountId)?.currencyCode
+    // The host's currency is the register account's, so it stands only while that
+    // is the draft's brokerage.
+    const currency = (openedElsewhere ? undefined : hostCurrency)
+        ?? accounts.find((a) => a.id === draftBrokerageId)?.currencyCode
         ?? null;
+    // A transfer of shares opened from its destination's register names its source,
+    // read-only beside "Transfer shares to": the picker holds the destination, which
+    // is the register's own account.
+    const transferFrom = draft.action === 'transfer_shares' && openedElsewhere
+        ? accountPaths.get(draftBrokerageId)
+            ?? accounts.find((a) => a.id === draftBrokerageId)?.name
+            ?? 'another account'
+        : null;
 
     // The second amount, the transfer account's own figure, while that account is a real
     // account in another currency (ADR-0114 D13, D14). Required and nonzero then; a stored
@@ -462,8 +501,38 @@ export function InvestmentTxnRowEdit({
         && (draft.transferAmount == null || (draft.transferAmount === 0 && !transferAmountUntouched))
         ? secondAmountRequired(transferSide)
         : null;
+    // A typed share count is limited to the security's share decimals; a count the
+    // editor derived (amount ÷ price) is not, and a stored count left exactly as it
+    // opened is not re-judged, as the server checks only what a write changes. A
+    // create stores nothing to compare with, so a copied count is judged as typed.
+    const sharesSecurity = draft.securityId
+        ? securitiesQuery.data?.find((s) => s.id === draft.securityId)
+        : undefined;
+    // A reminder occurrence (a fire with a seed and no initialIsStored) opens on its
+    // template's count, which the server compares the posted count with. The count is
+    // unchanged only on the security it was stored on: another security's limit applies
+    // to it (ADR-0120).
+    const sharesBaseline = !isCreate
+        || (mode.kind === 'fire' && mode.initialDraft !== undefined && mode.initialIsStored === undefined);
+    const sharesUntouched = sharesBaseline
+        && draft.shares === openedShares
+        && draft.securityId === openedSecurityId;
+    const sharesPlacesLimit = sharesSecurity !== undefined
+        && draft.action !== null
+        && ACTION_LAYOUTS[draft.action].includes('shares')
+        && !sharesDerived
+        && !sharesUntouched
+        && exceedsSharePlaces(draft.shares, sharesSecurity.shareDecimals)
+        ? {
+            ledgerId,
+            securityId: sharesSecurity.id,
+            securityName: sharesSecurity.name,
+            allowed: sharesSecurity.shareDecimals,
+        }
+        : null;
     const allErrors = transferAmountError === null ? errors : { ...errors, transferAmount: transferAmountError };
-    const isValid = isDraftValid && tagsWithinLimit && transferAmountError === null;
+    const isValid = isDraftValid && tagsWithinLimit && transferAmountError === null
+        && sharesPlacesLimit === null;
 
     // The inheritance hint: a one-posting row on this brokerage whose memo or
     // tags are the other side's shows them as the fields' placeholder, while
@@ -655,6 +724,11 @@ export function InvestmentTxnRowEdit({
         if (!isValid || !draft.action) return;
         const sent = {
             ...draft,
+            // A hidden field sends no tax date, whatever the seed carried.
+            transactedAt: taxDate ? draft.transactedAt : '',
+            // Tells the server the count was derived, so it is not limited to the
+            // security's share decimals as a typed one is.
+            sharesDerived,
             amount: atPlacesIfChanged(draft.amount, openedMoney.amount, currency),
             feeAmount: atPlacesIfChanged(draft.feeAmount, openedMoney.feeAmount, currency),
         };
@@ -829,25 +903,26 @@ export function InvestmentTxnRowEdit({
                     />
                 </div>
 
-                {/* Tax date. Blank = same as the posted date; the payload builder
-                    sends postedAt for blank rather than null, because the
-                    investment PATCH is wholesale-replace and an omitted field
-                    CLEARS the stored value. */}
+                {/* Tax date, as entered. Blank = not entered, which the payload
+                    builder sends as null; the implied tax date is then the
+                    posted date. */}
                 {/* "(optional)" goes in the LABEL, following Fee: a
                     `placeholder` is inert on type="date" — the browser's own
                     mm/dd/yyyy mask occupies that space — so the text inputs'
                     placeholder convention cannot carry it here. The hint rides
                     in DateField's tooltip alongside the shortcut list. */}
-                <div className="text-xs">
-                    <DateField
-                        id={taxDateId}
-                        label="Tax date (optional)"
-                        value={draft.transactedAt}
-                        onChange={setTransactedAt}
-                        pending={pending}
-                        hint="Leave blank when the tax date is the same as the posted date"
-                    />
-                </div>
+                {taxDate ? (
+                    <div className="text-xs">
+                        <DateField
+                            id={taxDateId}
+                            label="Tax date (optional)"
+                            value={draft.transactedAt}
+                            onChange={setTransactedAt}
+                            pending={pending}
+                            hint="Blank = same as posted"
+                        />
+                    </div>
+                ) : null}
 
                 <div className="flex flex-col gap-1 text-xs">
                     <FieldLabel htmlFor={checkNumberId}>Check #</FieldLabel>
@@ -1030,11 +1105,13 @@ export function InvestmentTxnRowEdit({
                             frequent: frequentQuery.data ?? null,
                             securities: securitiesQuery.data ?? [],
                             holdingsSecurityIds,
-                            brokerageAccountId,
+                            brokerageAccountId: draftBrokerageId,
+                            transferFrom,
                             currency,
                             ledgerId,
                             transferSide,
                             transferAmountError,
+                            sharesPlacesLimit,
                             setTransferAmount,
                             amountNote,
                             isTradeCommission,
@@ -1064,7 +1141,15 @@ export function InvestmentTxnRowEdit({
                             // MAGNITUDES throughout: sells store shares NEGATIVE
                             // while Amount / Price are non-negative; the old
                             // `> 0` guard silently skipped the whole link on
-                            // every sell.
+                            // every sell. Every product and quotient is exact
+                            // (lib/decimal) and rounded once, half away from zero.
+                            // The amount is rounded at the currency's places, as
+                            // the server rounds it. A derived price or share count
+                            // is rounded at six places, the editor's own choice:
+                            // the server stores both at twelve, and derives the
+                            // price from the amount and shares it is sent
+                            // (ADR-0119 D14). A figure that cannot be derived (an
+                            // input past the largest number) is left as it is.
                             setAmount: (next) => {
                                 setAmount(next);
                                 if (isLinkedAction(action)
@@ -1072,19 +1157,22 @@ export function InvestmentTxnRowEdit({
                                     && draft.shares !== null
                                     && draft.shares !== 0
                                 ) {
-                                    setPrice(roundTo(
-                                        Math.abs(next) / Math.abs(draft.shares), 6));
+                                    const price = quotientAtPlaces(
+                                        Math.abs(next), Math.abs(draft.shares), 6);
+                                    if (price !== null) setPrice(price);
                                 }
                             },
                             setShares: (next) => {
                                 setShares(next);
+                                setSharesDerived(false);
                                 if (isLinkedAction(action)
                                     && next !== null
                                     && next !== 0
                                     && draft.price !== null
                                 ) {
-                                    setAmount(roundToMinorUnits(
-                                        Math.abs(next) * Math.abs(draft.price), currency));
+                                    const amount = productAtMinorUnits(
+                                        Math.abs(next), Math.abs(draft.price), currency);
+                                    if (amount !== null) setAmount(amount);
                                 }
                             },
                             setPrice: (next) => {
@@ -1098,13 +1186,18 @@ export function InvestmentTxnRowEdit({
                                     // action's sign (sells stay negative).
                                     const sign =
                                         draft.shares !== null && draft.shares < 0 ? -1 : 1;
-                                    setShares(roundTo(
-                                        sign * (Math.abs(draft.amount) / Math.abs(next)), 6));
+                                    const shares = quotientAtPlaces(
+                                        Math.abs(draft.amount), Math.abs(next), 6);
+                                    if (shares !== null) {
+                                        setShares(sign * shares);
+                                        setSharesDerived(true);
+                                    }
                                 } else if (draft.shares !== null && draft.shares !== 0) {
                                     // Fresh row, no amount yet — bootstrap it from
                                     // shares × price so manual entry works.
-                                    setAmount(roundToMinorUnits(
-                                        Math.abs(draft.shares) * Math.abs(next), currency));
+                                    const amount = productAtMinorUnits(
+                                        Math.abs(draft.shares), Math.abs(next), currency);
+                                    if (amount !== null) setAmount(amount);
                                 }
                             },
                             setCategoryAccountId,
@@ -1119,7 +1212,7 @@ export function InvestmentTxnRowEdit({
                     <div className="col-span-full">
                         <FifoPreviewPopover
                             action={action}
-                            brokerageAccountId={brokerageAccountId}
+                            brokerageAccountId={draftBrokerageId}
                             ledgerId={ledgerId}
                             securityId={draft.securityId}
                             sharesInput={draft.shares}
@@ -1372,7 +1465,11 @@ interface FieldRenderProps {
     /** Subset of `securities` that this brokerage account currently
      *  holds. Drives the picker's "holdings-first" ordering. */
     holdingsSecurityIds: ReadonlySet<string>;
+    /** The draft's brokerage, the one the save sends (a transfer's source). */
     brokerageAccountId: string;
+    /** A transfer of shares opened from its destination: its source's name, shown
+     *  read-only beside the destination picker. Null otherwise. */
+    transferFrom: string | null;
     /** The brokerage's currency, the one Amount, Fee and Price are typed in (ADR-0114
      *  D14, D15); null while the accounts load. */
     currency: string | null;
@@ -1380,6 +1477,8 @@ interface FieldRenderProps {
     /** The second amount's account, while it shows (ADR-0114 D14). */
     transferSide: SecondAmountSide | null;
     transferAmountError: string | null;
+    /** Set while the typed share count has more places than the security allows. */
+    sharesPlacesLimit: ComponentProps<typeof SharesField>['placesLimit'];
     setTransferAmount: (magnitude: number | null, fixed: boolean) => void;
     /** Amount's rounded-at-import note, in the Review editor (ADR-0114 D15). */
     amountNote: string | null;
@@ -1429,6 +1528,7 @@ function renderField(key: FieldKey, p: FieldRenderProps) {
                         value={p.draft.shares}
                         onChange={p.setShares}
                         error={p.errors.shares ?? null}
+                        placesLimit={p.sharesPlacesLimit}
                         pending={p.pending}
                     />
                 </div>
@@ -1495,18 +1595,25 @@ function renderField(key: FieldKey, p: FieldRenderProps) {
             );
         case 'transfer':
             return (
-                <div key={key} className="min-w-[12rem] flex-1">
-                    <TransferField
-                        accounts={p.accounts}
-                        frequent={p.frequent}
-                        brokerageAccountId={p.brokerageAccountId}
-                        valueId={p.draft.transferAccountId}
-                        onChangeId={p.setTransferAccountId}
-                        error={p.errors.transfer ?? null}
-                        pending={p.pending}
-                        restrictToInvestment={p.action === 'transfer_shares'}
-                    />
-                </div>
+                <Fragment key={key}>
+                    {p.transferFrom !== null ? (
+                        <div className="min-w-[10rem]">
+                            <TransferSourceField name={p.transferFrom} />
+                        </div>
+                    ) : null}
+                    <div className="min-w-[12rem] flex-1">
+                        <TransferField
+                            accounts={p.accounts}
+                            frequent={p.frequent}
+                            brokerageAccountId={p.brokerageAccountId}
+                            valueId={p.draft.transferAccountId}
+                            onChangeId={p.setTransferAccountId}
+                            error={p.errors.transfer ?? null}
+                            pending={p.pending}
+                            restrictToInvestment={p.action === 'transfer_shares'}
+                        />
+                    </div>
+                </Fragment>
             );
         case 'fee':
             return (
@@ -1536,14 +1643,4 @@ function renderField(key: FieldKey, p: FieldRenderProps) {
  */
 function atPlacesIfChanged(value: number | null, opened: number | null, currency: string | null): number | null {
     return value === null || value === opened ? value : roundToMinorUnits(value, currency);
-}
-
-/**
- * Round to <c>digits</c> decimal places (toFixed → parse). Used by the price ↔ amount
- * link for the figures that are not money, per-share prices and share counts, at six
- * places. The amount the link derives is money and rounds through roundToMinorUnits at
- * the brokerage currency's places (ADR-0114 D15).
- */
-function roundTo(value: number, digits: number): number {
-    return Number.parseFloat(value.toFixed(digits));
 }

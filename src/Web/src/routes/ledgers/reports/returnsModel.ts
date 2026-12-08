@@ -1,11 +1,11 @@
 import { rateUnavailableTitle } from '@/lib/conversion';
 import { formatLedgerDateLong } from '@/lib/dates';
+import type { ReturnsResult } from '@/lib/types/portfolio';
 import type {
     ReportSpec, ReturnsBenchmark, ReturnsReason, ReturnsSeries, ReturnsSeriesPoint, ReturnsShow,
 } from '@/types/report';
 
-import { describeRange } from './RangePicker';
-import type { ReportSearch } from './ReportView';
+import type { ReportSearch } from './reportSpec';
 
 /**
  * The Returns report's spec and the plain words for its figures.
@@ -43,6 +43,23 @@ export function isSinceInception(spec: Pick<ReportSpec, 'dateMode' | 'from'>): b
     return spec.dateMode !== 'Sliding' && !spec.from;
 }
 
+/**
+ * The accounts a returns spec covers, and whether each is drawn beside the combined
+ * line (ADR-0118). A spec stored or linked before the list keeps its meaning: its one
+ * `accountId` is the one-account list, and its `includeAccounts` is Show each account
+ * when it named no account (a single account's line is drawn alone). The new keys win
+ * where both are carried; neither is off.
+ */
+function returnsAccounts(search: ReportSearch): Pick<ReportSpec, 'accountIds' | 'showEachAccount'> {
+    const legacyId = typeof search.accountId === 'string' && search.accountId !== '' ? search.accountId : undefined;
+    const accountIds = search.accountIds !== undefined && search.accountIds.length > 0
+        ? [...search.accountIds]
+        : legacyId !== undefined ? [legacyId] : undefined;
+    const showEachAccount = search.showEachAccount
+        ?? (search.includeAccounts !== undefined ? search.includeAccounts === true && legacyId === undefined : false);
+    return { accountIds, showEachAccount };
+}
+
 /** Fill the gaps so the page always has a complete, runnable returns spec. */
 export function returnsSpecFromSearch(search: ReportSearch): ReportSpec {
     const bucket = search.bucket === 'Quarter' || search.bucket === 'Year' ? search.bucket : 'Month';
@@ -59,26 +76,13 @@ export function returnsSpecFromSearch(search: ReportSearch): ReportSpec {
         windowAlign: search.dateMode === 'Sliding' ? (search.windowAlign ?? true) : undefined,
         from: search.from,
         to: search.to,
-        accountId: search.accountId,
-        includeAccounts: search.includeAccounts ?? true,
+        ...returnsAccounts(search),
         returnsShow: search.returnsShow ?? 'index',
         // The chart is the report's face; the table is its counterpart.
         view: search.view ?? 'chart',
         // Kept whatever the view: Gain hides the control and keeps the pick (ADR-0114 D1).
         benchmark: benchmarkSymbol(search.benchmark),
     };
-}
-
-/**
- * What a returns spec shows, as a saved card and the view's subtitle say it. The pick
- * is named ("vs VT") wherever it is compared: on Index and in the table, not on Gain,
- * which draws no benchmark.
- */
-export function describeReturnsSpec(spec: ReportSpec, chartMeasure = true): string {
-    const gain = chartMeasure && spec.returnsShow === 'gain';
-    const first = chartMeasure ? (gain ? 'Gain' : 'Index') : 'Table';
-    const vs = spec.benchmark && !gain ? ` · vs ${spec.benchmark}` : '';
-    return `${first} · ${spec.bucket.toLowerCase()}ly · ${describeRange(spec).toLowerCase()}${vs}`;
 }
 
 /** Whether a spec is the Returns report. A spec with no marker is the aggregation. */
@@ -165,6 +169,36 @@ export function benchmarkGapSentence(p: ReturnsSeriesPoint, symbol: string): str
 }
 
 /**
+ * A point's Note, as the Returns table says it (and its CSV writes it): why its index
+ * is null, where an invested run starts or resumes, why its period return is null,
+ * and why its benchmark is, when the index is not.
+ */
+export function returnsNote(
+    points: readonly ReturnsSeriesPoint[], i: number, benchmark: ReturnsBenchmark | null, sinceInception: boolean,
+): string {
+    const p = points[i]!;
+    if (p.index === null) {
+        // The benchmark pauses with the index, and resumes from its own last value too.
+        if (benchmark && p.indexUnavailableReason === 'no_invested_base') {
+            return 'No invested balance at this point; the index and the benchmark resume from their last values when money returns.';
+        }
+        return indexReasonSentence(p);
+    }
+    const own = (() => {
+        const earlier = points.slice(0, i).some((q) => q.index !== null);
+        // A range of dates that opens with money invested starts where it opens, not
+        // where the money first went in: its first row is only the range's first.
+        if (!earlier) return !sinceInception && i === 0 ? '' : 'First invested point.';
+        if (points[i - 1]!.index === null) {
+            return 'Resumes after a gap; the period return is measured from the index at the gap’s start.';
+        }
+        return p.periodReturn === null ? reasonSentence(p.periodReturnUnavailableReason) : '';
+    })();
+    const gap = benchmark ? benchmarkGapSentence(p, benchmark.symbol) : '';
+    return [own, gap].filter((s) => s !== '').join(' ');
+}
+
+/**
  * The sentence a footnote adds when the benchmark's closes are converted into the
  * currency of a line it is compared with (ADR-0114 D3, unhedged). `against` are the
  * currencies of those lines.
@@ -227,12 +261,12 @@ export function tableFootnote(benchmark: ReturnsBenchmark | null, against: reado
 }
 
 /**
- * The series the chart draws the one benchmark line against: the ledger's when the
- * result has it, else the one account's (ADR-0114 D3: the server rebases each
- * series' own benchmark, and the chart shows one).
+ * The series the chart draws the one benchmark line against: the combined line (the
+ * ledger's, or the chosen accounts') when the result has it, else the one account's
+ * (ADR-0114 D3: the server rebases each series' own benchmark, and the chart shows one).
  */
 export function benchmarkAnchor(series: readonly ReturnsSeries[]): ReturnsSeries | undefined {
-    return ledgerSeries(series) ?? accountSeries(series)[0];
+    return combinedSeries(series) ?? accountSeries(series)[0];
 }
 
 /**
@@ -273,18 +307,81 @@ export function missingRates(
     ]));
 }
 
-/** What a series is called on the chart and in the table. */
+/**
+ * What a series is called on the chart and in the table: the ledger's line "All
+ * accounts (ledger)", a group's line its accounts' names (put on it by
+ * {@link nameGroupLines}), an account's its name.
+ */
 export const seriesName = (s: ReturnsSeries): string =>
-    s.scope === 'ledger' ? 'All accounts (ledger)' : (s.accountName ?? 'Account');
+    s.scope === 'ledger' ? 'All accounts (ledger)'
+        : s.scope === 'accounts' ? (s.accountName ?? 'Selected accounts')
+            : (s.accountName ?? 'Account');
 
-/** The ledger-wide series, if the result has one. */
-export function ledgerSeries(series: readonly ReturnsSeries[]): ReturnsSeries | undefined {
-    return series.find((s) => s.scope === 'ledger');
+/** "A", "A and B", "A, B and C", as the report's subtitle joins the accounts it covers. */
+function allOf(values: readonly string[]): string {
+    if (values.length <= 1) return values.join('');
+    return `${values.slice(0, -1).join(', ')} and ${values[values.length - 1]}`;
+}
+
+/**
+ * The series with a group's combined line named by its accounts (ADR-0118 D10): the
+ * names of the accounts the server lists on it, in its order, as the subtitle says them.
+ * An account the list has not named (or no longer holds) is said as the subtitle says
+ * it; before the list arrives, or with nothing to name, the line keeps the server's name.
+ */
+export function nameGroupLines(
+    series: readonly ReturnsSeries[], accounts: readonly { id: string; name: string }[] | undefined,
+): ReturnsSeries[] {
+    return series.map((s) => {
+        if (s.scope !== 'accounts' || accounts === undefined || (s.accountIds ?? []).length === 0) return s;
+        const byId = new Map(accounts.map((a) => [a.id, a.name]));
+        const ids = s.accountIds!;
+        const known = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+        const gone = ids.length - known.length;
+        const names = gone === 0 ? known
+            : [...known, gone === 1 ? 'an account that no longer exists' : `${gone} accounts that no longer exist`];
+        return { ...s, accountName: allOf(names) };
+    });
+}
+
+/** Whether a series is the report's combined line: the ledger's, or a group's. */
+export const isCombined = (s: ReturnsSeries): boolean => s.scope === 'ledger' || s.scope === 'accounts';
+
+/** The combined series (the ledger's, or the chosen accounts'), if the result has one. */
+export function combinedSeries(series: readonly ReturnsSeries[]): ReturnsSeries | undefined {
+    return series.find(isCombined);
 }
 
 export function accountSeries(series: readonly ReturnsSeries[]): ReturnsSeries[] {
     return series.filter((s) => s.scope === 'account');
 }
+
+/** The `yyyy-MM-dd` of the instant just before `iso`: the last day a window ending there counts. */
+function dayBefore(iso: string): string {
+    return new Date(Date.parse(iso) - 1).toISOString().slice(0, 10);
+}
+
+/**
+ * The day the summary's start value is on ("on 2023-11-28"). A range of dates is
+ * valued at the instant before it opens, so its start value is the day before its
+ * first; since inception is valued at its first activity, so it is that day.
+ */
+export function summaryStartDay(summary: Pick<ReturnsResult, 'startDate'>, sinceInception: boolean): string {
+    return sinceInception ? summary.startDate.slice(0, 10) : dayBefore(summary.startDate);
+}
+
+/**
+ * The day the summary's end value is on ("on 2026-11-28"): the last day the range
+ * counts. An explicit end is exclusive, and the default end is the last instant of
+ * today, so the instant before either is on that day.
+ */
+export function summaryEndDay(summary: Pick<ReturnsResult, 'endDate'>): string {
+    return dayBefore(summary.endDate);
+}
+
+/** The second footnote line the summary brings (ADR-0118 D10). */
+export const SUMMARY_FOOTNOTE = 'The summary covers the whole range. Its two returns are a year\'s rate: '
+    + 'money-weighted counts when money went in and out, time-weighted leaves it out.';
 
 /** A series' drawable value for the chart's measure; null is a break, never a zero. */
 export function valueOf(point: ReturnsSeriesPoint, show: ReturnsShow): number | null {

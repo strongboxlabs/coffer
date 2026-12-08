@@ -84,8 +84,10 @@ public sealed record SimpleFinTransaction(
     /// the transaction (cleared).</summary>
     long PostedUnix,
     /// <summary>Optional UTC seconds-since-epoch — when the user
-    /// transacted (v2.0.0). Prefer this for the user-visible
-    /// date when present; fall back to <see cref="PostedUnix"/>.</summary>
+    /// transacted (v2.0.0): an optional feed tax date. It is stored
+    /// only when on another UTC day than <see cref="PostedUnix"/>
+    /// (<c>IngestOrchestrator.FeedTaxDate</c>); the register date is
+    /// always <see cref="PostedUnix"/>.</summary>
     long? TransactedAtUnix,
     decimal Amount,
     /// <summary>SimpleFIN v2.0.0 <c>payee</c>: the cleaned merchant /

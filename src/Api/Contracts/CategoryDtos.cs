@@ -57,6 +57,11 @@ public sealed record MergeCategoryRequest(Guid TargetId, bool DryRun = false);
 /// one for that month: anything beneath the destination (the source's sub-categories and its own)
 /// against the destination's, and what arrived against the destination's ancestors'. Zero on a
 /// dry run.</param>
+/// <param name="SavedReportsRepointed">Saved reports filtering on the source that now filter on
+/// the destination and that the merging user can see: their own and the ledger-shared ones
+/// (ADR-0104 D3). Another member's private report is repointed but not counted, so the echo
+/// never says it exists, as <see cref="MergeTagResponse.SavedReportsRepointed"/>. Zero on a
+/// dry run, which repoints nothing.</param>
 public sealed record MergeCategoryResponse(
     int TransactionsMoved, int ChildrenReparented, bool DryRun,
-    int BudgetTargetsMoved = 0, int BudgetTargetsDropped = 0);
+    int BudgetTargetsMoved = 0, int BudgetTargetsDropped = 0, int SavedReportsRepointed = 0);

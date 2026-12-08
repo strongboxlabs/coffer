@@ -108,28 +108,30 @@ public sealed class BudgetProgressRepository
         return mark < 0m ? 0m : mark;
     }
 
-    /// <summary>
-    /// A category and every category beneath it.
-    /// </summary>
-    /// <remarks>
-    /// The budget table is a rollup, so a row's number already contains its
-    /// descendants. Listing only the row's DIRECT postings would show a list
-    /// that does not add up to the figure the reader just clicked, which is the
-    /// question they are asking. Walking here rather than in the client keeps
-    /// it to one request per expansion; the walk itself is
-    /// <see cref="CategoryTree.DescendantsAsync"/>, shared with the register's
-    /// subtree scope.
-    /// </remarks>
-    public async Task<IReadOnlyCollection<Guid>> CategorySubtreeAsync(
-        Guid ledgerId, Guid categoryId, CancellationToken cancellationToken = default) =>
-        await CategoryTree
-            .DescendantsAsync(_db, ledgerId, categoryId, includeRoot: true, cancellationToken)
-            .ConfigureAwait(false);
-
     /// <summary>Default trailing window. Three months is long enough to absorb a
     /// fortnightly shop landing twice in one month and short enough that a rent
     /// rise stops looking anomalous within a quarter.</summary>
     public const int DefaultWindowMonths = 3;
+
+    /// <summary>What every budget figure measures: spending, so only expense categories'
+    /// postings count. The budget's drill-down lists the same kinds.</summary>
+    public const ReportMeasure BudgetMeasure = ReportMeasure.Spending;
+
+    /// <summary>
+    /// The summary a month's rows come from: spending by category, rolled up, so a row's
+    /// figure holds its subtree. The budget's drill-down into a row is a drill into this
+    /// summary, so it lists exactly the postings the row counts.
+    /// </summary>
+    internal static ReportSpec MonthSpec(Guid ledgerId, DateTime monthStartUtc) => new()
+    {
+        LedgerId = ledgerId,
+        FromUtc = monthStartUtc,
+        ToUtc = monthStartUtc.AddMonths(1),
+        Measure = BudgetMeasure,
+        GroupBy = ReportGroupBy.Category,
+        TimeBucket = ReportTimeBucket.None,
+        Rollup = true,
+    };
 
     /// <param name="monthStartUtc">
     /// First instant of the reported month, UTC. The caller owns the calendar
@@ -160,16 +162,8 @@ public sealed class BudgetProgressRepository
         var windowStartUtc = monthStartUtc.AddMonths(-windowMonths);
 
         // The reported month.
-        var actual = await _reporting.SummarizeAsync(new ReportSpec
-        {
-            LedgerId = ledgerId,
-            FromUtc = monthStartUtc,
-            ToUtc = monthEndUtc,
-            Measure = ReportMeasure.Spending,
-            GroupBy = ReportGroupBy.Category,
-            TimeBucket = ReportTimeBucket.None,
-            Rollup = true,
-        }, cancellationToken).ConfigureAwait(false);
+        var actual = await _reporting.SummarizeAsync(MonthSpec(ledgerId, monthStartUtc), cancellationToken)
+            .ConfigureAwait(false);
 
         // The trailing window, EXCLUDING the reported month — comparing a month
         // against an average that contains it drags the average toward whatever
@@ -179,7 +173,7 @@ public sealed class BudgetProgressRepository
             LedgerId = ledgerId,
             FromUtc = windowStartUtc,
             ToUtc = monthStartUtc,
-            Measure = ReportMeasure.Spending,
+            Measure = BudgetMeasure,
             GroupBy = ReportGroupBy.Category,
             TimeBucket = ReportTimeBucket.None,
             Rollup = true,
@@ -505,7 +499,7 @@ public sealed class BudgetProgressRepository
             LedgerId = ledgerId,
             FromUtc = beforeUtc.AddMonths(-24),
             ToUtc = beforeUtc,
-            Measure = ReportMeasure.Spending,
+            Measure = BudgetMeasure,
             GroupBy = ReportGroupBy.Category,
             TimeBucket = ReportTimeBucket.Month,
         }, cancellationToken).ConfigureAwait(false);
@@ -538,7 +532,7 @@ public sealed class BudgetProgressRepository
             LedgerId = ledgerId,
             FromUtc = fromUtc,
             ToUtc = toUtc,
-            Measure = ReportMeasure.Spending,
+            Measure = BudgetMeasure,
             GroupBy = ReportGroupBy.Category,
             TimeBucket = ReportTimeBucket.Day,
             Rollup = false,

@@ -143,7 +143,7 @@ public sealed partial class SyntheticLedgerOriginatingAccountTests : DatabaseTes
         await Seeded(nameof(SyntheticLedger.AddInvestmentSellAsync));
         await ledger.AddSharesInAsync(brokerage.Id, holdings, category.Id, security, 3m, 60m, At);
         await Seeded(nameof(SyntheticLedger.AddSharesInAsync));
-        await ledger.AddInvestmentDividendAsync(brokerage.Id, holdings, security, category.Id, 2m, At);
+        await ledger.AddInvestmentDividendAsync(brokerage.Id, security, category.Id, 2m, At);
         await Seeded(nameof(SyntheticLedger.AddInvestmentDividendAsync));
         await ledger.AddTransferSharesAsync(
             brokerage.Id, holdings, dest.Id, dest.HoldingsAccountId!.Value, security, 2m, 20m, At);

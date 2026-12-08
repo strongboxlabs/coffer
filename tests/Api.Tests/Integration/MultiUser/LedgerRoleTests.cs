@@ -92,7 +92,7 @@ public sealed class LedgerRoleTests : DatabaseTest
         Assert.Equal(LedgersRepository.MemberChangeResult.SystemUser,
             await repo.SetMemberRoleAsync(ledger.LedgerId, UserRow.SystemUserId, "editor"));
         Assert.Equal(LedgersRepository.MemberChangeResult.SystemUser,
-            await repo.RemoveMemberAsync(ledger.LedgerId, UserRow.SystemUserId));
+            await repo.RemoveMemberAsync(ledger.LedgerId, UserRow.SystemUserId, ledger.UserId));
 
         // Bad inputs.
         Assert.Equal(LedgersRepository.MemberChangeResult.NotAMember,
@@ -104,13 +104,13 @@ public sealed class LedgerRoleTests : DatabaseTest
         Assert.Equal(LedgersRepository.MemberChangeResult.LastOwner,
             await repo.SetMemberRoleAsync(ledger.LedgerId, ledger.UserId, "viewer"));
         Assert.Equal(LedgersRepository.MemberChangeResult.LastOwner,
-            await repo.RemoveMemberAsync(ledger.LedgerId, ledger.UserId));
+            await repo.RemoveMemberAsync(ledger.LedgerId, ledger.UserId, ledger.UserId));
 
         // Promote the viewer to owner → two human owners → the original can now be removed.
         Assert.Equal(LedgersRepository.MemberChangeResult.Ok,
             await repo.SetMemberRoleAsync(ledger.LedgerId, viewerId, "owner"));
         Assert.Equal(LedgersRepository.MemberChangeResult.Ok,
-            await repo.RemoveMemberAsync(ledger.LedgerId, ledger.UserId));
+            await repo.RemoveMemberAsync(ledger.LedgerId, ledger.UserId, viewerId));
     }
 
     [Fact]

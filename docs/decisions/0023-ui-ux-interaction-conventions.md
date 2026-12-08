@@ -8,7 +8,8 @@
   formatted apart from money, money columns stay right-aligned, and the currency pickers
   offer every accepted code; §C and §Q: the second amount sits right of Amount, on the
   Balance track in register edit mode, where the faded pre-edit balance is then not
-  shown)
+  shown); amended 2026-11-24 by [ADR-0116](0116-tax-date-entered-vs-implied.md) D17
+  (Duplicate dates the copy today and leaves the tax date blank on both registers)
 * Date: 2026-05-12
 * Companion to: [ADR-0021](0021-ui-layout-and-principles.md)
 
@@ -240,7 +241,7 @@ Menu items:
 
 | Item | Behaviour | Disabled when |
 |---|---|---|
-| Duplicate | Opens the new-transaction form prefilled with the source row's payee / memo / amount / counterparty. `posted_at` defaults to today (the user usually wants the duplicate dated today). *(2026-10-27, [ADR-0108](0108-memo-and-tags-per-side.md) D1: the memo and tags copied are the ones this register shows, an inherited value included.)* | *(2026-10-27, ADR-0108 D1)* Not offered on a read-only row: a split line seen from its other side, or an investment event's counterpart row. |
+| Duplicate | Opens the new-transaction form prefilled with the source row's payee / memo / amount / counterparty. `posted_at` defaults to today (the user usually wants the duplicate dated today). *(2026-11-24, [ADR-0116](0116-tax-date-entered-vs-implied.md) D17: on both registers, and the tax date is left blank; the investment register kept the source's posted and tax dates.)* *(2026-10-27, [ADR-0108](0108-memo-and-tags-per-side.md) D1: the memo and tags copied are the ones this register shows, an inherited value included.)* | *(2026-10-27, ADR-0108 D1)* Not offered on a read-only row: a split line seen from its other side, or an investment event's counterpart row. |
 | Show other side | Navigates to the counterparty account's register with `?focus=<headerId>` so the receiving page scrolls + focuses the matching leg. | Counterparty account isn't visible to the user (RLS-filtered) or the row has no counterparty leg. |
 | Delete | Confirms via modal, then sends `DELETE /transactions/{id}`. Server hard-deletes manual entries (`external_id IS NULL`) and soft-hides feed / import-keyed rows (`is_hidden=true`) so a re-source doesn't resurrect them. | — |
 

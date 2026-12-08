@@ -29,8 +29,8 @@ namespace Coffer.Api.Tests.Integration.Notifications;
 /// and nothing in the API can make it now, so it is written past the API, as an earlier
 /// version's edit wrote it.</para>
 /// <para>Every <see cref="ApiFactory"/> runs one monitor pass at start, at a moment nothing
-/// controls; each test waits for that pass's announcement before changing anything, so
-/// the pass cannot see, or announce over, what the test does.</para>
+/// controls; each test waits for that pass to end (<see cref="ApiFactory.WaitForBootPassAsync"/>)
+/// before changing anything, so the pass cannot see, or announce over, what the test does.</para>
 /// </remarks>
 [Collection(ApiCollection.Name)]
 public sealed class ConsistencyVerdictTests : DatabaseTest
@@ -66,7 +66,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
     /// them (healthy), then the brokerage's currency changed past its edit. Returns the
     /// brokerage.
     /// </summary>
-    private async Task<Guid> TwoProjectionsOutOfStepAsync(HttpClient client, SyntheticLedger ledger)
+    private async Task<Guid> TwoProjectionsOutOfStepAsync(ApiFactory factory, HttpClient client, SyntheticLedger ledger)
     {
         var securityId = await ledger.AddSecurityAsync(name: "Security V", ticker: "SECV");
         var made = await client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/accounts",
@@ -86,7 +86,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
             });
         Assert.Equal(HttpStatusCode.Created, bought.StatusCode);
 
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         await using (var seed = Db.NewDbContext())
         {
@@ -94,22 +94,6 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
                 .ExecuteUpdateAsync(s => s.SetProperty(a => a.CurrencyCode, "EUR"));
         }
         return brokerage;
-    }
-
-    /// <summary>Block until the start pass has announced its verdict for this ledger.</summary>
-    private async Task WaitForStartPassAsync(Guid ledgerId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using (var db = Db.NewDbContext())
-            {
-                if (await db.LedgerEvents.AsNoTracking()
-                        .AnyAsync(e => e.LedgerId == ledgerId && e.EventKey == ConsistencyVerdicts.OkKey))
-                    return;
-            }
-            await Task.Delay(100);
-        }
-        Assert.Fail("The monitor's start pass never announced a verdict for this ledger.");
     }
 
     private static async Task<LedgerConsistencyStateDto> StateAsync(HttpClient client, Guid ledgerId) =>
@@ -160,7 +144,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        await TwoProjectionsOutOfStepAsync(client, ledger);
+        await TwoProjectionsOutOfStepAsync(factory, client, ledger);
 
         // Premise: the Overview says what the start pass found, before anything changed.
         var before = await StateAsync(client, ledger.LedgerId);
@@ -211,7 +195,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var owner = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
         using var viewer = AuthedClient(factory, await SessionCookieForAsync(viewerId));
-        await TwoProjectionsOutOfStepAsync(owner, ledger);
+        await TwoProjectionsOutOfStepAsync(factory, owner, ledger);
         var before = await StateAsync(viewer, ledger.LedgerId);
         Assert.True(before.Healthy);
         Assert.Empty(await OutstandingAsync(viewer, ledger.LedgerId));
@@ -243,7 +227,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        await TwoProjectionsOutOfStepAsync(client, ledger);
+        await TwoProjectionsOutOfStepAsync(factory, client, ledger);
         Assert.Equal(HttpStatusCode.OK, (await CheckAsync(client, ledger.LedgerId)).StatusCode);
 
         // What an earlier version's repair wrote: an info event, with the verdict untouched.
@@ -280,7 +264,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        await TwoProjectionsOutOfStepAsync(client, ledger);
+        await TwoProjectionsOutOfStepAsync(factory, client, ledger);
         Assert.Equal(HttpStatusCode.OK, (await CheckAsync(client, ledger.LedgerId)).StatusCode);
         Assert.Single(await OutstandingAsync(client, ledger.LedgerId));
 
@@ -368,7 +352,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
             Assert.Equal(HttpStatusCode.Created, made.StatusCode);
             brokerages.Add((await made.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
         }
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         // Both brokerages' currencies changed past the edit, as an earlier version's edit
         // left them: each one's holdings are still in the old currency.
@@ -402,7 +386,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         // One category line kept at its own figure beside an account in another currency, as
         // the released import left one, its balances recomputed as the seed helpers do; one
@@ -449,7 +433,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         // Two category lines kept at their own figures, as the released import left them.
         var bank = await ledger.AddBankAccountAsync("Account A", currencyCode: "EUR");
@@ -530,7 +514,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         await using var factory = new ApiFactory(Db).WithoutDevAuth()
             .WithServices(s => s.ConfigureDbContext<Coffer.Api.Db.AppDbContext>(o => o.AddInterceptors(afterCommit)));
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        await TwoProjectionsOutOfStepAsync(client, ledger);
+        await TwoProjectionsOutOfStepAsync(factory, client, ledger);
         Assert.Equal(HttpStatusCode.OK, (await CheckAsync(client, ledger.LedgerId)).StatusCode);
 
         afterCommit.Arm(_ => throw new InvalidOperationException("The check after the repair failed."));
@@ -586,7 +570,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         await using var factory = new ApiFactory(Db).WithoutDevAuth()
             .WithServices(s => s.ConfigureDbContext<Coffer.Api.Db.AppDbContext>(o => o.AddInterceptors(afterCommit)));
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        await TwoProjectionsOutOfStepAsync(client, ledger);
+        await TwoProjectionsOutOfStepAsync(factory, client, ledger);
         Assert.Equal(HttpStatusCode.OK, (await CheckAsync(client, ledger.LedgerId)).StatusCode);
         var accessor = factory.Services.GetRequiredService<Microsoft.AspNetCore.Http.IHttpContextAccessor>();
 
@@ -631,7 +615,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
         await using var factory = new ApiFactory(Db).WithoutDevAuth()
             .WithServices(s => s.ConfigureDbContext<Coffer.Api.Db.AppDbContext>(o => o.AddInterceptors(rewriteStart)));
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
-        var brokerage = await TwoProjectionsOutOfStepAsync(client, ledger);
+        var brokerage = await TwoProjectionsOutOfStepAsync(factory, client, ledger);
         Assert.Equal(HttpStatusCode.OK, (await CheckAsync(client, ledger.LedgerId)).StatusCode);
         var accessor = factory.Services.GetRequiredService<Microsoft.AspNetCore.Http.IHttpContextAccessor>();
 
@@ -712,7 +696,7 @@ public sealed class ConsistencyVerdictTests : DatabaseTest
                 });
             Assert.Equal(HttpStatusCode.Created, bought.StatusCode);
         }
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         // A repair that completed, so last_repaired_at holds a time to keep.
         await RepairAsync(client, ledger.LedgerId, ConsistencyProjections.PostingCounts);

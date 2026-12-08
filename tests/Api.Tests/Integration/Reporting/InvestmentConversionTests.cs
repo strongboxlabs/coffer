@@ -141,7 +141,7 @@ public sealed class InvestmentConversionTests : DatabaseTest
         await SeedRatesAsync(f.Ledger, "GBP", "USD", (DateOnly.FromDateTime(BuyDay), GbpRate));
 
         var snap = await NewRepo().HoldingsSnapshotAsync(
-            f.Ledger.LedgerId, accountId: null, asOfUtc: new DateTime(2026, 3, 1, 23, 59, 59, DateTimeKind.Utc));
+            f.Ledger.LedgerId, accountIds: null, asOfUtc: new DateTime(2026, 3, 1, 23, 59, 59, DateTimeKind.Utc));
 
         var eurRow = snap.Holdings.Single(h => h.SecurityId == f.EurFund);
         Assert.Equal(10m * 120m * EurAtBuy, eurRow.MarketValue);        // the last rate on or before then
@@ -155,7 +155,7 @@ public sealed class InvestmentConversionTests : DatabaseTest
     {
         var f = await SeedTwoCurrencyPortfolioAsync();   // no rate stored at all
 
-        var snap = await NewRepo().HoldingsSnapshotAsync(f.Ledger.LedgerId, f.Eur.Id);
+        var snap = await NewRepo().HoldingsSnapshotAsync(f.Ledger.LedgerId, [f.Eur.Id]);
 
         Assert.Equal("EUR", snap.CurrencyCode);
         Assert.Empty(snap.RateUnavailable);
@@ -298,7 +298,7 @@ public sealed class InvestmentConversionTests : DatabaseTest
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-            ledger.LedgerId, accountId, fromUtc: null, toUtc: Utc(2024, 12, 1), today: null);
+            ledger.LedgerId, accountId is { } one ? [one] : null, fromUtc: null, toUtc: Utc(2024, 12, 1), today: null);
     }
 
     /// <summary>
@@ -428,7 +428,7 @@ public sealed class InvestmentConversionTests : DatabaseTest
 
         // One brokerage's own series converts nothing, so it reads no rate.
         Assert.Equal(0, await CountAsync(r => r.ReturnsSeriesAsync(
-            ledger.LedgerId, second.Id, false, from, to, ReportTimeBucket.Month, today: null)));
+            ledger.LedgerId, [second.Id], false, from, to, ReportTimeBucket.Month, today: null)));
     }
 
     // ----- investment_income and realized_gains, written through the API ---------------
@@ -527,7 +527,7 @@ public sealed class InvestmentConversionTests : DatabaseTest
             byAccount.Rows.Select(r => (r.GroupId!.Value, r.Amount, r.CurrencyCode)));
 
         var oneBrokerage = await NewRepo().IncomeAsync(
-            ledger.LedgerId, null, null, eur.Id, null, InvestmentIncomeGroupBy.Security, ReportTimeBucket.None);
+            ledger.LedgerId, null, null, [eur.Id], null, InvestmentIncomeGroupBy.Security, ReportTimeBucket.None);
         Assert.Equal(("EUR", (decimal?)80m), (oneBrokerage.CurrencyCode, oneBrokerage.Total));
     }
 
@@ -615,7 +615,7 @@ public sealed class InvestmentConversionTests : DatabaseTest
         Assert.Equal(row.RealizedGain, all.TotalRealizedGain);
         Assert.Equal(row.RealizedGainLongTerm, all.TotalRealizedGainLongTerm);
 
-        var native = await NewRepo().RealizedGainsAsync(ledger.LedgerId, null, null, eur.Id, null);
+        var native = await NewRepo().RealizedGainsAsync(ledger.LedgerId, null, null, [eur.Id], null);
         Assert.Equal("EUR", native.CurrencyCode);
         var own = Assert.Single(native.Rows);
         Assert.Equal((600m, 360m, 240m, 140m),

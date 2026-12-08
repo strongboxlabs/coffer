@@ -49,7 +49,7 @@ public sealed class ReturnsBoundaryTests : DatabaseTest
 
         await using var db = Db.NewDbContext();
         var r = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 6, 2));
 
         // The position is valued at the quoted price, at the feeder's 4dp scale. A
@@ -105,7 +105,7 @@ public sealed class ReturnsBoundaryTests : DatabaseTest
 
             await using var db = Db.NewDbContext();
             var r = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-                ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+                ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
                 nowUtc: Utc(2024, 6, 2));
 
             Assert.NotNull(r.TimeWeightedReturn);

@@ -174,6 +174,53 @@ public sealed class McpWriteTools
             : McpWriteResult.Fail(accountId, result.ToString());
     }
 
+    [McpServerTool(Name = "set_account_counts_in_net_worth"), Description(
+        "Set whether ONE account counts in net worth (FU-113, ADR-0118). countsInNetWorth = " +
+        "false leaves it out of net worth, total assets and liabilities, the net-worth history " +
+        "and the Net worth and Account balances reports' net worth (net_worth and " +
+        "net_worth_history leave it out too, and name it). Its balance, its register, the " +
+        "sidebar's type and folder totals and Cash ahead keep it. For an account held for " +
+        "someone else (a club's or a relative's). Every account starts counted. Call once per " +
+        "account (no batch). dryRun=true previews before/after without writing. Returns the " +
+        "before/after value. Resolve the id via list_accounts, whose countsInNetWorth shows " +
+        "the current value.")]
+    public static async Task<McpWriteResult> SetAccountCountsInNetWorth(
+        McpWriteGuard guard,
+        AccountsRepository accounts,
+        AccountsReportingRepository accountsRead,
+        [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
+        [Description("Account id (GUID) from list_accounts.")] Guid accountId,
+        [Description("true counts the account in net worth; false leaves it out.")] bool countsInNetWorth,
+        [Description("Preview only — report before/after without persisting.")]
+        bool dryRun = false,
+        CancellationToken cancellationToken = default)
+    {
+        guard.EnsureWritable();
+
+        // Current value (inactive accounts and categories included) for the before echo and
+        // the not-in-ledger check.
+        var before = (await accountsRead
+                .ListAccountsAsync(ledgerId, includeCategories: true, includeInactive: true, type: null,
+                    today: null, cancellationToken)
+                .ConfigureAwait(false))
+            .FirstOrDefault(a => a.Id == accountId);
+        if (before is null)
+            return McpWriteResult.Fail(accountId, "account-not-in-ledger");
+
+        static string Text(bool value) => value ? "true" : "false";
+        if (dryRun)
+            return new McpWriteResult(accountId, true, Text(before.CountsInNetWorth), Text(countsInNetWorth), null);
+
+        var result = await accounts.UpdateAsync(
+            ledgerId, accountId,
+            new UpdateAccountRequest { CountsInNetWorth = countsInNetWorth },
+            cancellationToken).ConfigureAwait(false);
+
+        return result == AccountsRepository.UpdateAccountResult.Ok
+            ? new McpWriteResult(accountId, true, Text(before.CountsInNetWorth), Text(countsInNetWorth), null)
+            : McpWriteResult.Fail(accountId, result.ToString());
+    }
+
     [McpServerTool(Name = "set_security_classification"), Description(
         "Set the rich classification of ONE security (ADR-0067). Fields: assetClass " +
         "(equity / fixed_income / multi_asset / cash / real_assets / alternative), " +
@@ -288,10 +335,12 @@ public sealed class McpWriteTools
         "written; a target that would sit beneath another for " +
         "the same month (anything beneath the target against the target's, what arrives " +
         "against the target's ancestors') is dropped; a real merge reports how many moved " +
-        "and were dropped. One pair per call; the assistant runs a category revamp as many " +
+        "and were dropped. Saved reports filtered on the source are repointed to the " +
+        "target, every member's included; the result reports how many of those you can " +
+        "see. One pair per call; the assistant runs a category revamp as many " +
         "merge_category calls. dryRun=true reports how many transactions / child " +
-        "categories would move without writing (budget targets are not previewed). " +
-        "Resolve ids via list_accounts (categories).")]
+        "categories would move without writing (budget targets and saved reports are not " +
+        "previewed). Resolve ids via list_accounts (categories).")]
     public static async Task<McpWriteResult> MergeCategory(
         McpWriteGuard guard,
         AccountsRepository accounts,
@@ -316,7 +365,8 @@ public sealed class McpWriteTools
         var after = dryRun
             ? $"would merge into {targetId}; source deactivated"
             : $"merged into {targetId}; source deactivated; "
-              + $"{r.BudgetTargetsMoved} budget targets moved, {r.BudgetTargetsDropped} dropped";
+              + $"{r.BudgetTargetsMoved} budget targets moved, {r.BudgetTargetsDropped} dropped; "
+              + $"{r.SavedReportsRepointed} saved report(s) now filter on it";
         return new McpWriteResult(sourceId, true, before, after, null);
     }
 
@@ -359,10 +409,11 @@ public sealed class McpWriteTools
         "rest. The whole call is rejected (nothing written) only when the target category " +
         "isn't in the ledger or the id list is empty. Returns { recategorized, unchanged, " +
         "category, rejects: [{ headerId, reason }] }. reason is one of split / transfer / " +
-        "investment-transaction / not-in-ledger / ledger-write-busy. Each transaction is " +
+        "investment-transaction / not-in-ledger / ledger-write-busy / in-kind-row-locked. Each transaction is " +
         "saved on its own, so recategorized counts every one that moved, whatever was " +
         "rejected after it. ledger-write-busy means another change to the ledger was still " +
-        "being saved: that transaction was not changed; send it again. dryRun=true previews the split without " +
+        "being saved: that transaction was not changed; send it again. in-kind-row-locked means an " +
+        "in-kind transfer of shares holds the transaction; delete that transfer first. dryRun=true previews the split without " +
         "writing. Resolve header ids via the register / list_transactions and the category " +
         "id via list_accounts.")]
     public static async Task<McpBulkRecategorizeResult> SetTransactionCategory(
@@ -403,10 +454,11 @@ public sealed class McpWriteTools
         "splits it can't touch. Best-effort across headerIds: a header that isn't a " +
         "bank-shape split with a fromCategory posting is returned in 'rejects' with a reason " +
         "(investment-transaction / not-a-split / posting-not-found / unsupported-shape / " +
-        "not-in-ledger / apply-failed / ledger-write-busy), so one bad row never blocks the " +
+        "not-in-ledger / apply-failed / ledger-write-busy / in-kind-row-locked), so one bad row never blocks the " +
         "rest. Each transaction is saved on its own, so moved counts every posting that moved, " +
         "whatever was rejected after it. ledger-write-busy means another change to the ledger " +
-        "was still being saved: that transaction was not changed; send it again. BANK-SHAPE " +
+        "was still being saved: that transaction was not changed; send it again. in-kind-row-locked " +
+        "means an in-kind transfer of shares holds the transaction; delete that transfer first. BANK-SHAPE " +
         "ONLY — investment transactions are rejected. The whole call fails (nothing written) " +
         "only when the target category isn't in the ledger or the id list is empty. EVERY " +
         "fromCategory posting in a header moves (a re-home; no per-posting targeting). " +
@@ -559,47 +611,37 @@ public sealed class McpWriteTools
     }
 
     [McpServerTool(Name = "convert_in_kind_transfer"), Description(
-        "Convert a mis-recorded in-kind transfer (ADR-0065/0068): a (sell/sellx)+(buy/buyx) " +
-        "pair that is really shares moving between two accounts — same security, same date, " +
-        "equal quantity, distinct investment accounts — into ONE transfer_shares (carrying " +
-        "the FIFO lots + basis, zero realized gain). Between accounts in different " +
-        "currencies each lot's basis converts at the derived rate for its acquisition day " +
-        "(ADR-0114 D13); a lot with no rate refuses the whole conversion, naming each " +
-        "missing rate. The transfer's memo joins the two " +
-        "events' memos (the sell's first) and its tags are the union of theirs. Pass the two header ids. Use the read " +
-        "tool that finds in-kind candidates to identify pairs. (No dryRun — preview the pair " +
-        "via that read first.)")]
-    public static async Task<McpWriteResult> ConvertInKindTransfer(
+        "Convert a mis-recorded in-kind transfer (ADR-0065 D4): a sell or sellx plus the buy or " +
+        "buys that are really shares moving from one brokerage to another (same security, same " +
+        "currency, exactly equal shares) into ONE transfer_shares that carries the lots the " +
+        "source held on the sale's date, each with its own cost and purchase date, and no " +
+        "realized gain. The sale and buys are hidden, never deleted; corrections carry " +
+        "their cash (fees, income and the brokerage cash) so no account's balance on any day " +
+        "changes: one owned by the source brokerage (the sale's lines and the cash re-paired " +
+        "between the brokerages) and one owned by the destination (the buys' lines, and the " +
+        "re-paired cash when the source has no line in it), each only " +
+        "when it has lines to carry. A sale and buy on different days convert only when their " +
+        "cash nets to zero on every account; their one-day cash then goes. Refused, with the " +
+        "reason and the figure, when shares differ even slightly, the cash does not pair off, " +
+        "a line is mid-reconciliation, a line could not be owned by a brokerage it touches, or " +
+        "the source did not hold the shares. Run with dryRun=true first: it is the real write, " +
+        "rolled back, and returns the lots, the corrections' lines (each naming its correction, " +
+        "source or destination), every balance that changes per account and day, and every " +
+        "realized gain that changes. Deleting the transfer undoes the conversion. Use the " +
+        "in-kind candidates read to find units.")]
+    public static async Task<InKindConversionResult> ConvertInKindTransfer(
         McpWriteGuard guard,
         InvestmentTransactionsRepository investments,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
         [Description("The sell/sellx header id (GUID).")] Guid sellHeaderId,
-        [Description("The buy/buyx header id (GUID).")] Guid buyHeaderId,
+        [Description("The buy/buyx header ids (GUIDs): one, or the several buys whose shares add up to the sale's.")] Guid[] buyHeaderIds,
+        [Description("Preview only: the real write, rolled back.")] bool dryRun = false,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
-
-        var r = await investments
-            .ConvertInKindTransferAsync(ledgerId, sellHeaderId, buyHeaderId, cancellationToken)
+        return await investments
+            .ConvertInKindTransferAsync(ledgerId, sellHeaderId, buyHeaderIds, dryRun, cancellationToken)
             .ConfigureAwait(false);
-        return r.Result == InvestmentTransactionsRepository.ConvertInKindResult.Ok
-            ? new McpWriteResult(r.HeaderId, true, "sell + buy pair", "transfer_shares", null)
-            : McpWriteResult.Fail(sellHeaderId, ConvertFailure(r));
-    }
-
-    /// <summary>
-    /// Why a conversion failed: the outcome and the validation failure, and for a pair
-    /// between brokerages in different currencies whose lots have no rate (ADR-0114 D13)
-    /// each missing stored leg, in the direction it is stored, and its day.
-    /// </summary>
-    private static string ConvertFailure(InvestmentTransactionsRepository.ConvertInKindOutcome r)
-    {
-        if (r.CreateFail is not { } f) return r.Result.ToString();
-        var reason = $"{r.Result}:{f}";
-        return r.Detail?.MissingRates is { Count: > 0 } missing
-            ? reason + " (no rate: " + string.Join("; ", missing.Select(m =>
-                $"{m.FromCurrency}->{m.ToCurrency} on {m.Date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)}")) + ")"
-            : reason;
     }
 
     [McpServerTool(Name = "reparent_category"), Description(
@@ -672,7 +714,8 @@ public sealed class McpWriteTools
         "Merge a duplicate / alias security into the keeper (ADR-0068) — collapse records " +
         "that are really the same instrument (an alias with no ticker, or two rows for the " +
         "same fund). Repoints every transaction, realized gain, and provider-mapping from " +
-        "the source to the target, rebuilds holdings, then DEACTIVATES the source " +
+        "the source to the target, rewrites saved reports' security filters (every member's) " +
+        "to the target, rebuilds holdings, then DEACTIVATES the source " +
         "(reversible — not deleted; its own price history stays with it). One pair per call. " +
         "The answer counts the transaction lines that move and the accounts whose holdings are " +
         "rebuilt: each account that holds the source or carries its shares on a transaction. " +
@@ -985,70 +1028,158 @@ public sealed class McpWriteTools
     };
 
     [McpServerTool(Name = "update_price"), Description(
-        "Edit ONE existing price point (ADR-0070) - correct a close / high / low / volume or " +
-        "its date. Pass only the fields to change; null leaves a field alone. Editing marks " +
-        "the row manual (protected from automated fetch). A date change that collides with " +
-        "another price for the same security is rejected. dryRun previews. Resolve securityId " +
-        "+ priceId via price_history.")]
+        "Edit ONE existing price point (ADR-0070) - correct a close / high / low / volume / " +
+        "currency or its date. Pass only the fields to change; null leaves a field alone. " +
+        "To blank high, low or volume name it in clear (a list of \"high\", \"low\", " +
+        "\"volume\"); a value and a clear for the same field is rejected " +
+        "(clear-conflicts-with-value). currency is an ISO 4217 code, for correcting a price " +
+        "entered in the wrong currency (security-price-currency-invalid if it is not one). " +
+        "Editing marks the row manual (protected from automated fetch). A date change that " +
+        "collides with another price for the same security is rejected (DateConflict). " +
+        "dryRun runs every check the write runs and reports the row before and after, " +
+        "writing nothing. Resolve securityId via list_securities and priceId via price_history.")]
     public static async Task<McpWriteResult> UpdatePrice(
         McpWriteGuard guard,
         SecuritiesRepository securities,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
-        [Description("Security id (GUID) from price_history.")] Guid securityId,
+        [Description("Security id (GUID) from list_securities.")] Guid securityId,
         [Description("Price point id (GUID) from price_history.")] Guid priceId,
         [Description("New close / price (> 0); null leaves it.")] decimal? close = null,
         [Description("New high; null leaves it.")] decimal? high = null,
         [Description("New low; null leaves it.")] decimal? low = null,
         [Description("New volume; null leaves it.")] long? volume = null,
         [Description("New date, e.g. 2026-07-21; null leaves it.")] DateTime? date = null,
-        [Description("Preview only.")] bool dryRun = false,
+        [Description("Preview only: runs the write's checks, reports before and after, writes nothing.")] bool dryRun = false,
         MarketSeriesWriteTrigger? starts = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        [Description("New ISO 4217 currency of the price (e.g. USD); null leaves it.")] string? currency = null,
+        [Description("Fields to blank: any of \"high\", \"low\", \"volume\".")] IReadOnlyList<string>? clear = null)
     {
         guard.EnsureWritable();
 
-        if (close is null && high is null && low is null && volume is null && date is null)
+        if (!TryParsePriceClear(clear, out var cleared))
+            return McpWriteResult.Fail(priceId, "clear-field-invalid");
+        if ((high is not null && cleared.HasFlag(SecuritiesRepository.PriceClear.High))
+            || (low is not null && cleared.HasFlag(SecuritiesRepository.PriceClear.Low))
+            || (volume is not null && cleared.HasFlag(SecuritiesRepository.PriceClear.Volume)))
+            return McpWriteResult.Fail(priceId, "clear-conflicts-with-value");
+        if (close is null && high is null && low is null && volume is null && date is null
+            && string.IsNullOrWhiteSpace(currency) && cleared == SecuritiesRepository.PriceClear.None)
             return McpWriteResult.Fail(priceId, "nothing-to-change");
-        if (dryRun) return new McpWriteResult(priceId, true, null, "would update price point", null);
 
         // ADR-0114 D11: a price moved earlier can move its pair's start earlier.
-        var before = starts is null ? null : await starts.ReadAsync(ledgerId, cancellationToken).ConfigureAwait(false);
-        var result = await securities.PatchPriceAsync(ledgerId, securityId, priceId, new PatchSecurityPriceRequest
+        var before = dryRun || starts is null ? null : await starts.ReadAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        var outcome = await securities.PatchPriceDetailedAsync(ledgerId, securityId, priceId, new PatchSecurityPriceRequest
         {
             Price = close,
             High = high,
             Low = low,
             Volume = volume,
+            CurrencyCode = currency,
             PriceDate = date is { } d ? DateOnly.FromDateTime(d) : null,
-        }, cancellationToken).ConfigureAwait(false);
-        if (result == SecuritiesRepository.PatchPriceResult.Ok && before is not null)
+        }, cleared, dryRun, cancellationToken).ConfigureAwait(false);
+        if (outcome.Kind != SecuritiesRepository.PatchPriceResult.Ok)
+            return McpWriteResult.Fail(priceId, UpdatePriceFailureCode(outcome.Kind));
+        if (before is not null)
             await starts!.StartIfWidenedAsync(ledgerId, before, cancellationToken).ConfigureAwait(false);
 
-        return result == SecuritiesRepository.PatchPriceResult.Ok
-            ? new McpWriteResult(priceId, true, null, "updated", null)
-            : McpWriteResult.Fail(priceId, result.ToString());
+        return new McpWriteResult(priceId, true, FmtPrice(outcome.Before!),
+            dryRun ? "would be: " + FmtPrice(outcome.After!) : FmtPrice(outcome.After!), null);
     }
+
+    /// <summary>The names <c>update_price</c>'s <c>clear</c> accepts; false on any other.</summary>
+    private static bool TryParsePriceClear(IReadOnlyList<string>? names, out SecuritiesRepository.PriceClear clear)
+    {
+        clear = SecuritiesRepository.PriceClear.None;
+        foreach (var name in names ?? [])
+        {
+            switch (name?.Trim().ToLowerInvariant())
+            {
+                case "high": clear |= SecuritiesRepository.PriceClear.High; break;
+                case "low": clear |= SecuritiesRepository.PriceClear.Low; break;
+                case "volume": clear |= SecuritiesRepository.PriceClear.Volume; break;
+                default: return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>The error an <c>update_price</c> refusal reports: the REST code for the
+    /// currency refusal, else the result's name as before.</summary>
+    private static string UpdatePriceFailureCode(SecuritiesRepository.PatchPriceResult kind) => kind switch
+    {
+        SecuritiesRepository.PatchPriceResult.CurrencyInvalid => Errors.BusinessError.Codes.SecurityPriceCurrencyInvalid,
+        _ => kind.ToString(),
+    };
+
+    private static string FmtPrice(SecuritiesRepository.PriceSnapshot p) =>
+        $"{p.PriceDate:yyyy-MM-dd} close={p.Price} {p.CurrencyCode} high={p.High?.ToString() ?? "-"} " +
+        $"low={p.Low?.ToString() ?? "-"} volume={p.Volume?.ToString() ?? "-"} source={p.Source}" +
+        (p.TradeBacked ? " (trade-backed: reappears if its trade is edited or prices are re-seeded)" : "");
 
     [McpServerTool(Name = "delete_price"), Description(
         "Delete ONE price point (ADR-0070). Removes just that security+date price; other " +
-        "dates are untouched. dryRun previews. Resolve securityId + priceId via price_history.")]
+        "dates are untouched. The result shows the row that was (or, with dryRun, would be) " +
+        "deleted. A trade-source price that a trade still derives is deleted like any other " +
+        "but is flagged trade-backed: it reappears if that trade is edited or the prices are " +
+        "re-seeded (ADR-0084). Resolve securityId via list_securities and priceId via price_history.")]
     public static async Task<McpWriteResult> DeletePrice(
         McpWriteGuard guard,
         SecuritiesRepository securities,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
-        [Description("Security id (GUID) from price_history.")] Guid securityId,
+        [Description("Security id (GUID) from list_securities.")] Guid securityId,
         [Description("Price point id (GUID) from price_history.")] Guid priceId,
-        [Description("Preview only.")] bool dryRun = false,
+        [Description("Preview only: reports the row it would delete, writes nothing.")] bool dryRun = false,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
 
-        if (dryRun) return new McpWriteResult(priceId, true, null, "would delete price point", null);
+        var row = await securities.GetPriceSnapshotAsync(ledgerId, securityId, priceId, cancellationToken).ConfigureAwait(false);
+        if (row is null)
+            return McpWriteResult.Fail(priceId, SecuritiesRepository.DeletePriceResult.NotInSecurity.ToString());
+        if (dryRun) return new McpWriteResult(priceId, true, FmtPrice(row), "would delete", null);
 
         var result = await securities.DeletePriceAsync(ledgerId, securityId, priceId, cancellationToken).ConfigureAwait(false);
         return result == SecuritiesRepository.DeletePriceResult.Ok
-            ? new McpWriteResult(priceId, true, null, "deleted", null)
+            ? new McpWriteResult(priceId, true, FmtPrice(row), "deleted", null)
             : McpWriteResult.Fail(priceId, result.ToString());
+    }
+
+    [McpServerTool(Name = "delete_prices"), Description(
+        "Delete a security's price points over a date window and/or from one source (ADR-0070) " +
+        "- clean up a bad run of prices in one call. fromDate is inclusive, toDate exclusive; " +
+        "source is one of manual, fetch, trade, simplefin, import. At least one filter is " +
+        "required (filter-required), so it can never mean everything. More than 1000 matches " +
+        "is refused whole (too-many-prices): narrow the window. dryRun defaults to TRUE: it " +
+        "lists every price that would go (date, close, currency, source, tradeBacked) and " +
+        "deletes nothing; pass dryRun=false to delete exactly what the preview listed. A " +
+        "trade-source price a trade still derives is flagged tradeBacked and reappears if " +
+        "that trade is edited or the prices are re-seeded (ADR-0084). Resolve securityId via " +
+        "list_securities.")]
+    public static async Task<McpDeletePricesResult> DeletePrices(
+        McpWriteGuard guard,
+        SecuritiesRepository securities,
+        [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
+        [Description("Security id (GUID) from list_securities.")] Guid securityId,
+        [Description("Inclusive start date, e.g. 2026-01-01; omit for no lower bound.")] DateTime? fromDate = null,
+        [Description("Exclusive end date; omit for no upper bound.")] DateTime? toDate = null,
+        [Description("Only prices from this source: manual, fetch, trade, simplefin or import.")] string? source = null,
+        [Description("Preview only (default true): list what would go, delete nothing.")] bool dryRun = true,
+        CancellationToken cancellationToken = default)
+    {
+        guard.EnsureWritable();
+
+        var outcome = await securities.DeletePricesAsync(
+            ledgerId, securityId,
+            fromDate is { } f ? DateOnly.FromDateTime(f) : null,
+            toDate is { } t ? DateOnly.FromDateTime(t) : null,
+            string.IsNullOrWhiteSpace(source) ? null : source.Trim().ToLowerInvariant(),
+            dryRun, cancellationToken).ConfigureAwait(false);
+        return new McpDeletePricesResult(
+            outcome.Error is null, dryRun, outcome.Rows.Count, outcome.Deleted,
+            outcome.Rows.Select(r => new McpDeletedPrice(
+                r.Id, r.PriceDate, r.Price, r.CurrencyCode, r.Source, r.TradeBacked)).ToList(),
+            outcome.Error);
     }
 
     private static string FmtSecurity(SecurityDetailDto s) =>
@@ -1068,6 +1199,15 @@ public sealed class McpWriteTools
 
 /// <summary>Outcome of a single-entity write primitive (ADR-0068): the id, whether
 /// it succeeded, the value before/after, and an error code when it didn't.</summary>
+/// <summary>One price a <c>delete_prices</c> call matched.</summary>
+public sealed record McpDeletedPrice(
+    Guid Id, DateOnly PriceDate, decimal Price, string CurrencyCode, string Source, bool TradeBacked);
+
+/// <summary>Outcome of <c>delete_prices</c>: how many prices matched, how many were
+/// deleted (0 on a dry run), and the matches themselves.</summary>
+public sealed record McpDeletePricesResult(
+    bool Ok, bool DryRun, int Matched, int Deleted, IReadOnlyList<McpDeletedPrice> Prices, string? Error);
+
 public sealed record McpWriteResult(
     Guid Id, bool Ok, string? Before, string? After, string? Error)
 {

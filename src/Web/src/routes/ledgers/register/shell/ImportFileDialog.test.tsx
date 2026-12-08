@@ -99,7 +99,7 @@ describe('ImportFileDialog undo', () => {
         // the confirm can state a real number. A single click that deletes money is
         // not an affordance worth having.
         const undo = vi.spyOn(apiModule, 'undoImport').mockResolvedValue({
-            found: 47, deleted: 0, tooLarge: false,
+            found: 47, deleted: 0, tooLarge: false, inKindConverted: false,
         });
 
         const { user } = await atResultStep();
@@ -119,7 +119,7 @@ describe('ImportFileDialog undo', () => {
         // "Confirm undo" beside "Import another" and "Done", the user would be one
         // mis-click from deleting the rows, with no way back but closing the dialog.
         const undo = vi.spyOn(apiModule, 'undoImport').mockResolvedValue({
-            found: 47, deleted: 0, tooLarge: false,
+            found: 47, deleted: 0, tooLarge: false, inKindConverted: false,
         });
 
         const { user } = await atResultStep();
@@ -148,7 +148,7 @@ describe('ImportFileDialog undo', () => {
         // run resolves — so the absence below is judged on a settled frame and
         // not on a pending one.
         vi.spyOn(apiModule, 'undoImport').mockResolvedValue({
-            found: 47, deleted: 0, tooLarge: false,
+            found: 47, deleted: 0, tooLarge: false, inKindConverted: false,
         });
 
         const { user } = await atResultStep();
@@ -162,8 +162,8 @@ describe('ImportFileDialog undo', () => {
 
     it('removes the rows only after the confirm, and names the real recovery', async () => {
         const undo = vi.spyOn(apiModule, 'undoImport')
-            .mockResolvedValueOnce({ found: 47, deleted: 0, tooLarge: false })
-            .mockResolvedValueOnce({ found: 47, deleted: 47, tooLarge: false });
+            .mockResolvedValueOnce({ found: 47, deleted: 0, tooLarge: false, inKindConverted: false })
+            .mockResolvedValueOnce({ found: 47, deleted: 47, tooLarge: false, inKindConverted: false });
 
         const { user } = await atResultStep();
         await user.click(screen.getByRole('button', { name: /undo this import/i }));
@@ -193,8 +193,8 @@ describe('ImportFileDialog undo', () => {
         // Asserting the API call and the copy is not enough: both can be right while
         // the visible consequence is wrong.
         vi.spyOn(apiModule, 'undoImport')
-            .mockResolvedValueOnce({ found: 47, deleted: 0, tooLarge: false })
-            .mockResolvedValueOnce({ found: 47, deleted: 47, tooLarge: false });
+            .mockResolvedValueOnce({ found: 47, deleted: 0, tooLarge: false, inKindConverted: false })
+            .mockResolvedValueOnce({ found: 47, deleted: 47, tooLarge: false, inKindConverted: false });
 
         const { user, onUndone } = await atResultStep();
         await user.click(screen.getByRole('button', { name: /undo this import/i }));
@@ -209,7 +209,7 @@ describe('ImportFileDialog undo', () => {
 
     it('refuses an import too large to undo without pretending to try', async () => {
         vi.spyOn(apiModule, 'undoImport').mockResolvedValue({
-            found: 20000, deleted: 0, tooLarge: true,
+            found: 20000, deleted: 0, tooLarge: true, inKindConverted: false,
         });
 
         const { user } = await atResultStep();

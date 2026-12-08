@@ -1,3 +1,4 @@
+using Coffer.Api.Db.Entities;
 using Coffer.Domain.Money;
 
 namespace Coffer.Api.Loans;
@@ -47,6 +48,24 @@ public static class LoanAmortization
         for (var i = 0; i < paymentCount; i++) factor *= 1m + r;
 
         return CurrencyMinorUnits.RoundUpToMinorUnit(originalPrincipal * r * factor / (factor - 1m), currencyCode);
+    }
+
+    /// <summary>
+    /// The periodic payment (principal + interest) a loan's terms set, in its currency: a
+    /// computed payment is <see cref="PeriodicPayment"/> over the ORIGINAL terms, rounded up
+    /// to one minor unit (ADR-0114 D15); a fixed payment is the stored figure, nothing when
+    /// none is stored. The one rule the managed reminder and the Loan schedule both price a
+    /// payment by (FU-112).
+    /// </summary>
+    /// <param name="currencyCode">The loan account's currency.</param>
+    public static decimal PaymentFor(LoanTermsRow terms, string currencyCode)
+    {
+        ArgumentNullException.ThrowIfNull(terms);
+        return terms.PaymentIsComputed
+            ? PeriodicPayment(
+                terms.OriginalPrincipal, terms.AnnualInterestRate, terms.PaymentCount, terms.PaymentsPerYear,
+                currencyCode)
+            : terms.FixedPayment ?? 0m;
     }
 
     /// <summary>

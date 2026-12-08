@@ -34,7 +34,8 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
             ref={ref}
             type="checkbox"
             className={cn(
-                'size-icon-md rounded border-border text-accent',
+                // accent-color is what colours a native checkbox; a text colour does not.
+                'size-icon-md rounded border-border accent-accent',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                 // A pending checkbox (aria-disabled, pending.ts) looks as a disabled one does.
                 'disabled:cursor-not-allowed disabled:opacity-50',

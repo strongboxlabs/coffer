@@ -40,7 +40,7 @@ const bankDetail: AccountDetail = {
     id: 'a1', ledgerId: LEDGER, parentId: null, name: 'Checking', accountType: 'bank',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
     institutionName: 'Bank X', accountNumber: '1234', routingNumber: '5678',
-    accountUrl: null, notes: null, openingBalance: 0, openedOn: null, taxStatus: null, loanTerms: null,
+    accountUrl: null, notes: null, openingBalance: 0, openedOn: null, taxStatus: null, countsInNetWorth: true, loanTerms: null,
     managedReminder: null,
 };
 
@@ -278,5 +278,70 @@ describe('AccountEditorDialog', () => {
 
         await waitFor(() => expect(loanPaymentPreview).toHaveBeenCalled());
         expect(await screen.findByText(/Estimated payment/)).toBeInTheDocument();
+    });
+});
+
+describe('AccountEditorDialog: Count in net worth (ADR-0118, FU-113)', () => {
+    const HELP = 'Its balance stays in its register and in the sidebar\'s totals. Net worth, its history and the Net worth reports leave it out.';
+
+    it('edit: sits under Tax treatment, with its help text, prefilled from the account', async () => {
+        fetchAccount.mockResolvedValue({ ...bankDetail, countsInNetWorth: false });
+        renderDialog(bank);
+        const box = await screen.findByRole('checkbox', { name: 'Count in net worth' });
+        await waitFor(() => expect(box).not.toBeChecked());
+        expect(box).toHaveAccessibleDescription(HELP);
+        // Directly after Tax treatment in the form's order.
+        const tax = screen.getByLabelText('Tax treatment');
+        expect(tax.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        const fields = [...document.querySelectorAll('input, select, textarea')];
+        expect(fields[fields.indexOf(tax) + 1]).toBe(box);
+    });
+
+    it('edit: saves the box as it is left', async () => {
+        renderDialog(bank);
+        const box = await screen.findByRole('checkbox', { name: 'Count in net worth' });
+        await waitFor(() => expect(box).toBeChecked());
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+        await userEvent.click(box);
+        await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(updateAccount).toHaveBeenCalledWith(LEDGER, 'a1', expect.objectContaining({
+            countsInNetWorth: false,
+        })));
+    });
+
+    it('edit: saving it refreshes the Net worth and Account balances reports and the overview', async () => {
+        const { qc } = renderDialog(bank);
+        const box = await screen.findByRole('checkbox', { name: 'Count in net worth' });
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+        await userEvent.click(box);
+        // Each read open with its own request, as the reports and the home screen key them.
+        for (const key of [
+            ['net-worth-report', LEDGER, 'q'], ['balances-report', LEDGER, 'q'], ['overview', LEDGER],
+        ]) qc.setQueryData(key, {});
+
+        await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(updateAccount).toHaveBeenCalled());
+
+        await waitFor(() => {
+            for (const key of [['net-worth-report', LEDGER, 'q'], ['balances-report', LEDGER, 'q'], ['overview', LEDGER]])
+                expect(qc.getQueryState(key)?.isInvalidated, key[0]).toBe(true);
+        });
+    });
+
+    it('is not offered on a new account: a new account starts counted', async () => {
+        renderDialog(null);
+        expect(screen.getByRole('button', { name: 'Create' })).toBeInTheDocument();
+        expect(screen.queryByRole('checkbox', { name: 'Count in net worth' })).toBeNull();
+    });
+
+    it('a category has no box and sends none', async () => {
+        const category: AccountSummary = { ...bank, id: 'c1', name: 'Groceries', accountType: 'category', categoryKind: 'expense' };
+        fetchAccount.mockResolvedValue({ ...bankDetail, id: 'c1', name: 'Groceries', accountType: 'category', categoryKind: 'expense' });
+        renderDialog(category);
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+        expect(screen.queryByRole('checkbox', { name: 'Count in net worth' })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+        await waitFor(() => expect(updateAccount).toHaveBeenCalledTimes(1));
+        expect(updateAccount.mock.calls[0]![2].countsInNetWorth).toBeUndefined();
     });
 });

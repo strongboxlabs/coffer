@@ -19,6 +19,10 @@ namespace Coffer.Api.Mcp;
 /// absence of the tool (ADR-0081 D1). Scoped so it reads the current request's
 /// principal.
 /// </summary>
+/// <remarks>Each refusal is an <see cref="McpRefusalException"/>, so the client reads what
+/// stopped the write and the audit filter records it as a refusal (ADR-0063, amended
+/// 2026-11-25). The type changes what the client reads, not what is refused: it is thrown
+/// at the same point, before the tool touches anything.</remarks>
 public sealed class McpWriteGuard
 {
     private readonly McpRuntimeState _runtime;
@@ -35,13 +39,13 @@ public sealed class McpWriteGuard
     public void EnsureWritable()
     {
         if (!_runtime.WritesEnabled)
-            throw new InvalidOperationException(
+            throw new McpRefusalException(
                 "MCP writes are disabled for this deployment. An administrator must enable them in Settings.");
 
         var user = _http.HttpContext?.User;
         // Both auth paths (the load-bearing correctness point, ADR-0081 D1); see McpScopes.Has.
         if (user is null || !McpScopes.Has(user, McpScopes.Write))
-            throw new InvalidOperationException(
+            throw new McpRefusalException(
                 "This MCP token is read-only. Writing requires a token granted the 'coffer.write' scope.");
     }
 }

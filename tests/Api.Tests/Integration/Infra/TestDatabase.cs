@@ -125,6 +125,7 @@ public sealed partial class TestDatabase : IAsyncDisposable
             .AddInterceptors(new FixedUserConnectionInterceptor(userId))
             .AddInterceptors(extra)
             .AddInterceptors(
+                new Coffer.Api.Db.Guard.BalanceGuardTouchInterceptor(),
                 new LegDerivedRecomputeInterceptor(
                     Microsoft.Extensions.Logging.Abstractions.NullLogger<LegDerivedRecomputeInterceptor>.Instance),
                 new HoldingsRecomputeInterceptor(),

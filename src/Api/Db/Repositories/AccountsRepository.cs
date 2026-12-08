@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Quotes;
 using Coffer.Domain.Money;
 
@@ -145,7 +146,8 @@ public sealed class AccountsRepository
                 a.HoldingsAccountId,
                 a.IsTradeCommission,
                 a.InstitutionName,
-                a.ImportProviderKey))
+                a.ImportProviderKey,
+                a.CountsInNetWorth))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -662,6 +664,25 @@ public sealed class AccountsRepository
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
 
+        // The flag decides whether a buy's fee is part of its lot's cost, which a transfer
+        // carries: every position on the brokerage's holdings account changes from its start
+        // when the flag changes, so every transfer out of it, and down the chains their
+        // arrivals start, is re-planned after the recompute (ADR-0119 D13). No leg moves but
+        // theirs, under the guard.
+        var changes = await _db.Accounts.AsNoTracking()
+            .AnyAsync(a => a.Id == accountId && a.LedgerId == ledgerId && a.IsTradeCommission != isTradeCommission,
+                cancellationToken)
+            .ConfigureAwait(false);
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                changes && brokerage.HoldingsAccountId is { } holdings
+                    ? await WalkPlaces.OfPositionsFromStartAsync(_db, ledgerId, [holdings], null, cancellationToken).ConfigureAwait(false)
+                    : [],
+                null, null, cancellationToken)
+            .ConfigureAwait(false);
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.TradeCommission,
+                later.Effect, cancellationToken)
+            .ConfigureAwait(false);
+
         await _db.Accounts
             .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
             .ExecuteUpdateAsync(s => s
@@ -684,6 +705,10 @@ public sealed class AccountsRepository
                 .ConfigureAwait(false);
         }
 
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+            throw LaterTransfers.Refused(refused);
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return SetIsTradeCommissionResult.Ok;
     }
@@ -862,17 +887,22 @@ public sealed class AccountsRepository
     /// under it, and its own) loses to the destination's, which now includes what moved onto it;
     /// and what arrived on the destination sits beneath the destination's ancestors, whose
     /// targets win.</param>
+    /// <param name="SavedReportsRepointed">Saved reports filtering on the source that now
+    /// filter on the destination, of those the merging user can see (their own and the
+    /// shared ones). Another member's private report is repointed too but not counted, so
+    /// the echo never reveals it exists. Zero on a dry run.</param>
     public sealed record MergeCategoryOutcome(
         MergeCategoryResult Result, int TransactionsMoved, int ChildrenReparented,
         int BudgetTargetsMoved = 0, int BudgetTargetsDropped = 0,
-        RateUnavailable? MissingRate = null);
+        RateUnavailable? MissingRate = null, int SavedReportsRepointed = 0);
 
     /// <summary>
     /// Merge category <paramref name="sourceId"/> into <paramref name="targetId"/>
     /// (ADR-0068). Repoints every leg that references the source — committed
     /// transactions AND recurring-template legs (reminder category postings live on
     /// their template <c>txn_legs</c>) — to the target, reparents the source's child
-    /// categories to the target, then <b>deactivates</b> the now-empty source
+    /// categories to the target, repoints every member's saved reports filtering on the
+    /// source to the target, then <b>deactivates</b> the now-empty source
     /// (the row is kept, not deleted; reactivating it brings back an empty category,
     /// and nothing moves back). Both must be
     /// categories in the ledger, of any kind (see below); the source must not be
@@ -990,6 +1020,19 @@ public sealed class AccountsRepository
         if (targetPlan.Missing is { } missingNow)
             return new MergeCategoryOutcome(MergeCategoryResult.RateUnavailable, 0, 0, MissingRate: missingNow);
 
+        // Every leg on the source moves to the target with its amount, day by day, and keeps
+        // counting in the currency it did; no real account moves (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.MergeCategory,
+                BalanceEffect.RepointAccount(sourceId, targetId), cancellationToken)
+            .ConfigureAwait(false);
+
+        // A category is never reconciled (ADR-0082): a stray status on a source leg is not
+        // carried to the target.
+        await _db.TxnLegRecon
+            .Where(r => _db.TxnLegs.Any(l => l.Id == r.LegId && l.LedgerId == ledgerId && l.AccountId == sourceId))
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+
         // Repoint every referencing leg (committed txns + reminder templates) → target.
         await _db.TxnLegs
             .Where(l => l.LedgerId == ledgerId && l.AccountId == sourceId)
@@ -1009,6 +1052,16 @@ public sealed class AccountsRepository
 
         var (targetsMoved, targetsDropped) = await MergeBudgetTargetsAsync(
             ledgerId, sourceId, targetId, movedSubtree, targetPlan.Converted, cancellationToken).ConfigureAwait(false);
+
+        // Saved reports filtering on the source, every member's, now filter on the target
+        // (migration 306): a report's category filter takes the subtree, and the source's
+        // children are the target's now, so the target's filter covers what the source's
+        // did. Without it the deactivated source would match nothing. Saved-report writes
+        // are owner-only under RLS, so this goes through the privileged function, which
+        // checks the caller's owner/editor grant itself; inside this transaction, so a
+        // failed merge leaves the reports as they were.
+        var reports = await _db.SavedReportsRepointCategory(ledgerId, sourceId, targetId)
+            .SingleAsync(cancellationToken).ConfigureAwait(false);
 
         // Deactivate the now-empty source (the row is kept; nothing moves back if it is reactivated).
         await _db.Accounts
@@ -1030,9 +1083,11 @@ public sealed class AccountsRepository
         await LegNotes.RecomputeAsync(
             _db, moved.Select(m => m.HeaderId).Distinct().ToList(), cancellationToken).ConfigureAwait(false);
 
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new MergeCategoryOutcome(
-            MergeCategoryResult.Ok, txnCount, childCount, targetsMoved, targetsDropped);
+            MergeCategoryResult.Ok, txnCount, childCount, targetsMoved, targetsDropped,
+            SavedReportsRepointed: reports.RepointedVisible);
     }
 
     /// <summary>Outcome of <see cref="DeleteCategoryAsync"/>.</summary>
@@ -1583,7 +1638,9 @@ public sealed class AccountsRepository
             accountId, ledgerId, parentId, name, type, categoryKind, currency,
             request.IsActive, false, null, 0, holdingsSiblingId, false, institution,
             // Never imported from anything yet, by definition.
-            null);
+            null,
+            // Every account starts counted in net worth (the column's default).
+            CountsInNetWorth: true);
         return new(CreateAccountFailure.None, summary);
     }
 
@@ -1734,7 +1791,7 @@ public sealed class AccountsRepository
             {
                 a.Name, a.AccountType, a.CategoryKind, a.CurrencyCode, a.InstitutionName,
                 a.AccountNumber, a.RoutingNumber, a.AccountUrl, a.Notes, a.IsActive, a.IsSystem,
-                a.OpeningBalance, a.OpenedOn, a.TaxStatus, a.HoldingsAccountId,
+                a.OpeningBalance, a.OpenedOn, a.TaxStatus, a.HoldingsAccountId, a.CountsInNetWorth,
             })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (cur is null) return UpdateAccountResult.NotInLedger;
@@ -1753,7 +1810,8 @@ public sealed class AccountsRepository
             || request.OpenedOn is not null
             || request.ClearOpenedOn
             || request.LoanTerms is not null
-            || request.TaxStatus is not null;
+            || request.TaxStatus is not null
+            || request.CountsInNetWorth is not null;
         if (!touches) return UpdateAccountResult.PatchEmpty;
 
         var name = cur.Name;
@@ -1830,6 +1888,10 @@ public sealed class AccountsRepository
                 return UpdateAccountResult.TaxStatusInvalid;
             taxStatus = t;
         }
+
+        // counts_in_net_worth (FU-113, ADR-0118): null = unchanged. Accepted on any account,
+        // inert on a category and a holdings sibling (no reader of net worth reads them).
+        var countsInNetWorth = request.CountsInNetWorth ?? cur.CountsInNetWorth;
 
         var isActive = request.IsActive ?? cur.IsActive;
 
@@ -1930,6 +1992,52 @@ public sealed class AccountsRepository
                 .ConfigureAwait(false);
         }
 
+        // A transfer of shares is planned in its two brokerages' currencies: between two in
+        // one currency its arriving lots carry the source's cost, across two they are priced
+        // for the destination. A brokerage whose currency changes changes that for every
+        // transfer out of its holdings account and into it, so each is judged, and re-planned
+        // when its lots no longer agree, down the chains their arrivals start (ADR-0119 D13).
+        // The set is found, and the guard opened, before the relabel, so the relabel is
+        // inside the guard: which transfers were already out of step is read as the edit
+        // found them, and one the relabel itself puts out of step and cannot price refuses.
+        // The relabel moves no figure, which the guard is told (BalanceEffect.Relabel): every
+        // leg on the brokerage, and on its holdings account when that moves with it, reads in
+        // the new code.
+        LaterTransfers? later = null;
+        BalanceGuardHandle? guard = null;
+        if (currencyChanges && cur.HoldingsAccountId is { } lotsHoldings)
+        {
+            later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                    await WalkPlaces.OfPositionsFromStartAsync(_db, ledgerId, [lotsHoldings], null, cancellationToken)
+                        .ConfigureAwait(false),
+                    null,
+                    await LaterTransfers.ArrivingAtAsync(_db, ledgerId, [lotsHoldings], cancellationToken).ConfigureAwait(false),
+                    cancellationToken,
+                    relabelled: [lotsHoldings])
+                .ConfigureAwait(false);
+            var relabelled = new Dictionary<Guid, string> { [accountId] = currency };
+            var holdingsNow = await _db.Accounts.AsNoTracking()
+                .Where(a => a.Id == lotsHoldings && a.LedgerId == ledgerId)
+                .Select(a => a.CurrencyCode)
+                .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            var holdingsThen = DisplayCurrency.Of(await _db.Accounts.AsNoTracking()
+                    .Where(a => a.LedgerId == ledgerId && a.HoldingsAccountId == lotsHoldings)
+                    .Select(a => a.Id == accountId ? currency : a.CurrencyCode)
+                    .ToListAsync(cancellationToken).ConfigureAwait(false))
+                .Code;
+            if (holdingsNow is not null && !string.Equals(holdingsNow, holdingsThen, StringComparison.Ordinal))
+                relabelled[lotsHoldings] = holdingsThen;
+            var relabelledIds = relabelled.Keys.ToList();
+            var onThem = await _db.TxnLegs.AsNoTracking()
+                .Where(l => l.LedgerId == ledgerId && relabelledIds.Contains(l.AccountId))
+                .Select(l => l.HeaderId)
+                .Distinct()
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.AccountCurrency,
+                    BalanceEffect.Relabel(relabelled, onThem) + later.Effect, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         await _db.Accounts
             .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
             .ExecuteUpdateAsync(s =>
@@ -1943,7 +2051,8 @@ public sealed class AccountsRepository
                         .SetProperty(a => a.CategoryKind, categoryKind)
                         .SetProperty(a => a.OpeningBalance, openingBalance)
                         .SetProperty(a => a.OpenedOn, openedOn)
-                        .SetProperty(a => a.TaxStatus, taxStatus);
+                        .SetProperty(a => a.TaxStatus, taxStatus)
+                        .SetProperty(a => a.CountsInNetWorth, countsInNetWorth);
                     if (currencyChanges) s.SetProperty(a => a.CurrencyCode, currency);
                     // The active flag has a writer of its own that takes no ledger write
                     // lock (SetIsActiveAsync), so it is written only when the edit names it:
@@ -2005,6 +2114,15 @@ public sealed class AccountsRepository
 
         if (request.LoanTerms is { } loanTerms)
             await UpsertLoanTermsAsync(ledgerId, accountId, loanTerms, cancellationToken).ConfigureAwait(false);
+
+        // The later transfers the relabel changes, re-planned in the walk's order once
+        // everything the edit writes is written.
+        if (later is not null && guard is not null)
+        {
+            if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+                throw LaterTransfers.Refused(refused);
+            await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new UpdateAccountOutcome(UpdateAccountResult.Ok, BecameTwoAmount: becameTwoAmount);
@@ -2146,7 +2264,7 @@ public sealed class AccountsRepository
                 a.Id, a.LedgerId, a.ParentId, a.Name, a.AccountType, a.CategoryKind,
                 a.CurrencyCode, a.IsActive, a.IsSystem, a.InstitutionName,
                 a.AccountNumber, a.RoutingNumber, a.AccountUrl, a.Notes,
-                a.OpeningBalance, a.OpenedOn, a.TaxStatus,
+                a.OpeningBalance, a.OpenedOn, a.TaxStatus, a.CountsInNetWorth,
                 // Loan accounts: their loan_terms row (null otherwise).
                 _db.LoanTerms.Where(lt => lt.AccountId == a.Id)
                     .Select(lt => new LoanTermsDto

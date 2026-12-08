@@ -193,7 +193,7 @@ export const returns = (over: Partial<ReturnsResult> = {}): ReturnsResult => ({
 });
 
 export const allocation = (over: Partial<AllocationResult> = {}): AllocationResult => ({
-    buckets: [{ bucket: 'us_equity', marketValue: 1_000, percent: 100, currencyCode: 'USD', rateUnavailable: [] }],
+    buckets: [{ bucket: 'us_equity', bucketId: null, marketValue: 1_000, percent: 100, currencyCode: 'USD', rateUnavailable: [] }],
     totalMarketValue: 1_000, asOf: '2026-03-12T23:59:59.999999Z', excludedBrokerageCash: 0, undecomposedMultiAssets: [],
     currencyCode: 'USD', rateUnavailable: [],
     ...over,
@@ -244,6 +244,7 @@ export const overview = (over: Partial<LedgerOverview> = {}): LedgerOverview => 
 export const emptyReport = (): ReportResult => ({
     rows: [], total: 0, fromUtc: '2025-04-01T00:00:00Z', toUtc: '2026-03-13T00:00:00Z',
     periodTotals: [], groupTotals: [], currencyCode: 'USD',
+    periodCount: null, averageTotal: null, previous: null,
 });
 
 export const emptyForecast = (): BalanceForecast => ({

@@ -196,12 +196,26 @@ export function replaceHeaderEntriesInWindow(
     };
 }
 
+/**
+ * The `?focus=` value that opens a register at its start, its oldest row: where a balance
+ * that is the account's opening balance opens (ADR-0118 D4). Not a header id (those are
+ * uuids). The window is the register's oldest page, which the register read gives for
+ * `direction=after` with no cursor, so it holds the register's tail.
+ */
+export const REGISTER_START = 'start';
+
+/** The header an entry belongs to: a transaction's, or a grouped entry's first leg's. */
+function headerOfEntry(entry: RegisterEntry): string | null {
+    return entry.kind === 'txn' ? entry.txn.headerId : entry.legs[0]?.headerId ?? null;
+}
+
 export interface UseWindowedRegisterArgs {
     ledgerId: string;
     accountId: string;
     /** Optional focus seed — when present, the initial load
      *  anchors the page on this header (matching counterparty leg
-     *  for the Show-Other-Side arrival pattern). Changing this
+     *  for the Show-Other-Side arrival pattern), or, given
+     *  {@link REGISTER_START}, on the register's oldest row. Changing this
      *  value mid-mount resets the window and re-anchors. */
     focusHeaderId?: string;
     /** Per-request page size. The server's effective maximum is
@@ -359,13 +373,15 @@ export function useWindowedRegister(
         // the URL-driven `focusHeaderId`. Requesting one is not the same as
         // getting one — see `focusAnchorHeaderId`.
         const anchor = anchorOverride ?? focusHeaderId;
+        // The register's start: its oldest page, read toward newer rows from no cursor.
+        const atStart = anchor === REGISTER_START;
         (async () => {
             try {
                 const page = await fetchRegister({
                     ledgerId,
                     accountId,
                     limit: pageSize,
-                    startingAtHeaderId: anchor,
+                    ...(atStart ? { direction: 'after' as const } : { startingAtHeaderId: anchor }),
                     hidden,
                     filter,
                     sort,
@@ -377,7 +393,8 @@ export function useWindowedRegister(
                         {
                             length: page.entries.length,
                             top: page.cursorForNewer,
-                            bottom: page.cursorForOlder,
+                            // The oldest page is the tail: nothing older to read.
+                            bottom: atStart ? null : page.cursorForOlder,
                         },
                     ],
                 });
@@ -385,8 +402,13 @@ export function useWindowedRegister(
                 // It declines whenever the row does not match the active filter
                 // (RegisterRepository.GetPageAsync) and says so only by
                 // returning an ordinary page, so the one reliable test is
-                // whether the row is in what came back.
-                if (anchor !== undefined
+                // whether the row is in what came back. At the start, the
+                // anchor is the oldest row the page holds, its last.
+                const oldest = atStart ? page.entries.at(-1) : undefined;
+                const startHeader = oldest === undefined ? null : headerOfEntry(oldest);
+                if (startHeader !== null) {
+                    setFocusAnchorHeaderId(startHeader);
+                } else if (!atStart && anchor !== undefined
                     && page.entries.some((e) => entryHasHeader(e, anchor))) {
                     setFocusAnchorHeaderId(anchor);
                 }

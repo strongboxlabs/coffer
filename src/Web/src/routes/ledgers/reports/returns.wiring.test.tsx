@@ -15,7 +15,8 @@ import { createAppRouter } from '@/router';
 import { resolveTile, tileChoices } from '../home/reportTiles';
 import { CATALOG, findCatalogReport } from './catalog';
 import { ReportsPage } from './ReportsPage';
-import { ReportView, specFromSearch } from './ReportView';
+import { ReportView } from './ReportView';
+import { specFromSearch } from './reportSpec';
 import { returnsSpecFromSearch } from './returnsModel';
 
 // How a Returns spec travels: the catalog, the query, the router, saved cards, the
@@ -33,7 +34,7 @@ const returnsEntry = () => findCatalogReport('returns')!;
 
 describe('the catalog entry', () => {
     it('lists Returns beside the aggregation report, marked as its own kind, since inception', () => {
-        expect(CATALOG.map((r) => r.key)).toEqual(['income-and-expenses', 'returns']);
+        expect(CATALOG.map((r) => r.key)).toContain('returns');
         const entry = returnsEntry();
         expect(entry.name).toBe('Returns');
         expect(entry.spec.kind).toBe('returns');
@@ -54,8 +55,8 @@ describe('specToQuery for a returns spec', () => {
         const q = new URLSearchParams(specToQuery(spec({})));
 
         expect(q.get('interval')).toBe('month');
-        expect(q.get('includeAccounts')).toBe('true');
-        expect([...q.keys()].sort()).toEqual(['includeAccounts', 'interval']);
+        expect(q.get('showEachAccount')).toBe('true');
+        expect([...q.keys()].sort()).toEqual(['interval', 'showEachAccount']);
     });
 
     it.each([
@@ -64,18 +65,20 @@ describe('specToQuery for a returns spec', () => {
         expect(new URLSearchParams(specToQuery(spec({ bucket }))).get('interval')).toBe(interval);
     });
 
-    it('sends one account alone, and never asks for the others beside it', () => {
-        const q = new URLSearchParams(specToQuery(spec({ accountId: 'acct-a', includeAccounts: true })));
+    it('sends the accounts chosen, each under its own key, and whether each is drawn', () => {
+        const q = new URLSearchParams(specToQuery(spec({ accountIds: ['acct-a', 'acct-b'], showEachAccount: false })));
 
-        expect(q.get('accountId')).toBe('acct-a');
-        expect(q.get('includeAccounts')).toBe('false');
+        expect(q.getAll('accountIds')).toEqual(['acct-a', 'acct-b']);
+        expect(q.get('showEachAccount')).toBe('false');
+        expect(q.has('accountId')).toBe(false);
+        expect(q.has('includeAccounts')).toBe(false);
     });
 
-    it('sends the ledger alone when the accounts are turned off', () => {
-        const q = new URLSearchParams(specToQuery(spec({ includeAccounts: false })));
+    it('sends the ledger alone when no account is chosen and each is not drawn', () => {
+        const q = new URLSearchParams(specToQuery(spec({ showEachAccount: false })));
 
-        expect(q.get('includeAccounts')).toBe('false');
-        expect(q.has('accountId')).toBe(false);
+        expect(q.get('showEachAccount')).toBe('false');
+        expect(q.has('accountIds')).toBe(false);
     });
 
     it('sends the benchmark pick, whatever the view, and nothing when none is picked', () => {
@@ -119,11 +122,11 @@ describe('reading a spec back', () => {
         expect(spec.measure).toBe('Income');
     });
 
-    it('opens a returns spec with no controls set since inception, as the index chart', () => {
+    it('opens a returns spec with no controls set since inception, as the index chart, the combined line alone', () => {
         const spec = returnsSpecFromSearch({ kind: 'returns' });
 
         expect(spec).toMatchObject({
-            kind: 'returns', bucket: 'Month', dateMode: 'Static', returnsShow: 'index', view: 'chart', includeAccounts: true,
+            kind: 'returns', bucket: 'Month', dateMode: 'Static', returnsShow: 'index', view: 'chart', showEachAccount: false,
         });
         expect(spec.windowCount).toBeUndefined();
     });
@@ -145,11 +148,11 @@ describe('the report route\'s search', () => {
 
     it('keeps the marker and the returns controls', () => {
         const parsed = validate({
-            kind: 'returns', returnsShow: 'gain', accountId: 'acct-a', includeAccounts: 'false', bucket: 'Quarter', view: 'table',
+            kind: 'returns', returnsShow: 'gain', accountIds: ['acct-a'], showEachAccount: 'false', bucket: 'Quarter', view: 'table',
         });
 
         expect(parsed).toMatchObject({
-            kind: 'returns', returnsShow: 'gain', accountId: 'acct-a', includeAccounts: false, bucket: 'Quarter', view: 'table',
+            kind: 'returns', returnsShow: 'gain', accountIds: ['acct-a'], showEachAccount: false, bucket: 'Quarter', view: 'table',
         });
     });
 
@@ -164,17 +167,17 @@ describe('the report route\'s search', () => {
         expect(dropped.kind).toBeUndefined();
     });
 
-    it('reads accountId and includeAccounts as given, as a string and a boolean', () => {
-        expect(validate({ accountId: 'acct-a', includeAccounts: true })).toMatchObject({ accountId: 'acct-a', includeAccounts: true });
-        expect(validate({ includeAccounts: 'true' }).includeAccounts).toBe(true);
-        expect(validate({ includeAccounts: 'maybe' }).includeAccounts).toBeUndefined();
+    it('reads showEachAccount as given, as a string or a boolean', () => {
+        expect(validate({ kind: 'returns', showEachAccount: true }).showEachAccount).toBe(true);
+        expect(validate({ kind: 'returns', showEachAccount: 'true' }).showEachAccount).toBe(true);
+        expect(validate({ kind: 'returns', showEachAccount: 'maybe' }).showEachAccount).toBeUndefined();
     });
 
     it('a search with none of the Returns fields still yields the aggregation, with its own fields kept', () => {
         const parsed = validate({ measure: 'Income', groupBy: 'Payee', bucket: 'Quarter', rollup: 'true', topN: '10' });
 
         expect(parsed).toMatchObject({ measure: 'Income', groupBy: 'Payee', bucket: 'Quarter', rollup: true, topN: 10 });
-        for (const k of ['kind', 'returnsShow', 'accountId', 'includeAccounts', 'view', 'chartStack'] as const) {
+        for (const k of ['kind', 'returnsShow', 'showEachAccount', 'view', 'chartStack'] as const) {
             expect(parsed[k]).toBeUndefined();
         }
         expect(specFromSearch(parsed).kind).toBeUndefined();
@@ -207,13 +210,14 @@ describe('a home tile', () => {
         expect(resolved.report.id).toBe('report:catalog:returns');
     });
 
-    it('offers it in the choices, after the saved reports and the aggregation', () => {
-        expect(tileChoices([]).map((c) => c.name)).toEqual(['Income and Expenses', 'Returns']);
+    it('offers it in the choices, after the saved reports, in the catalog\'s order', () => {
+        expect(tileChoices([]).map((c) => c.name)).toEqual(CATALOG.map((r) => r.name));
+        expect(tileChoices([]).map((c) => c.name)).toContain('Returns');
     });
 
     it('resolves a saved returns report with its marker carried', () => {
         const saved: SavedReport = {
-            id: SAVED_ID, name: 'My returns', visibility: 'private', ownerUserId: 'u1',
+            id: SAVED_ID, name: 'My returns', description: null, visibility: 'private', ownerUserId: 'u1', ownerName: 'Owner A',
             createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', spec: returnsEntry().spec,
         };
         const resolved = resolveTile(`report:saved:${SAVED_ID}`, [saved]);
@@ -238,7 +242,7 @@ function renderRoutes(initial: string, pins: unknown[] = [], saved: SavedReport[
             createRoute({
                 getParentRoute: () => root,
                 path: '/ledgers/$ledgerId/rail',
-                component: () => <PinnedReportsGroup ledgerId={LEDGER} pathname={`/ledgers/${LEDGER}/reports/view`} />,
+                component: () => <PinnedReportsGroup ledgerId={LEDGER} pathname={`/ledgers/${LEDGER}/reports/view`} homeRef={{ current: null }} />,
             }),
             createRoute({ getParentRoute: () => root, path: '/ledgers/$ledgerId', component: () => <main>ledger</main> }),
         ]),
@@ -258,42 +262,37 @@ describe('the Reports page', () => {
         window.history.replaceState(null, '', '/');
     });
 
-    it('lists Returns in the catalog, and no longer says performance is not here', async () => {
+    it('lists Returns in the catalog', async () => {
         renderRoutes(`/ledgers/${LEDGER}/reports`);
 
         const link = await screen.findByRole('link', { name: /Returns/ });
         expect(link.getAttribute('href')).toContain('kind=returns');
-        const footer = screen.getByText(/are not here yet/);
-        expect(footer).toHaveTextContent(
-            'Net worth, account balances, asset allocation, cost basis and capital gains are not here yet',
-        );
-        expect(footer.textContent).not.toMatch(/performance/i);
     });
 
-    it('prints a saved returns report by what it shows, not by a measure and a group-by', async () => {
+    it('prints a saved returns report as Returns, not by a measure and a group-by', async () => {
         const saved: SavedReport = {
-            id: SAVED_ID, name: 'Retirement returns', visibility: 'private', ownerUserId: 'u1',
+            id: SAVED_ID, name: 'Retirement returns', description: null, visibility: 'private', ownerUserId: 'u1', ownerName: 'Owner A',
             createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
             spec: { ...returnsEntry().spec, bucket: 'Quarter', returnsShow: 'gain' },
         };
         renderRoutes(`/ledgers/${LEDGER}/reports`, [], [saved]);
 
         const card = await screen.findByRole('link', { name: /Retirement returns/ });
-        expect(card).toHaveTextContent('Gain · quarterly · since inception');
-        expect(card.textContent).not.toMatch(/Net|account/);
+        expect(card).toHaveTextContent('Returns · quarterly · since inception');
+        expect(card.textContent).not.toMatch(/Net|by account/);
         expect(card.getAttribute('href')).toContain('kind=returns');
     });
 
-    it('still prints a saved aggregation row as its measure, group-by and range', async () => {
+    it('still prints a saved aggregation row as its measure, group-by, period and range, in the view\'s words', async () => {
         const saved: SavedReport = {
-            id: SAVED_ID, name: 'Old report', visibility: 'private', ownerUserId: 'u1',
+            id: SAVED_ID, name: 'Old report', description: null, visibility: 'private', ownerUserId: 'u1', ownerName: 'Owner A',
             createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z',
             spec: { measure: 'Spending', groupBy: 'Payee', bucket: 'Month', dateMode: 'Sliding', windowCount: 12, windowUnit: 'Month', windowAlign: true },
         };
         renderRoutes(`/ledgers/${LEDGER}/reports`, [], [saved]);
 
         const card = await screen.findByRole('link', { name: /Old report/ });
-        expect(card).toHaveTextContent('Spending · payee · last 12 months');
+        expect(card).toHaveTextContent('Expenses · by payee · monthly · last 12 months');
         expect(card.getAttribute('href')).not.toContain('kind=');
     });
 });

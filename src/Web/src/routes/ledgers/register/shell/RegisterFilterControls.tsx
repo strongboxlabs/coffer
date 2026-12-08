@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 
-import { AccountCategoryPicker } from '@/components/register/AccountCategoryPicker';
-import { TagCombobox } from '@/components/tags/TagCombobox';
+import { CheckList, type CheckListOption } from '@/components/ui/CheckList';
+import { Checkbox } from '@/components/ui/Checkbox';
+import { PillField } from '@/components/ui/PillField';
 import {
     dismissOnEscape,
     happenedInside,
@@ -9,7 +10,7 @@ import {
     useReturnFocusOnClose,
 } from '@/components/ui/popoverDismissal';
 import { MoneyInput } from '@/components/ui/MoneyInput';
-import { SecurityField } from '@/routes/ledgers/investment-edit/fields/SecurityField';
+import { accountOptions, categoryOptions, securityOptions } from '@/routes/ledgers/reports/reportFilterOptions';
 import { sameRegisterFilter, type RegisterFilterArgs } from '@/lib/api/register';
 import { counterpartyWords, type CounterpartyKind } from '@/lib/counterparty';
 import type { AccountSummary, SecuritySummary, TagDto } from '@/lib/types';
@@ -23,10 +24,10 @@ import type { AccountSummary, SecuritySummary, TagDto } from '@/lib/types';
  * sibling {@link RegisterFilterChips} row so they can span the full width below
  * this control row.
  *
- * Category + security reuse the app's shared pickers (AccountCategoryPicker,
- * SecurityField) — the same id-based controls the transaction editor uses —
- * rather than bare <select>s, so selection looks and behaves identically
- * everywhere (feedback: reuse shared controls).
+ * Counterparty (category or account), tag and security each take SEVERAL values
+ * (ADR-0076 amendment): the report filters' shared checkbox list (CheckList) over
+ * the options, a pill for each value picked, any of which matches. The selection
+ * is exactly the ticked ids, an explicit list; an empty list is no filter.
  *
  * The `status`/`today` dimensions are owned elsewhere (the status dropdown +
  * the controller), so they're intentionally absent here.
@@ -40,9 +41,9 @@ export interface RegisterFilterControlsProps {
     /**
      * What the OTHER side of a posting is on THIS register.
      *
-     * The filter's `categoryId` is really "counterparty account id" — it has
-     * always matched on the other leg, whatever type it is. On a money
-     * account's register the other side is a category, so the picker offers
+     * The filter's `categoryIds` are really "counterparty account ids" — they
+     * have always matched on the other leg, whatever type it is. On a money
+     * account's register the other side is a category, so the list offers
      * categories. On a CATEGORY's register the other side is a money account,
      * and offering categories there filtered an axis the rows do not have: the
      * counterparty column shows "Checking", and nothing in the list matched it.
@@ -52,9 +53,9 @@ export interface RegisterFilterControlsProps {
      *  inputs show the symbol and round at its places; null on a category register,
      *  whose rows can be in different currencies: no symbol, no rounding (ADR-0114 D14). */
     currency: string | null;
-    /** Ledger tags for the Tag filter's autocomplete. */
+    /** Ledger tags the Tag filter offers, by name (the register's filter holds names). */
     tags: readonly TagDto[];
-    /** Securities for the Security picker — omit to hide it (bank registers). */
+    /** Securities for the Security list — omit to hide it (bank registers). */
     securities?: readonly SecuritySummary[];
     /** The search box, for a host that moves focus to it. */
     searchRef?: Ref<HTMLInputElement>;
@@ -78,9 +79,18 @@ export function RegisterFilterControls({
     const toggleRef = useRef<HTMLButtonElement>(null);
 
     // Search is debounced locally so each keystroke doesn't re-seed the window;
-    // the rest apply immediately (they change less often).
+    // the rest apply immediately (they change less often). Enter applies it at once.
     const [searchText, setSearchText] = useState(filter.search ?? '');
-    useEffect(() => setSearchText(filter.search ?? ''), [filter.search]);
+    // The box follows the filter when it changes from elsewhere (a chip, Clear all),
+    // but not when the filter has only taken the box's own text trimmed: a pause
+    // after a space would otherwise eat the space, and run the next word on.
+    useEffect(() => {
+        setSearchText((typed) => (typed.trim() === (filter.search ?? '') ? typed : filter.search ?? ''));
+    }, [filter.search]);
+    const applySearch = () => {
+        const trimmed = searchText.trim();
+        if (trimmed !== (filter.search ?? '')) onChange({ ...filter, search: trimmed || undefined });
+    };
     useEffect(() => {
         const trimmed = searchText.trim();
         const current = filter.search ?? '';
@@ -102,37 +112,52 @@ export function RegisterFilterControls({
     }, [open]);
 
     // Esc closes it too, from the popover or from the page, and focus goes
-    // back to the Filter button however it closes (ADR-0023 §L). A list inside
-    // (the picker, the tag suggestions, the security search) closes on the
-    // first Esc and stops it, so the popover closes on the next. With the
-    // popover closed, Esc in the search box beside it is the box's, which
-    // clears it.
+    // back to the Filter button however it closes (ADR-0023 §L). An open list
+    // inside (a CheckList) closes on the first Esc and stops it, so the popover
+    // closes on the next. With the popover closed, Esc in the search box beside
+    // it is the box's, which clears it.
     useDismissOnPageEscape(open, () => setOpen(false));
     useReturnFocusOnClose(open, toggleRef);
 
-    // The tag slot holds the tag field, or the tag with its clear button.
-    // Clearing the tag and picking one each replace the control that held
-    // focus, which would fall to the page with the popover still open, where
-    // a register shortcut acts on the rows under it. Focus goes on to the
-    // control that takes its place (ADR-0023 §L).
-    const tagFieldRef = useRef<HTMLInputElement>(null);
-    const tagClearRef = useRef<HTMLButtonElement>(null);
-    const tagHandsOff = useRef(false);
-    useEffect(() => {
-        if (!tagHandsOff.current) return;
-        tagHandsOff.current = false;
-        (filter.tag ? tagClearRef : tagFieldRef).current?.focus();
-    }, [filter.tag]);
-
     // An edit that leaves the filter as it was hands up nothing. The register
     // re-reads its rows and clears its selection on a new filter object, and
-    // a field can report a value the filter already has: the security search
-    // reports "no security" on every keystroke until the text names one, and
-    // picking the category already set reports that category again.
+    // a field can report a value the filter already has.
     const set = (patch: Partial<RegisterFilterArgs>) => {
         const next = { ...filter, ...patch };
         if (!sameRegisterFilter(next, filter)) onChange(next);
     };
+
+    // The rows of each list, built when what they read changes. A list's
+    // selection is the explicit ids, and none is no filter (absent, never []).
+    const list = (ids: readonly string[]): string[] | undefined => (ids.length > 0 ? [...ids] : undefined);
+    const counterpartyIds = filter.categoryIds ?? NONE;
+    const tagNames = filter.tags ?? NONE;
+    const securityIds = filter.securityIds ?? NONE;
+    const [showClosed, setShowClosed] = useState(true);
+    // Every counterparty the ledger offers (names a pill, closed accounts too).
+    const counterpartyAll = useMemo(
+        () => (facingAccounts ? accountOptions(accounts, 'all', true, []) : categoryOptions(accounts)),
+        [accounts, facingAccounts],
+    );
+    const counterpartyRows = useMemo(
+        () => {
+            if (facingAccounts) {
+                return showClosed ? counterpartyAll : accountOptions(accounts, 'all', false, counterpartyIds);
+            }
+            return showClosed ? counterpartyAll : categoryOptions(accounts, false, counterpartyIds);
+        },
+        [accounts, facingAccounts, showClosed, counterpartyIds, counterpartyAll],
+    );
+    const tagRows = useMemo(() => tagNameOptions(tags), [tags]);
+    const securityRows = useMemo(() => securityOptions(securities ?? []), [securities]);
+    const counterpartyName = useMemo(() => {
+        const byId = new Map(counterpartyAll.map((o) => [o.id, o.label]));
+        return (id: string) => byId.get(id) ?? `Unknown ${counterpartyWords(counterpartyKind).lower}`;
+    }, [counterpartyAll, counterpartyKind]);
+    const securityName = useMemo(() => {
+        const byId = new Map((securities ?? []).map((s) => [s.id, s.ticker ?? s.name]));
+        return (id: string) => byId.get(id) ?? '(no longer exists)';
+    }, [securities]);
     const num = (v: string): number | undefined => {
         const n = Number(v);
         return v.trim() === '' || Number.isNaN(n) ? undefined : n;
@@ -143,9 +168,9 @@ export function RegisterFilterControls({
     const popoverCount =
         (filter.dateFrom || filter.dateTo ? 1 : 0)
         + (filter.amountMin !== undefined || filter.amountMax !== undefined ? 1 : 0)
-        + (filter.categoryId ? 1 : 0)
-        + (filter.tag ? 1 : 0)
-        + (filter.securityId ? 1 : 0);
+        + (counterpartyIds.length > 0 ? 1 : 0)
+        + (tagNames.length > 0 ? 1 : 0)
+        + (securityIds.length > 0 ? 1 : 0);
     const anyPopover = popoverCount > 0;
 
     const fieldClass = 'h-control-28px rounded border border-border bg-surface px-2 text-xs';
@@ -157,6 +182,11 @@ export function RegisterFilterControls({
                 type="search"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
+                onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    applySearch();
+                }}
                 placeholder="Search…"
                 aria-label="Search transactions"
                 // Where focus goes while the row list is not on the page and
@@ -214,55 +244,57 @@ export function RegisterFilterControls({
                                     className={`${fieldClass} w-full`} />
                             </FilterField>
                         </div>
-                        <div className="mb-2">
-                            <AccountCategoryPicker
-                                accounts={accounts}
-                                isEligible={(a) => (facingAccounts
-                                    ? a.accountType !== 'category'
-                                    : a.accountType === 'category')}
-                                valueId={filter.categoryId ?? null}
-                                onChangeId={(id) => set({ categoryId: id ?? undefined })}
-                                label={counterpartyLabel}
-                                placeholder={`Any ${counterpartyLabel.toLowerCase()}`}
-                            />
-                        </div>
-                        <FilterField label="Tag">
-                            {filter.tag ? (
-                                <span className="inline-flex items-center gap-1 self-start rounded bg-surface-muted px-1.5 py-0.5 text-[0.6875rem] text-text">
-                                    {filter.tag}
-                                    <button
-                                        ref={tagClearRef}
-                                        type="button"
-                                        onClick={() => {
-                                            tagHandsOff.current = true;
-                                            set({ tag: undefined });
-                                        }}
-                                        aria-label={`Clear tag filter ${filter.tag}`}
-                                        className="rounded text-text-subtle hover:text-state-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                                    >
-                                        ×
-                                    </button>
-                                </span>
-                            ) : (
-                                <TagCombobox
-                                    inputRef={tagFieldRef}
-                                    tags={tags}
-                                    allowCreate={false}
-                                    onCommit={(name) => {
-                                        tagHandsOff.current = true;
-                                        set({ tag: name });
-                                    }}
-                                    placeholder="Any tag"
-                                    aria-label="Filter by tag"
-                                    inputClassName={`${fieldClass} w-full`}
+                        <PillField
+                            label={counterpartyLabel}
+                            values={counterpartyIds.map((id) => ({ key: id, name: counterpartyName(id) }))}
+                            onRemove={(id) => set({ categoryIds: list(counterpartyIds.filter((x) => x !== id)) })}
+                            field={(fieldRef) => (
+                                <CheckList
+                                    label={capitalize(counterpartyWords(counterpartyKind).plural)}
+                                    inputRef={fieldRef}
+                                    options={counterpartyRows}
+                                    selected={counterpartyIds}
+                                    onChange={(ids) => set({ categoryIds: list(ids) })}
+                                    extra={(
+                                        <Checkbox
+                                            label={facingAccounts ? 'Show closed accounts' : 'Show inactive categories'}
+                                            wrapperClassName="text-xs"
+                                            checked={showClosed}
+                                            onChange={(e) => setShowClosed(e.target.checked)}
+                                        />
+                                    )}
                                 />
                             )}
-                        </FilterField>
+                        />
+                        <PillField
+                            label="Tags"
+                            values={tagNames.map((name) => ({ key: name, name }))}
+                            onRemove={(name) => set({ tags: list(tagNames.filter((x) => x !== name)) })}
+                            field={(fieldRef) => (
+                                <CheckList
+                                    label="Tags"
+                                    inputRef={fieldRef}
+                                    // A row is a tag's NAME, which is what the register's filter holds.
+                                    options={tagRows}
+                                    selected={tagNames}
+                                    onChange={(names) => set({ tags: list(names) })}
+                                />
+                            )}
+                        />
                         {securities ? (
-                            <SecurityField
-                                securities={securities}
-                                valueId={filter.securityId ?? null}
-                                onChangeId={(id) => set({ securityId: id ?? undefined })}
+                            <PillField
+                                label="Securities"
+                                values={securityIds.map((id) => ({ key: id, name: securityName(id) }))}
+                                onRemove={(id) => set({ securityIds: list(securityIds.filter((x) => x !== id)) })}
+                                field={(fieldRef) => (
+                                    <CheckList
+                                        label="Securities"
+                                        inputRef={fieldRef}
+                                        options={securityRows}
+                                        selected={securityIds}
+                                        onChange={(ids) => set({ securityIds: list(ids) })}
+                                    />
+                                )}
                             />
                         ) : null}
                     </div>
@@ -270,6 +302,18 @@ export function RegisterFilterControls({
             </div>
         </div>
     );
+}
+
+/** No ids: a list dimension the filter leaves out. One array, so a memo reading it holds. */
+const NONE: readonly string[] = [];
+
+const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** The ledger's tags by name; a row's id is the name, which the API's `tag` matches. */
+function tagNameOptions(tags: readonly TagDto[]): CheckListOption[] {
+    return [...tags]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((t) => ({ id: t.name, label: t.name }));
 }
 
 function FilterField({ label, children }: { label: string; children: ReactNode }) {

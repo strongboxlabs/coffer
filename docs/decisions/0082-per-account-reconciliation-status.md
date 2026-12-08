@@ -1,6 +1,10 @@
 # ADR-0082 — Per-account reconciliation status
 
-**Status:** Accepted (Option B; four decisions resolved below; implementation in slices)
+**Status:** Accepted (Option B; four decisions resolved below; implementation in slices).
+Amended 2026-12-02 by [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md) D6–D7: a
+leg that changes account loses its status; a category or holdings account is never
+reconciled, and both status writers take the ledger write lock and refuse one; a "Cleared
+marks" finding lists the rows an earlier version left on such lines, and its repair removes them.
 
 > **Its cited premise was inverted by ADR-0100 (2026-09-23).** The three decision
 > drivers below appeal to ADR-0003 — "raw feed rows are immutable; user actions live

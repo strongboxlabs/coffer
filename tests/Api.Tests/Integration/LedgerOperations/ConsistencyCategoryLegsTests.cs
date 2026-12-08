@@ -168,7 +168,9 @@ public sealed class ConsistencyCategoryLegsTests : DatabaseTest
             report.Projections.Where(p => !p.Healthy).Select(p => p.Projection).ToList());
         Assert.Empty(report.UnfitAmounts);
 
-        var repaired = await RepairAsync(client, ledger.LedgerId);
+        // Held to the whole ledger: only the listed category lines move.
+        var repaired = await BalanceEffects.AssertBalanceEffectAsync(ledger.LedgerId,
+            Coffer.Api.Db.Guard.BalanceWriter.CategoryAmountsRepair, () => RepairAsync(client, ledger.LedgerId));
 
         Assert.Equal(5, repaired.Repaired.MismatchedCount);
         Assert.NotNull(repaired.After);
@@ -441,7 +443,9 @@ public sealed class ConsistencyCategoryLegsTests : DatabaseTest
         await using var factory = new ApiFactory(Db).WithoutDevAuth()
             .WithServices(s => s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(edit)));
         using var client = await ClientAsync(factory, ledger);
-        await WaitForStartPassAsync(ledger.LedgerId);
+        // The monitor's start pass must be over, so it is not the check an armed
+        // interceptor catches.
+        await factory.WaitForBootPassAsync();
 
         HttpStatusCode? patched = null;
         edit.Action = async () =>
@@ -478,23 +482,6 @@ public sealed class ConsistencyCategoryLegsTests : DatabaseTest
         var found = CategoryAmounts((await checkedNow.Content.ReadFromJsonAsync<LedgerConsistencyReport>())!);
         Assert.DoesNotContain(found.Mismatches, m => m.HeaderId == header);
         Assert.True(found.Healthy, "reported: " + string.Join(", ", found.Mismatches.Select(m => m.Scope)));
-    }
-
-    /// <summary>Block until the monitor's start pass has recorded a verdict for this ledger,
-    /// so the pass is not the check an armed interceptor catches.</summary>
-    private async Task WaitForStartPassAsync(Guid ledgerId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using (var db = Db.NewDbContext())
-            {
-                if (await db.LedgerEvents.AsNoTracking()
-                        .AnyAsync(e => e.LedgerId == ledgerId && ConsistencyVerdicts.VerdictKeys.Contains(e.EventKey)))
-                    return;
-            }
-            await Task.Delay(100);
-        }
-        Assert.Fail("The monitor's start pass never recorded a verdict for this ledger.");
     }
 
     /// <summary>Once armed, runs <see cref="Action"/> before the first command whose text

@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -18,7 +20,8 @@ namespace Coffer.Api.Endpoints;
 /// many words.</para>
 ///
 /// <para>A GET with query parameters, not a POST with a spec body. Every
-/// <see cref="ReportSpec"/> field is a scalar, so the whole spec fits in a
+/// <see cref="ReportSpec"/> field is a scalar or a list of scalars, and a list
+/// repeats its key (<c>tagIds=a&amp;tagIds=b</c>), so the whole spec fits in a
 /// query string — and that keeps a report a URL you can link, reload and send,
 /// which a POST would take away for no gain. It also means the browser and any
 /// cache in front of the API can treat a report as what it is: a read.</para>
@@ -35,10 +38,6 @@ public static class ReportsEndpoints
                           .RequireLedgerMembership();
 
         group.MapGet("/summary", SummaryAsync);
-        group.MapGet("/net-worth-history", NetWorthHistoryAsync);
-        group.MapGet("/allocation", AllocationAsync);
-        group.MapGet("/returns", ReturnsAsync);
-        group.MapGet("/returns-series", ReturnsSeriesAsync);
 
         return routes;
     }
@@ -51,7 +50,7 @@ public static class ReportsEndpoints
     {
         var q = http.Query;
 
-        if (ReadSummarySpec(ledgerId, name => q[name], out var spec) is { } problem) return problem;
+        if (ReadSpec(ledgerId, q, out var spec) is { } problem) return Results.BadRequest(new { error = problem });
         // The caller's local date: a sliding window then ends where the register's
         // Scheduled begins. A request parameter, never part of the spec a saved
         // report persists.
@@ -63,9 +62,8 @@ public static class ReportsEndpoints
         }
         catch (ReportRequestException ex)
         {
-            // The repository refuses a daily bucket on anything but Category,
-            // because honouring it would silently return monthly buckets
-            // labelled as days, and a sliding window with no count. Caller
+            // The spec's window refuses to resolve: a sliding window with no count,
+            // complete periods on a window that is not sliding and aligned. Caller
             // errors, so a 400 here rather than the 500 an unhandled throw would
             // produce. Only these: any other exception is not the caller's to
             // read (FU-095).
@@ -74,311 +72,282 @@ public static class ReportsEndpoints
     }
 
     /// <summary>
-    /// <c>GET /reports/net-worth-history</c> — net worth at the end of each
-    /// period in a window (FU-008). The REST surface over
-    /// <see cref="AccountsReportingRepository"/>'s series, which the MCP tool
-    /// also reads; without it the catalog cannot list net worth.
+    /// The Returns report's window: <paramref name="read"/>, the one reader's reading of its
+    /// keys, with the Returns report's own default where it differs from the aggregation's.
+    /// Since inception unless the keys name a mode, as the app opens a Returns report: the
+    /// one default set's twelve sliding months is the aggregation's, which a Returns report
+    /// has never meant. A named sliding window is read with the one set's defaults.
     /// </summary>
-    /// <remarks>
-    /// <para>`from` and `to` are REQUIRED here, unlike on <c>/summary</c>. A
-    /// summary with no window is "everything", which is a sensible report; a
-    /// net-worth series with no window would have to invent its own bounds and
-    /// would then silently disagree with whatever the caller assumed. The
-    /// repository also caps the number of points, and a cap over an unbounded
-    /// range is a coin toss.</para>
-    /// </remarks>
-    private static async Task<IResult> NetWorthHistoryAsync(
-        Guid ledgerId,
-        HttpRequest http,
-        AccountsReportingRepository accounts,
-        CancellationToken cancellationToken)
+    /// <param name="values">The keys <paramref name="read"/> was read from, to tell a mode
+    /// named from one defaulted.</param>
+    /// <param name="interval">The series' interval: the request's <c>interval</c>, or a
+    /// stored spec's <c>bucket</c>.</param>
+    /// <remarks>The returns series and <c>run_saved_report</c> both read a Returns window
+    /// here, so a saved Returns report covers one window wherever it runs.</remarks>
+    internal static ReportSpec ReturnsWindow(
+        ReportSpec read, Func<string, IReadOnlyList<string?>> values, ReportTimeBucket interval)
     {
-        var q = http.Query;
-
-        if (!TryEnum<ReportTimeBucket>(q["interval"], ReportTimeBucket.Month, out var interval))
-            return Bad("interval", "Month, Quarter or Year");
-        if (!TryDate(q["from"], out var fromUtc)) return Bad("from", "an ISO-8601 instant");
-        if (!TryDate(q["to"], out var toUtc)) return Bad("to", "an ISO-8601 instant");
-        if (fromUtc is null) return Bad("from", "supplied — a net-worth series needs a window");
-        if (toUtc is null) return Bad("to", "supplied — a net-worth series needs a window");
-        // The caller's local date: the series then ends where the overview's "now" does.
-        if (!TryDay(q["today"], out var today)) return Bad("today", "a yyyy-MM-dd date");
-
-        try
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(values);
+        var named = values("dateMode") is [var mode] && !string.IsNullOrEmpty(mode);
+        var sliding = named && read.DateMode == ReportDateMode.Sliding;
+        return new ReportSpec
         {
-            return Results.Ok(await accounts
-                .NetWorthHistoryAsync(ledgerId, fromUtc.Value, toUtc.Value, interval, today, cancellationToken)
-                .ConfigureAwait(false));
-        }
-        catch (ReportRequestException ex)
-        {
-            // Two caller errors share this arm: too many points for the range
-            // and interval, and a daily interval, which the repository refuses
-            // rather than quietly answering in months.
-            return Results.BadRequest(new { error = ex.Message });
-        }
-    }
-
-    /// <summary>
-    /// <c>GET /reports/allocation</c> — portfolio composition at an instant
-    /// (FU-008). The one report shape where a proportional chart is honest,
-    /// because shares of a whole cannot go negative.
-    /// </summary>
-    /// <remarks>
-    /// <para>The response is passed through WHOLE rather than reduced to
-    /// buckets, and that is the point. Two fields decide whether the buckets
-    /// may be drawn as a complete picture at all:</para>
-    /// <list type="bullet">
-    ///   <item><c>undecomposedMultiAssets</c> — a multi-asset fund with no
-    ///   component weights sits entirely in one opaque bucket and understates
-    ///   every other one: the more of a portfolio such a fund holds, the
-    ///   further below its true share equity reads. A pie drawn over that is confidently wrong, so the caller gets the flag.</item>
-    ///   <item><c>excludedBrokerageCash</c> — <c>totalMarketValue</c> is
-    ///   SECURITIES ONLY. Uninvested cash has no asset class, so a chart that
-    ///   treats the buckets as the whole portfolio is short by this.</item>
-    /// </list>
-    ///
-    /// <para>Dimension spellings match the <c>allocation</c> MCP tool
-    /// (<c>asset_class</c>, <c>vehicle</c>, …) rather than the C# enum names,
-    /// so there is one vocabulary for the two callers instead of a snake_case
-    /// one for the LLM and a PascalCase one for the SPA.</para>
-    /// </remarks>
-    private static async Task<IResult> AllocationAsync(
-        Guid ledgerId,
-        HttpRequest http,
-        InvestmentReportingRepository investments,
-        CancellationToken cancellationToken)
-    {
-        var q = http.Query;
-
-        if (!TryAllocationDimension(q["dimension"], out var dimension))
-            return Bad("dimension", "asset_class, region, vehicle, security or account");
-        if (!TryDate(q["asOf"], out var asOfUtc)) return Bad("asOf", "an ISO-8601 instant");
-        // The caller's local date places "now" when no instant is asked for, as it
-        // does for returns, so the two value the same instant.
-        if (!TryDay(q["today"], out var today)) return Bad("today", "a yyyy-MM-dd date");
-
-        return Results.Ok(await investments
-            .AllocationAsync(ledgerId, dimension, asOfUtc, today, cancellationToken)
-            .ConfigureAwait(false));
-    }
-
-    /// <summary>
-    /// The MCP tool's vocabulary, minus its throw. An unknown value is a 400
-    /// here rather than an exception, but it is still REFUSED — defaulting a
-    /// misspelling to asset_class would answer a question nobody asked and
-    /// label it as the one they did (ADR-0063 D4).
-    /// </summary>
-    private static bool TryAllocationDimension(string? raw, out AllocationDimension value)
-    {
-        value = AllocationDimension.AssetClass;
-        if (string.IsNullOrEmpty(raw)) return true;
-        switch (raw.Trim().ToLowerInvariant())
-        {
-            case "asset_class" or "assetclass": value = AllocationDimension.AssetClass; return true;
-            case "region":                      value = AllocationDimension.Region;     return true;
-            case "vehicle" or "vehicle_type" or "vehicletype":
-                                                value = AllocationDimension.VehicleType; return true;
-            case "security":                    value = AllocationDimension.Security;   return true;
-            case "account":                     value = AllocationDimension.Account;    return true;
-            default: return false;
-        }
-    }
-
-    /// <summary>
-    /// <c>GET /reports/returns</c> — time- and money-weighted return over a
-    /// window (FU-008). The last of the three surfaces.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>This is a number, not a curve.</b> The result is TWR and MWR
-    /// for ONE window, plus start value, end value, net contributions and gain:
-    /// the window's change in value that contributions and withdrawals do not
-    /// explain (price movement, realized or not, plus dividends and interest, less
-    /// fees and investment expenses; not annualized; for the whole scope). A
-    /// performance line over time is a different calculation with its own
-    /// endpoint, <c>/reports/returns-series</c>, which chains the same
-    /// time-weighted return and reads each period end as a mark on it; this
-    /// surface does not pretend otherwise by returning a two-point line.</para>
-    ///
-    /// <para>Passed through whole, for the same reason allocation is. Either
-    /// rate can be null with a reason beside it (too short a window, a gap in
-    /// valuations), and a caller that read only the rate would plot a zero
-    /// where the honest answer is "not computable". <c>accounts</c> carries
-    /// every brokerage the window covered at ledger scope, which is the only
-    /// safe way to pick accounts: choosing by CURRENT balance silently drops
-    /// any account that held money when the window opened and was emptied
-    /// before it closed, and a rollover source is exactly that.</para>
-    /// </remarks>
-    private static async Task<IResult> ReturnsAsync(
-        Guid ledgerId,
-        HttpRequest http,
-        InvestmentReportingRepository investments,
-        CancellationToken cancellationToken)
-    {
-        var q = http.Query;
-
-        if (!TryGuid(q["accountId"], out var accountId)) return Bad("accountId", "a GUID");
-        if (!TryDate(q["from"], out var fromUtc)) return Bad("from", "an ISO-8601 instant");
-        if (!TryDate(q["to"], out var toUtc)) return Bad("to", "an ISO-8601 instant");
-        // The caller's local date: "now" is then the end of their today as the
-        // register counts it, the instant the overview values investments at.
-        if (!TryDay(q["today"], out var today)) return Bad("today", "a yyyy-MM-dd date");
-
-        // Both optional, unlike net-worth history: omitted means
-        // since-inception to now, which is exact here rather than invented —
-        // the scope resolver derives the start from the ledger's own first
-        // flow.
-        try
-        {
-            return Results.Ok(await investments
-                .ReturnsAsync(ledgerId, accountId, fromUtc, toUtc, today, cancellationToken)
-                .ConfigureAwait(false));
-        }
-        catch (ReportRequestException ex)
-        {
-            // An accountId that is not one of the ledger's brokerages.
-            return Results.BadRequest(new { error = ex.Message });
-        }
-    }
-
-    /// <summary>
-    /// <c>GET /reports/returns-series</c> — the time-weighted index, cumulative gain and
-    /// money-weighted return of the 12 months ending there, at the end of each period
-    /// (ADR-0104 D6).
-    /// </summary>
-    /// <remarks>
-    /// <para>The window is optional. With no <c>from</c> (and no sliding window) the series
-    /// starts at the scope's own inception, and with no <c>to</c> it ends at the caller's
-    /// today. <c>dateMode=Sliding</c> with <c>windowCount</c>, <c>windowUnit</c> and
-    /// <c>windowAlign</c> resolves exactly as on <c>/summary</c>, so a saved report slides.</para>
-    /// <para>The result is passed through whole: a point's rate is null with its reason beside
-    /// it. The ledger series is converted into the reporting currency, each brokerage's own
-    /// stays in its currency, and a point that needs a missing rate is null with the
-    /// <c>rate_unavailable</c> reason and names it (ADR-0114 D7, D9).</para>
-    /// <para><c>benchmark</c> names one of the ledger's benchmark symbols, and every point then
-    /// carries its value (ADR-0114 D3). A value that is not a symbol is a 400. A symbol that
-    /// is not one of the ledger's is answered, not refused: a saved report keeps its pick
-    /// after the symbol is removed, and the result says <c>benchmark_not_in_ledger</c>
-    /// (ADR-0114 D1).</para>
-    /// </remarks>
-    private static async Task<IResult> ReturnsSeriesAsync(
-        Guid ledgerId,
-        HttpRequest http,
-        InvestmentReportingRepository investments,
-        TimeProvider clock,
-        CancellationToken cancellationToken)
-    {
-        var q = http.Query;
-
-        if (!TryGuid(q["accountId"], out var accountId)) return Bad("accountId", "a GUID");
-        if (!TryEnum<ReportTimeBucket>(q["interval"], ReportTimeBucket.Month, out var interval)
-            || interval == ReportTimeBucket.None)
-            return Bad("interval", "Month, Quarter or Year");
-        if (!TryEnum<ReportDateMode>(q["dateMode"], ReportDateMode.Static, out var dateMode))
-            return Bad("dateMode", "Static or Sliding");
-        if (!TryEnum<ReportWindowUnit>(q["windowUnit"], ReportWindowUnit.Month, out var windowUnit))
-            return Bad("windowUnit", "Day, Month, Quarter or Year");
-        if (!TryInt(q["windowCount"], out var windowCount)) return Bad("windowCount", "a whole number");
-        if (!TryDate(q["from"], out var fromUtc)) return Bad("from", "an ISO-8601 instant");
-        if (!TryDate(q["to"], out var toUtc)) return Bad("to", "an ISO-8601 instant");
-        if (!TryDay(q["today"], out var today)) return Bad("today", "a yyyy-MM-dd date");
-        string? benchmark = q["benchmark"];
-        if (string.IsNullOrEmpty(benchmark)) benchmark = null;
-        else if (!BenchmarkSymbol.IsValid(benchmark)) return Bad("benchmark", "a benchmark symbol, such as VT");
-
-        var spec = new ReportSpec
-        {
-            LedgerId = ledgerId,
-            DateMode = dateMode,
-            WindowCount = windowCount,
-            WindowUnit = windowUnit,
-            WindowAlignToPeriod = IsTrue(q["windowAlign"]),
-            FromUtc = fromUtc,
-            ToUtc = toUtc,
+            LedgerId = read.LedgerId,
+            DateMode = sliding ? ReportDateMode.Sliding : ReportDateMode.Static,
+            WindowCount = sliding ? read.WindowCount : null,
+            WindowUnit = read.WindowUnit,
+            WindowAlignToPeriod = sliding && read.WindowAlignToPeriod,
+            FromUtc = read.FromUtc,
+            ToUtc = read.ToUtc,
+            TimeBucket = interval,
         };
-
-        try
-        {
-            // Resolved here, against the caller's day, as /summary does.
-            var (from, to) = today is null
-                ? spec.ResolveWindow(clock.GetUtcNow().UtcDateTime)
-                : spec.ResolveWindow(
-                    ScheduledBoundary.LastCountedInstant(today, clock),
-                    ScheduledBoundary.ScheduledFrom(today, clock));
-
-            return Results.Ok(await investments
-                .ReturnsSeriesAsync(
-                    ledgerId, accountId, IsTrue(q["includeAccounts"]), from, to, interval, today,
-                    cancellationToken, benchmark)
-                .ConfigureAwait(false));
-        }
-        catch (ReportRequestException ex)
-        {
-            // A daily interval, a range past the period cap, a sliding window with no count.
-            return Results.BadRequest(new { error = ex.Message });
-        }
     }
 
-    private static IResult Bad(string field, string expected) =>
-        Results.BadRequest(new { error = $"{field} must be {expected}." });
+    internal static IResult Bad(string field, string expected) =>
+        Results.BadRequest(new { error = Problem(field, expected) });
+
+    /// <summary>The window a sliding spec that names no count covers, in its unit: one of
+    /// the defaults <see cref="ReadSpec(Guid, IQueryCollection, out ReportSpec?)"/> fills in.</summary>
+    internal const int DefaultWindowCount = 12;
 
     /// <summary>
-    /// The aggregation report's question, read from the parameters a report spec is sent
-    /// as: <paramref name="parameter"/> gives each one's value by name, or null when it is
-    /// absent. A saved report stores its spec under these same names, so this is also how
-    /// a stored spec reads as a <see cref="ReportSpec"/>.
+    /// The aggregation report's question as a request's query string asks it: each key a
+    /// <see cref="ReportSpec"/> field, a list repeating its key
+    /// (<c>tagIds=a&amp;tagIds=b</c>).
     /// </summary>
-    /// <returns>The 400 a malformed parameter gets, with <paramref name="spec"/> null; or
-    /// null, with the spec.</returns>
-    /// <remarks>Shared with the Demo's examples phase, which reads each saved report it
-    /// writes back through it before writing (ADR-0115).</remarks>
-    internal static IResult? ReadSummarySpec(Guid ledgerId, Func<string, string?> parameter, out ReportSpec? spec)
+    /// <returns>A message for the caller when a parameter cannot be read, with
+    /// <paramref name="spec"/> null; or null, with the spec.</returns>
+    /// <remarks>The one reader of a report spec, with
+    /// <see cref="ReadSpec(Guid, JsonElement, out ReportSpec?)"/> for a stored one: see
+    /// there for the defaults both fill in.</remarks>
+    internal static string? ReadSpec(Guid ledgerId, IQueryCollection query, out ReportSpec? spec)
     {
-        ArgumentNullException.ThrowIfNull(parameter);
+        ArgumentNullException.ThrowIfNull(query);
+        return ReadSpec(ledgerId, name => query[name], stored: false, out spec);
+    }
+
+    /// <summary>
+    /// A saved report's question as its stored spec holds it: the same keys as the query
+    /// string, a list as a JSON array, a flag as a JSON boolean.
+    /// </summary>
+    /// <returns>A message for the caller when a key cannot be read, with
+    /// <paramref name="spec"/> null; or null, with the spec.</returns>
+    /// <remarks>
+    /// <para>The one reader of a report spec (ADR-0104 D5, the one default set): the summary
+    /// endpoint, the Demo's examples phase, which reads each saved report it writes back
+    /// through it before writing (ADR-0115), and every caller that runs a saved report read
+    /// a spec here, so a saved report asks one question wherever it runs.</para>
+    /// <para>A key that is absent, or null, takes the one default set, the same set the SPA
+    /// fills in: measure Spending, groupBy Category, bucket Month, dateMode Sliding,
+    /// windowCount <see cref="DefaultWindowCount"/> (a sliding window only), windowUnit
+    /// Month, windowAlign true, rollup false, no topN, dateBasis Posted, no comparison,
+    /// windowComplete false, and no filter. A stored spec may be sparse or full; the two
+    /// read alike.</para>
+    /// <para>A legacy <c>tagId</c>, from a bookmark or a caller older than <c>tagIds</c>,
+    /// reads as a <c>tagIds</c> of one. Keys the summary does not read (the SPA's drawing
+    /// choices, a Returns spec's own) are ignored.</para>
+    /// <para>A value that cannot be read is refused, never defaulted: the default would
+    /// answer a question nobody asked and label it as the one they did.</para>
+    /// <para>One key is read as the app reads a saved report rather than as it is stored:
+    /// <c>windowComplete</c> holds only on a sliding window aligned to its periods. A fixed
+    /// range picked after "Last month" keeps the flag in the SPA's search and in what it
+    /// saves, and the app never sends it for such a range; read as stored, the same saved
+    /// report would run in the app and be refused wherever else it runs. A request is read
+    /// as sent, and the window refuses the flag where it does not apply.</para>
+    /// </remarks>
+    internal static string? ReadSpec(Guid ledgerId, JsonElement stored, out ReportSpec? spec)
+    {
         spec = null;
-        if (!TryEnum<ReportMeasure>(parameter("measure"), ReportMeasure.Spending, out var measure))
-            return Bad("measure", "Spending, Income or Net");
-        if (!TryEnum<ReportGroupBy>(parameter("groupBy"), ReportGroupBy.Category, out var groupBy))
-            return Bad("groupBy", "Category, Account, Payee, Tag or CategoryKind");
-        if (!TryEnum<ReportTimeBucket>(parameter("bucket"), ReportTimeBucket.None, out var bucket))
-            return Bad("bucket", "None, Day, Month, Quarter or Year");
-        if (!TryEnum<ReportDateMode>(parameter("dateMode"), ReportDateMode.Static, out var dateMode))
-            return Bad("dateMode", "Static or Sliding");
-        if (!TryEnum<ReportWindowUnit>(parameter("windowUnit"), ReportWindowUnit.Month, out var windowUnit))
-            return Bad("windowUnit", "Day, Month, Quarter or Year");
+        if (stored.ValueKind != JsonValueKind.Object) return "A report spec must be a JSON object.";
+        return ReadSpec(ledgerId, StoredValues(stored), stored: true, out spec);
+    }
 
-        if (!TryInt(parameter("windowCount"), out var windowCount)) return Bad("windowCount", "a whole number");
-        if (!TryInt(parameter("topN"), out var topN)) return Bad("topN", "a whole number");
-        if (!TryGuid(parameter("tagId"), out var tagId)) return Bad("tagId", "a GUID");
-        if (!TryDate(parameter("from"), out var fromUtc)) return Bad("from", "an ISO-8601 instant");
-        if (!TryDate(parameter("to"), out var toUtc)) return Bad("to", "an ISO-8601 instant");
+    /// <summary>A stored spec's keys as a query string would carry them (<see cref="Texts"/>),
+    /// so a reader of request keys reads a saved report's the same way.</summary>
+    internal static Func<string, IReadOnlyList<string?>> StoredValues(JsonElement stored) =>
+        name => stored.ValueKind == JsonValueKind.Object && stored.TryGetProperty(name, out var value)
+            ? Texts(value)
+            : [];
 
+    /// <summary>A stored spec's value as the strings a query string would carry: an array
+    /// as each element, null as nothing.</summary>
+    private static IReadOnlyList<string?> Texts(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => [],
+        JsonValueKind.Array => [.. value.EnumerateArray().Where(e => e.ValueKind != JsonValueKind.Null).Select(Text)],
+        _ => [Text(value)],
+    };
+
+    /// <summary>One JSON value as text: a string as itself, a boolean as true or false, a
+    /// number as written, and anything else as its JSON, which no key reads.</summary>
+    private static string Text(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString()!,
+        JsonValueKind.True => "true",
+        JsonValueKind.False => "false",
+        _ => value.GetRawText(),
+    };
+
+    /// <summary>The keys that carry one value; any other the reader reads is a list.</summary>
+    private static readonly string[] ScalarSpecKeys =
+    [
+        "measure", "groupBy", "bucket", "dateMode", "windowCount", "windowUnit", "windowAlign",
+        "windowComplete", "from", "to", "rollup", "topN", "tagId", "untagged", "noPayee",
+        "minAmount", "maxAmount", "text", "cleared", "dateBasis", "compare",
+    ];
+
+    /// <summary>
+    /// The most values one list of a spec (<c>accountIds</c>, <c>categoryIds</c>,
+    /// <c>tagIds</c>, <c>payees</c>) holds, counted as given. Far more than a filter anyone
+    /// picks: the app sends its lists in a URL, which holds a few hundred ids. A stored spec
+    /// is read on every listing of the saved reports a ledger shares, so what one may make
+    /// the server read is bounded.
+    /// </summary>
+    internal const int MaxSpecListLength = 1_000;
+
+    /// <summary>The longest text filter a spec holds, once trimmed.</summary>
+    internal const int MaxSpecTextLength = 500;
+
+    /// <summary>The spec <paramref name="values"/> gives, each key's values by name (none
+    /// when it is absent).</summary>
+    /// <param name="stored">A saved report's spec, read as the app reads one
+    /// (<see cref="ReadSpec(Guid, JsonElement, out ReportSpec?)"/>); false for a request,
+    /// read as sent.</param>
+    private static string? ReadSpec(
+        Guid ledgerId, Func<string, IReadOnlyList<string?>> values, bool stored, out ReportSpec? spec)
+    {
+        spec = null;
+        foreach (var key in ScalarSpecKeys)
+            if (values(key).Count > 1) return $"{key} must be given once.";
+        string? One(string key) => values(key) is [var only] ? only : null;
+
+        if (!TryName(One("measure"), out ReportMeasure? measure)) return Problem("measure", "Spending, Income or Net");
+        if (!TryName(One("groupBy"), out ReportGroupBy? groupBy))
+            return Problem("groupBy", "Category, Account, Payee, Tag or CategoryKind");
+        if (!TryName(One("bucket"), out ReportTimeBucket? bucket)) return Problem("bucket", "None, Day, Month, Quarter or Year");
+        if (!TryName(One("dateMode"), out ReportDateMode? dateMode)) return Problem("dateMode", "Static or Sliding");
+        if (!TryName(One("windowUnit"), out ReportWindowUnit? windowUnit))
+            return Problem("windowUnit", "Day, Month, Quarter or Year");
+        if (!TryName(One("dateBasis"), out ReportDateBasis? dateBasis)) return Problem("dateBasis", "Posted or Tax");
+        if (!TryName(One("compare"), out ReportCompare? compare)) return Problem("compare", "PreviousPeriod or PreviousYear");
+        if (!TryName(One("cleared"), out ReportCleared? cleared)) return Problem("cleared", "Cleared or NotCleared");
+
+        if (!TryInt(One("windowCount"), out var windowCount)) return Problem("windowCount", "a whole number");
+        if (!TryInt(One("topN"), out var topN)) return Problem("topN", "a whole number");
+        if (!TryDate(One("from"), out var fromUtc)) return Problem("from", "an ISO-8601 instant");
+        if (!TryDate(One("to"), out var toUtc)) return Problem("to", "an ISO-8601 instant");
+        if (!TryAmount(One("minAmount"), out var minAmount)) return Problem("minAmount", "a number, 0 or more");
+        if (!TryAmount(One("maxAmount"), out var maxAmount)) return Problem("maxAmount", "a number, 0 or more");
+
+        if (!TryGuid(One("tagId"), out var legacyTagId)) return Problem("tagId", "a GUID");
+        foreach (var key in (string[])["tagIds", "accountIds", "categoryIds", "payees"])
+            if (values(key).Count > MaxSpecListLength)
+                return Problem(key, $"at most {MaxSpecListLength} {(key == "payees" ? "names" : "GUIDs")}");
+        if (!TryGuids(values("tagIds"), out var tagIds)) return Problem("tagIds", "GUIDs");
+        if (!TryGuids(values("accountIds"), out var accountIds)) return Problem("accountIds", "GUIDs");
+        if (!TryGuids(values("categoryIds"), out var categoryIds)) return Problem("categoryIds", "GUIDs");
+        if (legacyTagId is { } legacy && !tagIds.Contains(legacy)) tagIds.Add(legacy);
+
+        var payees = values("payees")
+            .Where(p => !string.IsNullOrEmpty(p))
+            .Select(p => p!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var text = One("text")?.Trim();
+        if (text?.Length > MaxSpecTextLength) return Problem("text", $"at most {MaxSpecTextLength} characters");
+
+        var mode = dateMode ?? ReportDateMode.Sliding;
+        var aligned = IsTrue(One("windowAlign"), absent: true);
         spec = new ReportSpec
         {
             LedgerId = ledgerId,
-            Measure = measure,
-            GroupBy = groupBy,
-            TimeBucket = bucket,
-            DateMode = dateMode,
-            WindowCount = windowCount,
-            WindowUnit = windowUnit,
-            WindowAlignToPeriod = IsTrue(parameter("windowAlign")),
+            Measure = measure ?? ReportMeasure.Spending,
+            GroupBy = groupBy ?? ReportGroupBy.Category,
+            TimeBucket = bucket ?? ReportTimeBucket.Month,
+            DateMode = mode,
+            WindowCount = windowCount ?? (mode == ReportDateMode.Sliding ? DefaultWindowCount : null),
+            WindowUnit = windowUnit ?? ReportWindowUnit.Month,
+            WindowAlignToPeriod = aligned,
+            WindowComplete = IsTrue(One("windowComplete"), absent: false)
+                             && (!stored || (mode == ReportDateMode.Sliding && aligned)),
             FromUtc = fromUtc,
             ToUtc = toUtc,
-            TagId = tagId,
-            Rollup = IsTrue(parameter("rollup")),
+            Rollup = IsTrue(One("rollup"), absent: false),
             TopN = topN,
+            DateBasis = dateBasis ?? ReportDateBasis.Posted,
+            Compare = compare,
+            AccountIds = accountIds.Count > 0 ? accountIds : null,
+            CategoryIds = categoryIds.Count > 0 ? categoryIds : null,
+            Payees = payees.Count > 0 ? payees : null,
+            NoPayee = IsTrue(One("noPayee"), absent: false),
+            TagIds = tagIds.Count > 0 ? tagIds : null,
+            Untagged = IsTrue(One("untagged"), absent: false),
+            MinAmount = minAmount,
+            MaxAmount = maxAmount,
+            Text = string.IsNullOrEmpty(text) ? null : text,
+            Cleared = cleared,
         };
         return null;
     }
 
-    private static bool TryEnum<T>(string? raw, T fallback, out T value) where T : struct, Enum
+    internal static string Problem(string field, string expected) => $"{field} must be {expected}.";
+
+    /// <summary>
+    /// One of <typeparamref name="T"/>'s names, any case; null when absent. Only a name:
+    /// a number, or names joined by commas, which <see cref="Enum.TryParse{TEnum}(string?, bool, out TEnum)"/>
+    /// would accept, is refused rather than read as some value nobody named.
+    /// </summary>
+    internal static bool TryName<T>(string? raw, out T? value) where T : struct, Enum
+    {
+        value = null;
+        if (string.IsNullOrEmpty(raw)) return true;
+        var trimmed = raw.Trim();
+        foreach (var name in Enum.GetValues<T>())
+        {
+            if (!string.Equals(name.ToString(), trimmed, StringComparison.OrdinalIgnoreCase)) continue;
+            value = name;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Every GUID in <paramref name="raw"/>, each once, in order; an empty value is
+    /// skipped and one that is not a GUID refuses the list.</summary>
+    internal static bool TryGuids(IReadOnlyList<string?> raw, out List<Guid> value)
+    {
+        value = [];
+        // A set beside the list, so each repeat costs one lookup rather than a scan.
+        var seen = new HashSet<Guid>();
+        foreach (var r in raw)
+        {
+            if (string.IsNullOrEmpty(r)) continue;
+            if (!Guid.TryParse(r, out var id)) return false;
+            if (seen.Add(id)) value.Add(id);
+        }
+        return true;
+    }
+
+    /// <summary>An amount filter: a size, so a number of 0 or more, read in the invariant
+    /// culture.</summary>
+    private static bool TryAmount(string? raw, out decimal? value)
+    {
+        value = null;
+        if (string.IsNullOrEmpty(raw)) return true;
+        if (!decimal.TryParse(raw, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var parsed) || parsed < 0m)
+            return false;
+        value = parsed;
+        return true;
+    }
+
+    internal static bool TryEnum<T>(string? raw, T fallback, out T value) where T : struct, Enum
     {
         if (string.IsNullOrEmpty(raw)) { value = fallback; return true; }
         return Enum.TryParse(raw, ignoreCase: true, out value);
     }
 
-    private static bool TryInt(string? raw, out int? value)
+    internal static bool TryInt(string? raw, out int? value)
     {
         value = null;
         if (string.IsNullOrEmpty(raw)) return true;
@@ -387,7 +356,7 @@ public static class ReportsEndpoints
         return true;
     }
 
-    private static bool TryGuid(string? raw, out Guid? value)
+    internal static bool TryGuid(string? raw, out Guid? value)
     {
         value = null;
         if (string.IsNullOrEmpty(raw)) return true;
@@ -396,7 +365,7 @@ public static class ReportsEndpoints
         return true;
     }
 
-    private static bool TryDay(string? raw, out DateOnly? value)
+    internal static bool TryDay(string? raw, out DateOnly? value)
     {
         value = null;
         if (string.IsNullOrEmpty(raw)) return true;
@@ -407,7 +376,7 @@ public static class ReportsEndpoints
         return true;
     }
 
-    private static bool TryDate(string? raw, out DateTime? value)
+    internal static bool TryDate(string? raw, out DateTime? value)
     {
         value = null;
         if (string.IsNullOrEmpty(raw)) return true;
@@ -424,6 +393,10 @@ public static class ReportsEndpoints
     /// <c>?rollup</c> and <c>?rollup=true</c> both mean on, which is how a URL
     /// anyone hand-edits is expected to behave.
     /// </summary>
-    private static bool IsTrue(string? raw) =>
-        raw is not null && !string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsTrue(string? raw) => IsTrue(raw, absent: false);
+
+    /// <summary><see cref="IsTrue(string?)"/>, with <paramref name="absent"/> for a flag
+    /// that is not there.</summary>
+    internal static bool IsTrue(string? raw, bool absent) =>
+        raw is null ? absent : !string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase);
 }

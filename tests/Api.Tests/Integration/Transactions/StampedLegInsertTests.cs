@@ -43,7 +43,8 @@ namespace Coffer.Api.Tests.Integration.Transactions;
 /// no longer creates legs, and on an entry naming a test that does not exist.</para>
 /// <para><b>What each path's test asserts</b>, through the path's own endpoint (the
 /// auto-post clone and the assistant's recategorize tools through the repository calls
-/// they make, on the service factory), with <see cref="InsertRecorder"/> on the context,
+/// they make, on the service factory; the assistant's in-kind convert through its
+/// repository call, on a context wired as a request's is), with <see cref="InsertRecorder"/> on the context,
 /// after each step: every leg the step's saves inserted was
 /// stamped (it carried stored values at the insert); what is stored for it now is what was
 /// stamped, so no update replaced it; a fresh recompute writes nothing; and the
@@ -554,6 +555,91 @@ public sealed partial class StampedLegInsertTests : DatabaseTest
         await AssertSavedWithValuesAsync(w, requireInserts: false, [one, split]);
     }
 
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task The_transfer_lots_repair_inserts_the_legs_it_replans_with_their_values(Boundary.Position p)
+    {
+        // Counts in units of one typical share at this magnitude (engineering standards 5.2.1).
+        var u = p.Quantity / Boundary.Typical.Quantity;
+        // The repair through its own endpoint, on a state the app makes: a sale takes part of
+        // the first lot, a later move the rest of it and part of the second; the sale moved
+        // past the move by a bare save, which re-plans nothing (every writer of the app does,
+        // ADR-0119 D13), leaves the move out of step, so the repair re-plans it. A transfer's
+        // legs are never reused, so the re-plan inserts new ones.
+        await using var w = await WorldAsync();
+        await CreateInvestmentAsync(w, new()
+        {
+            BrokerageAccountId = w.BrokerA.Id, Action = LedgerActions.Buy, SecurityId = w.Security, Shares = 10m * u, Price = 10m,
+            PostedAt = Day(1, 2), Payee = "Payee Buy",
+        });
+        await CreateInvestmentAsync(w, new()
+        {
+            BrokerageAccountId = w.BrokerA.Id, Action = LedgerActions.Buy, SecurityId = w.Security, Shares = 10m * u, Price = 20m,
+            PostedAt = Day(3, 2), Payee = "Payee Buy",
+        });
+        var sale = await CreateInvestmentAsync(w, new()
+        {
+            BrokerageAccountId = w.BrokerA.Id, Action = LedgerActions.Sell, SecurityId = w.Security, Shares = -5m * u, Price = 30m,
+            PostedAt = Day(2, 2), Payee = "Payee Sale",
+        });
+        var later = await CreateInvestmentAsync(w, new()
+        {
+            BrokerageAccountId = w.BrokerA.Id, Action = LedgerActions.TransferShares, SecurityId = w.Security, Shares = 10m * u,
+            TransferAccountId = w.BrokerB.Id, PostedAt = Day(5, 2), Payee = "Payee Move", Memo = "move memo", Tags = ["t-move"],
+        });
+        await using (var db = Db.NewServiceFactory().Create())
+        {
+            var row = await db.TxnHeaders.SingleAsync(h => h.Id == sale);
+            row.PostedAt = Day(6, 2);
+            await db.SaveUncheckedUnderGuardAsync(w.Ledger.LedgerId,
+                "the sale moved past the move by a write that re-plans no later transfer, which leaves the move out of step");
+        }
+        w.Inserts.Clear();
+
+        var resp = await w.Client.PostAsync(
+            $"/api/ledgers/{w.Ledger.LedgerId}/balances/consistency/{ConsistencyProjections.TransferLots}/repair", content: null);
+        Assert.True(resp.StatusCode == HttpStatusCode.OK, await resp.Content.ReadAsStringAsync());
+        await AssertInsertedWithValuesAsync(w, later);
+    }
+
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task An_in_kind_convert_inserts_its_transfer_and_correction_legs_with_their_values(Boundary.Position p)
+    {
+        // The assistant's convert, as its tool runs it (InKindConvert), with the recorder on
+        // the context. A sale on one brokerage and the buy of the same shares, with a fee, on
+        // the other, on one day, each paired with its brokerage's cash: the convert writes a
+        // transfer of the shares, the source's correction that carries the cash, and the
+        // destination's that carries the fee.
+        await using var w = await WorldAsync();
+        await CreateInvestmentAsync(w, new()
+        {
+            BrokerageAccountId = w.BrokerA.Id, Action = LedgerActions.Buy, SecurityId = w.Security, Shares = p.Quantity, Price = p.BuyPrice,
+            PostedAt = Day(5, 1), Payee = "Payee Buy",
+        });
+        var sell = await CreateInvestmentAsync(w, new()
+        {
+            BrokerageAccountId = w.BrokerA.Id, Action = LedgerActions.Sell, SecurityId = w.Security, Shares = -p.Quantity, Price = p.SellPrice,
+            PostedAt = Day(5, 2), Payee = "Payee Sell", Memo = "sell memo", Tags = ["t-sell"],
+        });
+        var buy = await CreateInvestmentAsync(w, new()
+        {
+            BrokerageAccountId = w.BrokerB.Id, Action = LedgerActions.Buy, SecurityId = w.Security, Shares = p.Quantity, Price = p.SellPrice,
+            FeeAccountId = w.Fee.Id, FeeAmount = 1m, PostedAt = Day(5, 2), Payee = "Payee Rebuy", Memo = "buy memo",
+        });
+        w.Inserts.Clear();
+
+        InKindConversionResult result;
+        await using (var db = Db.NewRequestDbContextAsUser(w.Ledger.UserId, w.Inserts))
+            result = await new InvestmentTransactionsRepository(db, TimeProvider.System)
+                .ConvertInKindTransferAsync(w.Ledger.LedgerId, sell, [buy], dryRun: false);
+        Assert.True(result.Ok, result.RefusalDetail);
+        Assert.NotNull(result.SourceCorrectionHeaderId);
+        Assert.NotNull(result.DestinationCorrectionHeaderId);
+        await AssertInsertedWithValuesAsync(w, result.TransferHeaderId!.Value,
+            result.SourceCorrectionHeaderId!.Value, result.DestinationCorrectionHeaderId!.Value);
+    }
+
     [Fact]
     public async Task A_feed_sync_inserts_its_legs_with_their_values()
     {
@@ -608,7 +694,6 @@ public sealed partial class StampedLegInsertTests : DatabaseTest
         var header = TxnHeaderRow.NewTransaction(id, w.Ledger.LedgerId, w.BankA.Id);
         header.Payee = "Payee Recomputed";
         header.PostedAt = Day(6, 1);
-        header.TransactedAt = header.PostedAt;
         return header;
     }
 
@@ -628,7 +713,7 @@ public sealed partial class StampedLegInsertTests : DatabaseTest
         {
             db.TxnHeaders.Add(NewHeader(w, id));
             db.TxnLegs.AddRange(Leg(id, w.Ledger.LedgerId, w.BankA.Id, -5m), Leg(id, w.Ledger.LedgerId, w.CatA.Id, 5m));
-            await db.SaveChangesUnderLedgerLockAsync(w.Ledger.LedgerId);
+            await db.SaveCreatedUnderGuardAsync(w.Ledger.LedgerId);
         }
         await AssertStoredAsync(w, id);
 
@@ -637,7 +722,9 @@ public sealed partial class StampedLegInsertTests : DatabaseTest
         await using (var db = Db.NewServiceFactory().Create())
         {
             db.TxnLegs.AddRange(Leg(id, w.Ledger.LedgerId, w.BankA.Id, -3m, 1), Leg(id, w.Ledger.LedgerId, w.CatB.Id, 3m, 1));
-            await db.SaveChangesUnderLedgerLockAsync(w.Ledger.LedgerId);
+            await db.SaveUncheckedUnderGuardAsync(w.Ledger.LedgerId,
+                "a posting added to a stored transaction by a bare save: the subject is the save's stored-notes "
+                + "recompute, which no writer's declaration isolates");
         }
         await AssertStoredAsync(w, id);
     }
@@ -658,7 +745,7 @@ public sealed partial class StampedLegInsertTests : DatabaseTest
                 new Dictionary<Guid, Guid>(), legs);
             // An input changed after the stamp: the stamped values are no longer the rule's.
             legs[0].AssignLegMemo("set after the stamp");
-            await db.SaveChangesUnderLedgerLockAsync(w.Ledger.LedgerId);
+            await db.SaveCreatedUnderGuardAsync(w.Ledger.LedgerId);
         }
         await AssertStoredAsync(w, id);
         await using var check = Db.NewDbContext();
@@ -696,6 +783,10 @@ public sealed partial class StampedLegInsertTests : DatabaseTest
             [nameof(An_investment_create_inserts_its_legs_with_their_values), nameof(Posting_a_reminder_inserts_the_occurrences_legs_with_their_values)],
         ["src/Api/Db/Repositories/InvestmentTransactionsRepository.cs:PatchAsync"] =
             [nameof(Reshapes_insert_their_new_legs_with_their_values)],
+        ["src/Api/Db/Repositories/InvestmentTransactionsRepository.cs:ReplanTransferSharesAsync"] =
+            [nameof(The_transfer_lots_repair_inserts_the_legs_it_replans_with_their_values)],
+        ["src/Api/Db/Repositories/InvestmentTransactionsRepository.InKind.cs:ConvertInKindTransferAsync"] =
+            [nameof(An_in_kind_convert_inserts_its_transfer_and_correction_legs_with_their_values)],
         ["src/Api/Db/Repositories/InvestmentTransactionsRepository.cs:BuildTemplateLegsAsync"] =
             [nameof(Reminder_template_creates_insert_their_legs_with_their_values), nameof(Reshapes_insert_their_new_legs_with_their_values)],
         ["src/Api/Db/Repositories/RemindersRepository.cs:CreateBankAsync"] =

@@ -229,7 +229,7 @@ public sealed class BenchmarkBackfillStartTests : DatabaseTest
         {
             var dividends = await ledger.AddCategoryAsync("Dividends", "income");
             await ledger.AddInvestmentDividendAsync(
-                brokerage.Id, brokerage.HoldingsAccountId!.Value, sec, dividends.Id, 25m, FundedAt);
+                brokerage.Id, sec, dividends.Id, 25m, FundedAt);
         }
         await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, 2_000m, FirstTradeAt.AddDays(-1));
         await ledger.AddInvestmentBuyAsync(brokerage.Id, brokerage.HoldingsAccountId!.Value, sec, 1m, 10m, FirstTradeAt);

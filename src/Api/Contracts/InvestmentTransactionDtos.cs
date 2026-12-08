@@ -86,8 +86,11 @@ public sealed class CreateInvestmentTransactionRequest : IInvestmentWriteNotes
     /// numeric or null.</summary>
     public string? CheckNumber { get; init; }
 
-    /// <summary>Optional separate tax/transaction date when it
-    /// differs from <see cref="PostedAt"/>.</summary>
+    /// <summary>The tax date as entered (ADR-0116). Null or omitted means not
+    /// entered and is stored as NULL (the implied tax date is then
+    /// <see cref="PostedAt"/>, derived, never stored). Any value, one on the
+    /// posted day included, is entered and stored as sent. The same body is
+    /// embedded in the investment reminder fire, which inherits this.</summary>
     public DateTime? TransactedAt { get; init; }
 
     // ---------- Action-driven content ----------
@@ -103,6 +106,13 @@ public sealed class CreateInvestmentTransactionRequest : IInvestmentWriteNotes
     /// buy / buyx / sell / sellx / dividend_reinvest. Positive on
     /// acquire, negative on dispose.</summary>
     public decimal? Shares { get; init; }
+
+    /// <summary>True when <see cref="Shares"/> was not typed: the editor worked it out from
+    /// the amount and the price, or the server derived it. A typed count with more decimal
+    /// places than the security's <c>share_decimals</c> is refused with
+    /// <c>investment-txn-shares-places-exceed-security</c> (ADR-0120); a derived one is not,
+    /// nor is any count resent equal to one the edit replaces. Omitted means typed.</summary>
+    public bool SharesDerived { get; init; }
 
     /// <summary>Per-share price (positive). Required on
     /// buy / buyx / sell / sellx / dividend_reinvest.</summary>
@@ -183,19 +193,6 @@ public sealed class CreateInvestmentTransactionRequest : IInvestmentWriteNotes
 
 /// <summary>
 /// Request body for
-/// <c>POST /api/ledgers/{ledgerId}/in-kind-transfers/convert</c> (ADR-0065 D4):
-/// the sell (sell/sellx) + buy (buy/buyx) headers — surfaced by the
-/// <c>find_in_kind_transfer_candidates</c> detection — to replace with a single
-/// in-kind <c>transfer_shares</c>. Reviewed against a brokerage statement first.
-/// </summary>
-public sealed class ConvertInKindTransferRequest
-{
-    public Guid SellHeaderId { get; init; }
-    public Guid BuyHeaderId { get; init; }
-}
-
-/// <summary>
-/// Request body for
 /// <c>PATCH /api/ledgers/{ledgerId}/investment-transactions/{headerId}</c>.
 /// Same shape as <see cref="CreateInvestmentTransactionRequest"/>;
 /// every field is optional ("leave alone") at the wire level, but
@@ -261,9 +258,21 @@ public sealed class PatchInvestmentTransactionRequest : IInvestmentWriteNotes
     [JsonIgnore] public bool HasMemo { get; private init; }
 
     public string? CheckNumber { get; init; }
+
+    /// <summary>
+    /// The tax date as entered (ADR-0116), wholesale like the shape fields:
+    /// null or omitted means not entered and is stored as NULL, so a client
+    /// must carry an entered value to keep it. A value on the stored tax date's
+    /// own day keeps the stored timestamp (<c>HeaderDates</c>); any other value,
+    /// one on the posted day included, is stored as entered.
+    /// </summary>
     public DateTime? TransactedAt { get; init; }
     public Guid? SecurityId { get; init; }
     public decimal? Shares { get; init; }
+    /// <summary>As <see cref="CreateInvestmentTransactionRequest.SharesDerived"/>. A PATCH
+    /// that resends the stored count, in whole or as the total of a transfer's slices, passes
+    /// whatever this says (ADR-0120).</summary>
+    public bool SharesDerived { get; init; }
     public decimal? Price { get; init; }
     public decimal? Amount { get; init; }
     public Guid? CategoryAccountId { get; init; }
@@ -391,18 +400,37 @@ public sealed record ProviderSecurityHint(
 /// <summary>
 /// One open lot on a (brokerage, security), returned by
 /// <c>GET /api/ledgers/{ledgerId}/accounts/{accountId}/securities/{securityId}/lots</c>.
-/// Used by the editor's FIFO preview popover on Sell / SellX.
+/// Used by the editor's FIFO preview popover on Sell / SellX and Transfer shares.
 /// </summary>
 /// <param name="LotId">Stable lot id (for future Edit-Lots / overrides).</param>
 /// <param name="AcquiredAt">ISO-8601 UTC; ascending sort drives FIFO order.</param>
 /// <param name="Quantity">Open quantity (always positive on an open lot).</param>
-/// <param name="UnitCost">Per-share cost basis (placeholder at import time;
-///   recompute may have refined this per <c>is_trade_commission</c>).</param>
+/// <param name="UnitCost">Per-share cost basis, the cost the save takes the lot at
+///   (migration 313): asked as of an instant for a sale, the FIFO walk's own cost,
+///   unrounded, so the preview's basis closed is the one the sale stores; for a transfer of
+///   shares, that cost at the 12 places a moved lot's is stored at. Without an instant, the
+///   <c>lots</c> table's.</param>
 public sealed record InvestmentLotDto(
     Guid LotId,
     DateTime AcquiredAt,
     decimal Quantity,
     decimal UnitCost);
+
+/// <summary>
+/// The body of <c>GET /api/ledgers/{ledgerId}/accounts/{accountId}/securities/{securityId}/lots</c>:
+/// the open lots, in the order a disposal takes them, for the editor's preview.
+/// </summary>
+/// <param name="Lots">The open lots, oldest first.</param>
+/// <param name="MayDiffer">True only for a new transfer of shares when another transfer
+///   of the same shares leaves the same account at the same instant, or for a sale that
+///   writes a new leg of shares (a new one, or one moved to these shares) when another
+///   sale of them leaves that account at that instant: transfers at one instant take lots
+///   in the order of their ids, sales in the order of their legs', and a new one has none
+///   until it is saved, so the lots saved may differ from these (ADR-0119, Settled by
+///   Claude).</param>
+public sealed record OpenLotsDto(
+    IReadOnlyList<InvestmentLotDto> Lots,
+    bool MayDiffer);
 
 /// <summary>
 /// 201 Created response body for the investment-transactions POST

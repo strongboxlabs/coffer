@@ -80,10 +80,10 @@ BEGIN
 
     -- CASE 1 — a ShrsOut whose amount equals the share count. The placeholder.
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload)
          VALUES (v_h_nominal, v_ledger, 'file_import', 'moneydance', 'md-shrsout-1', 'sellx', 'shrs out',
-                 v_day, v_day, v_day, '{"qif_invst_action":"ShrsOut"}'::jsonb);
+                 v_day, v_day, '{"qif_invst_action":"ShrsOut"}'::jsonb);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_nominal, v_ledger, v_acct, 0,
@@ -109,10 +109,10 @@ BEGIN
 
     -- CASE 3 — an ordinary buy at a real price is untouched.
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload)
          VALUES (v_h_real, v_ledger, 'file_import', 'moneydance', 'md-buy-1', 'buy', 'buy',
-                 v_day + 1, v_day + 1, v_day + 1, '{"qif_invst_action":"Buy"}'::jsonb);
+                 v_day + 1, v_day + 1, '{"qif_invst_action":"Buy"}'::jsonb);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_real, v_ledger, v_acct, 0,
@@ -128,10 +128,10 @@ BEGIN
     -- placeholder, and the action is not a share movement: it must still price.
     -- Catching this would be the same defect in the opposite direction.
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload)
          VALUES (v_h_mmkt, v_ledger, 'file_import', 'moneydance', 'md-buy-mmkt', 'buy', 'sweep',
-                 v_day, v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb);
+                 v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_mmkt, v_ledger, v_acct, 0,
@@ -146,10 +146,10 @@ BEGIN
     -- movement on the SAME day, with the movement sorting later by seq. The real trade must
     -- win, or a lot's historical purchase price becomes the day's market price.
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload)
          VALUES (v_h_late, v_ledger, 'file_import', 'moneydance', 'md-shrsin-late',
-                 'buyx', 'shares in', v_day + 1, v_day + 1, v_day + 1,
+                 'buyx', 'shares in', v_day + 1, v_day + 1,
                  '{"qif_invst_action":"ShrsIn"}'::jsonb);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
@@ -174,9 +174,9 @@ BEGIN
     -- converted has no transfer_shares legs at all, so only a synthetic case
     -- can exercise it.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
+                             posted_at, created_at)
          VALUES (v_h_inkind, v_ledger, 'manual', 'transfer_shares', 'in-kind',
-                 v_day + 2, v_day + 2, v_day + 2);
+                 v_day + 2, v_day + 2);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_inkind, v_ledger, v_acct, 0,
@@ -191,10 +191,10 @@ BEGIN
     -- ...and it must not displace a real trade on the same day either. The
     -- transfer sorts LATER by seq, the order in which it would displace the trade.
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload)
          VALUES (gen_random_uuid(), v_ledger, 'file_import', 'moneydance',
-                 'md-buy-2', 'buy', 'buy', v_day + 2, v_day + 2, v_day + 2,
+                 'md-buy-2', 'buy', 'buy', v_day + 2, v_day + 2,
                  '{"qif_invst_action":"Buy"}'::jsonb);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
@@ -214,9 +214,9 @@ BEGIN
     -- price the day by default, and every new share-movement spelling would
     -- need its own exclusion.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
+                             posted_at, created_at)
          VALUES (v_h_novel, v_ledger, 'manual', 'misc', 'some future action',
-                 v_day + 3, v_day + 3, v_day + 3);
+                 v_day + 3, v_day + 3);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_novel, v_ledger, v_acct, 0,
@@ -272,19 +272,19 @@ BEGIN
     -- row hides it. A visible buy, then a hidden one on the same day sorting LATER by
     -- seq, the order in which it would win the day under the old rule.
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload)
          VALUES (v_h_shown, v_ledger, 'file_import', 'moneydance', 'md-buy-shown',
-                 'buy', 'buy', v_day, v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb);
+                 'buy', 'buy', v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_shown, v_ledger, v_acct, 0,
                  -500.00, v_hid, 10, 50.00, 'security');
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload, is_hidden)
          VALUES (v_h_hidden, v_ledger, 'file_import', 'moneydance', 'md-buy-hidden',
-                 'buy', 'buy', v_day, v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb,
+                 'buy', 'buy', v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb,
                  TRUE);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
@@ -350,18 +350,18 @@ BEGIN
     -- CASE 10 — the same with a MERGED-AWAY execution: a visible buy, then one merged
     -- into it sorting later by seq on the same day.
     INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id,
-                             action, payee, posted_at, transacted_at, created_at,
+                             action, payee, posted_at, created_at,
                              provider_raw_payload)
          VALUES (v_h_winner, v_ledger, 'file_import', 'moneydance', 'md-buy-winner',
-                 'buy', 'buy', v_day, v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb);
+                 'buy', 'buy', v_day, v_day, '{"qif_invst_action":"Buy"}'::jsonb);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_winner, v_ledger, v_acct, 0,
                  -700.00, v_mrg, 10, 70.00, 'security');
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at, is_merged_into)
+                             posted_at, created_at, is_merged_into)
          VALUES (v_h_merged, v_ledger, 'manual', 'buy', 'buy',
-                 v_day, v_day, v_day, v_h_winner);
+                 v_day, v_day, v_h_winner);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_merged, v_ledger, v_acct, 0,
@@ -404,9 +404,9 @@ BEGIN
     -- buy: its day has no trade left. The rule names no price, the checker no longer
     -- examines the day, and the advisory's dates list the price it left.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
+                             posted_at, created_at)
          VALUES (v_h_folded, v_ledger, 'manual', 'buy', 'buy',
-                 v_day + 1, v_day + 1, v_day + 1);
+                 v_day + 1, v_day + 1);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_folded, v_ledger, v_acct, 0,

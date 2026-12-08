@@ -104,6 +104,52 @@ describe('TagCombobox', () => {
         expect(screen.queryByText('work')).not.toBeInTheDocument();
         expect(screen.getByText('home')).toBeInTheDocument();
     });
+
+    // A report filter's "Untagged": first in the list, its own callback, never a name.
+    describe('a pinned choice', () => {
+        const pinned = (onPinned = vi.fn(), onCommit = vi.fn()) => {
+            render(
+                <TagCombobox
+                    tags={[...TAGS, { id: 't4', name: 'Untagged', color: null, usageCount: 1, transactionCount: 1 }]}
+                    allowCreate={false}
+                    onCommit={onCommit}
+                    pinnedOption={{ label: 'Untagged', onCommit: onPinned }}
+                    aria-label="Add tag"
+                />,
+            );
+            return { onPinned, onCommit };
+        };
+
+        it('is listed first while the draft is part of it, and gone when it is not', async () => {
+            const user = userEvent.setup();
+            pinned();
+            await user.click(screen.getByRole('combobox'));
+            expect(screen.getAllByRole('option')[0]).toHaveTextContent(/^Untagged$/);
+
+            await user.type(screen.getByRole('combobox'), 'wo');
+            // Anchored on the tags the draft matches.
+            expect(screen.getByText('work')).toBeInTheDocument();
+            expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['work5', 'Wolf1']);
+        });
+
+        it('calls its own callback, by Enter or a click, and never commits a tag of the same name', async () => {
+            const user = userEvent.setup();
+            const { onPinned, onCommit } = pinned();
+
+            await user.type(screen.getByRole('combobox'), 'untag');
+            // Both rows match: the pinned one first, then the tag literally named so.
+            expect(screen.getAllByRole('option')).toHaveLength(2);
+            await user.keyboard('{Enter}');
+            expect(onPinned).toHaveBeenCalledTimes(1);
+            expect(onCommit).not.toHaveBeenCalled();
+            expect(screen.getByRole('combobox')).toHaveValue('');
+
+            await user.type(screen.getByRole('combobox'), 'untag');
+            await user.click(screen.getAllByRole('option')[1]!.querySelector('button')!);
+            expect(onCommit).toHaveBeenCalledWith('Untagged');
+            expect(onPinned).toHaveBeenCalledTimes(1);
+        });
+    });
 });
 
 describe('TagCombobox Escape', () => {

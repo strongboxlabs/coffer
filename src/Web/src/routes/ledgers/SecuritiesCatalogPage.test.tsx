@@ -70,7 +70,7 @@ afterEach(() => {
 
 const security = (over: Partial<SecuritySummary> & { id: string; name: string }): SecuritySummary => ({
     ticker: null, cusip: null, assetClass: null, exchange: null, isActive: true,
-    totalQuantity: 0, latestPrice: null, latestPriceAsOf: null, priceCurrencyCode: 'USD', ...over,
+    totalQuantity: 0, latestPrice: null, latestPriceAsOf: null, priceCurrencyCode: 'USD', shareDecimals: 4, ...over,
 });
 
 describe('SecuritiesCatalogPage: figures', () => {
@@ -176,5 +176,142 @@ describe('SecuritiesCatalogPage: by role (ADR-0023 §L)', () => {
         expect(await screen.findByText('Security A')).toBeInTheDocument();
         expect(await screen.findByRole('button', { name: 'Refresh prices' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: '+ Add security' })).toBeInTheDocument();
+    });
+});
+
+describe('SecuritiesCatalogPage: share decimals in Add security (ADR-0120)', () => {
+    async function openAdd() {
+        stub
+            .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Ledger A', role: 'owner' }])
+            .on('GET', /\/securities$/, [security({ id: 's1', name: 'Security A' })])
+            .on('POST', /\/securities$/, { securityId: 's2' });
+        renderPage();
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: '+ Add security' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Add security' });
+        return { user, dialog };
+    }
+    const decimalsField = (dialog: HTMLElement) => within(dialog).getByLabelText(/^Share decimals/);
+
+    it('offers the field at four places and no note about imported trades', async () => {
+        const { dialog } = await openAdd();
+
+        expect(decimalsField(dialog)).toHaveValue('4');
+        expect(within(dialog).queryByText(/Check consistency/)).toBeNull();
+    });
+
+    it.each([['0', 0], ['12', 12]])('sends %s places as typed', async (typed, sent) => {
+        const { user, dialog } = await openAdd();
+
+        await user.type(within(dialog).getByLabelText(/^Name/), 'Fund A');
+        await user.clear(decimalsField(dialog));
+        await user.type(decimalsField(dialog), typed);
+        await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(stub.callsTo('POST', /\/securities$/)).toHaveLength(1));
+        expect(stub.callsTo('POST', /\/securities$/)[0]!.body).toMatchObject({ shareDecimals: sent });
+    });
+
+    it.each(['13', '-1', '', '1.5'])('holds Save back for %j, which is not a whole number from 0 to 12', async (typed) => {
+        const { user, dialog } = await openAdd();
+
+        await user.type(within(dialog).getByLabelText(/^Name/), 'Fund A');
+        await user.clear(decimalsField(dialog));
+        if (typed !== '') await user.type(decimalsField(dialog), typed);
+
+        expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+        expect(within(dialog).getByRole('alert')).toHaveTextContent('Enter a whole number from 0 to 12.');
+    });
+});
+
+describe('SecuritiesCatalogPage: inactive securities and the header sort', () => {
+    function serve(rows: SecuritySummary[]) {
+        stub
+            .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Ledger A', role: 'owner' }])
+            .on('GET', /\/securities$/, rows);
+    }
+    const names = () => within(screen.getByRole('table')).getAllByRole('link').map((l) => l.textContent);
+
+    it('lists inactive securities until Show inactive securities is unticked, and says how many it hides', async () => {
+        serve([
+            security({ id: 's1', name: 'Alpha Fund', totalQuantity: 10, latestPrice: 5 }),
+            security({ id: 's2', name: 'Beta Fund', isActive: false, totalQuantity: 20, latestPrice: 5 }),
+            security({ id: 's3', name: 'Gamma Fund', totalQuantity: 1, latestPrice: 5 }),
+        ]);
+        renderPage();
+        const user = userEvent.setup();
+
+        await screen.findByText('Alpha Fund');
+        const box = screen.getByRole('checkbox', { name: 'Show inactive securities' });
+        expect(box).toBeChecked();
+        expect(names()).toEqual(['Beta Fund', 'Alpha Fund', 'Gamma Fund']);
+        expect(screen.getByText('3 securities')).toBeInTheDocument();
+
+        await user.click(box);
+        expect(names()).toEqual(['Alpha Fund', 'Gamma Fund']);
+        expect(screen.getByText('2 of 3 securities')).toBeInTheDocument();
+
+        await user.click(box);
+        expect(names()).toHaveLength(3);
+        expect(screen.getByText('3 securities')).toBeInTheDocument();
+    });
+
+    it('says every security is inactive, with the way back, rather than the catalog being empty', async () => {
+        serve([security({ id: 's1', name: 'Alpha Fund', isActive: false })]);
+        renderPage();
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('checkbox', { name: 'Show inactive securities' }));
+
+        expect(screen.getByText('Every security is inactive.')).toBeInTheDocument();
+        expect(screen.getByText('Tick Show inactive securities to list them.')).toBeInTheDocument();
+        expect(screen.queryByText('No securities yet.')).toBeNull();
+    });
+
+    it('opens by amount, largest first, and sorts by any column on a header press, reversing on a second', async () => {
+        serve([
+            security({ id: 's1', name: 'Beta Fund', ticker: 'BBB', totalQuantity: 10, latestPrice: 5 }),
+            security({ id: 's2', name: 'Alpha Fund', ticker: null, totalQuantity: 100, latestPrice: 1 }),
+            security({ id: 's3', name: 'Gamma Fund', ticker: 'AAA', totalQuantity: 1, latestPrice: 1000 }),
+        ]);
+        renderPage();
+        const user = userEvent.setup();
+        await screen.findByText('Alpha Fund');
+        const head = (name: string) => screen.getByRole('columnheader', { name });
+
+        expect(head('Amount')).toHaveAttribute('aria-sort', 'descending');
+        expect(names()).toEqual(['Gamma Fund', 'Alpha Fund', 'Beta Fund']);
+
+        await user.click(within(head('Ticker')).getByRole('button'));
+        // A security with no ticker stands last, in either direction.
+        expect(names()).toEqual(['Gamma Fund', 'Beta Fund', 'Alpha Fund']);
+        expect(head('Ticker')).toHaveAttribute('aria-sort', 'ascending');
+        expect(head('Amount')).not.toHaveAttribute('aria-sort');
+        await user.click(within(head('Ticker')).getByRole('button'));
+        expect(names()).toEqual(['Beta Fund', 'Gamma Fund', 'Alpha Fund']);
+
+        await user.click(within(head('Name')).getByRole('button'));
+        expect(names()).toEqual(['Alpha Fund', 'Beta Fund', 'Gamma Fund']);
+
+        await user.click(within(head('Total qty')).getByRole('button'));
+        expect(names()).toEqual(['Alpha Fund', 'Beta Fund', 'Gamma Fund']);
+        await user.click(within(head('Latest price')).getByRole('button'));
+        expect(names()).toEqual(['Gamma Fund', 'Beta Fund', 'Alpha Fund']);
+    });
+
+    it('stands a security that is not held after the held ones when sorting by shares, never among them as a zero', async () => {
+        serve([
+            security({ id: 's1', name: 'Alpha Fund', totalQuantity: 0 }),
+            security({ id: 's2', name: 'Beta Fund', totalQuantity: 2 }),
+            security({ id: 's3', name: 'Gamma Fund', totalQuantity: 30 }),
+        ]);
+        renderPage();
+        const user = userEvent.setup();
+        await screen.findByText('Alpha Fund');
+
+        await user.click(within(screen.getByRole('columnheader', { name: 'Total qty' })).getByRole('button'));
+        expect(names()).toEqual(['Gamma Fund', 'Beta Fund', 'Alpha Fund']);
+        await user.click(within(screen.getByRole('columnheader', { name: 'Total qty' })).getByRole('button'));
+        expect(names()).toEqual(['Beta Fund', 'Gamma Fund', 'Alpha Fund']);
     });
 });

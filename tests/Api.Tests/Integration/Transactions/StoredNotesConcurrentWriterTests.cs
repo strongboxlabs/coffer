@@ -280,7 +280,9 @@ public sealed class StoredNotesConcurrentWriterTests : DatabaseTest
         var inject = new BeforeCommand(
             sql => sql.Contains("UPDATE txn_legs", StringComparison.OrdinalIgnoreCase),
             () => StartAsync(() => CreateBankAsync(w, w.BankB.Id, Day(4, 2), "Payee During Merge", w.CatA.Id, -15m), later));
-        await using (var db = ProductionContext(inject))
+        // As the owner's request runs it: a merge repoints saved reports, which checks the
+        // caller's grant.
+        await using (var db = Db.NewRequestDbContextAsUser(w.Ledger.UserId, inject))
         {
             var repo = new AccountsRepository(db, new LegDerivedRecomputeService(db), TimeProvider.System);
             var outcome = await repo.MergeCategoryAsync(w.Ledger.LedgerId, w.CatA.Id, w.CatB.Id, dryRun: false);

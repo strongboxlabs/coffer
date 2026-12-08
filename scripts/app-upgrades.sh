@@ -3,9 +3,10 @@
 #
 #   bash ~/coffer/app-upgrades.sh enable      put the tick in this user's crontab (idempotent)
 #   bash ~/coffer/app-upgrades.sh disable     stop acting on requests; the tick keeps reporting `disabled`
-#   bash ~/coffer/app-upgrades.sh status      what the updater knows
+#   bash ~/coffer/app-upgrades.sh status      what the updater knows, and why the last run failed
 #   bash ~/coffer/app-upgrades.sh ack         acknowledge a failure past the first change
-#   bash ~/coffer/app-upgrades.sh set-token   store a private fork's tokens (0600 files, silent prompts)
+#   bash ~/coffer/app-upgrades.sh set-token   store a private fork's two tokens (0600 files, silent prompts)
+#   bash ~/coffer/app-upgrades.sh set-token repo | registry   replace only that one
 #   bash ~/coffer/app-upgrades.sh probe       read-only self-check
 #   bash ~/coffer/app-upgrades.sh tick        what cron runs every minute
 #
@@ -33,6 +34,8 @@ BOUND=4096          # bytes of names read per tick
 EXPIRY=900          # a request older than this is refused
 SKEW=60             # a request dated further ahead than this is refused
 MARK="# coffer-upgrades $INSTALL_DIR"
+WHY_LINES=15        # lines of a failed run's log that `status` shows
+TOKEN_INPUT=/dev/tty  # where set-token reads; the install-contract check points it at a file
 RE_REQ='^req_v1_[0-9a-f]{32}_(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})_[1-9][0-9]{9}$'
 
 die() { echo "app-upgrades: $*" >&2; exit 1; }
@@ -128,13 +131,20 @@ mbx_start() {
     timeout -k 3 25 "$DOCKER" run -d --rm --name "$C_NAME" --init --pull never --network none --read-only \
         --cap-drop ALL --security-opt no-new-privileges:true --user 1654:1654 --memory 64m --memory-swap 64m \
         --pids-limit 32 --log-driver none --mount "type=volume,source=$R_VOL,target=/mbx" \
-        --entrypoint bash "$R_IMAGE" -c 'exec timeout -k 2 60 sleep infinity' >/dev/null </dev/null
+        --entrypoint bash "$R_IMAGE" -c "trap 'exit 0' TERM INT; sleep 60 & wait \$!" >/dev/null </dev/null
 }
 mbx_exec() { local s=$1; shift; timeout -k 3 20 "$DOCKER" exec "$C_NAME" bash -c "$s" bash "$@" </dev/null; }
+# mbx_remove NAME_OR_ID: stop the container so it exits 0 (the trap above) and --rm removes it. A
+# SIGKILL from `rm -f` exits 137, which a host monitor reports as a crash every tick. rm -f stays
+# as the fallback for one that did not stop. Status 0 when it is gone.
+mbx_remove() {
+    dk 15 stop -t 3 "$1" >/dev/null 2>&1
+    ! dk 10 inspect "$1" >/dev/null 2>&1 || dk 15 rm -f "$1" >/dev/null 2>&1
+    ! dk 10 inspect "$1" >/dev/null 2>&1
+}
 mbx_stop() {
     [ -n "${C_NAME:-}" ] || return 0
-    dk 15 rm -f "$C_NAME" >/dev/null 2>&1
-    [ -z "$(dk 10 ps -a -q --filter "name=^/${C_NAME}\$")" ]
+    mbx_remove "$C_NAME"
 }
 
 # Regular files named req_v1_*, NUL-delimited, cut at $2 bytes inside the container. Exit 3 when the
@@ -293,7 +303,7 @@ tick() {
     local c rc state raw lrc truncated=0 installed from latest t name verdict id ver tag accepted=0 refused=0
     resolve; rc=$?
     [ "$rc" -eq 0 ] || { log "fail: resolve status $rc"; return $((50 + rc)); }
-    for c in $(dk 10 ps -a -q --filter 'name=^/coffer-mbx-'); do dk 15 rm -f "$c" >/dev/null 2>&1; done
+    for c in $(dk 10 ps -a -q --filter 'name=^/coffer-mbx-'); do mbx_remove "$c" >/dev/null 2>&1; done
     mbx_start || { log "fail: could not start the tick container"; return 41; }
     trap 'mbx_stop || log "warn: tick container not confirmed gone"' RETURN
 
@@ -398,14 +408,45 @@ cmd_ack() {
     ( cmd_tick ) >/dev/null 2>&1 || true
     echo "acknowledged: new upgrades are allowed again."
 }
+# set-token [repo|registry]: with no argument both tokens, which a private fork needs; with one,
+# only that token is replaced. GitHub shows a token once, so rotating one must not mean entering
+# the other again. Each file is replaced by rename, so it is 0600 whatever the old one was.
+store_token() { ( umask 077; printf '%s' "$2" >"$STATE/secrets/$1.new" && mv -f "$STATE/secrets/$1.new" "$STATE/secrets/$1" ); }
 cmd_set_token() {
-    local t r
+    local which=${1:-both} t="" r=""
+    case "$which" in both|repo|registry) ;; *) die "set-token takes 'repo', 'registry', or nothing for both." ;; esac
     ( umask 077; mkdir -p "$STATE/secrets" ) || die "cannot create $STATE/secrets"
-    read -rsp 'Repository token (fine-grained, Contents: read): ' t </dev/tty; echo
-    read -rsp 'Registry token (classic, read:packages only): ' r </dev/tty; echo
-    [ -n "$t" ] && [ -n "$r" ] || die "both tokens are needed."
-    ( umask 077; printf '%s' "$t" >"$STATE/secrets/repo-token"; printf '%s' "$r" >"$STATE/secrets/registry-token" )
+    {
+        [ "$which" = registry ] || { read -rsp 'Repository token (fine-grained, Contents: read): ' t; echo; }
+        [ "$which" = repo ] || { read -rsp 'Registry token (classic, read:packages only): ' r; echo; }
+    } <"$TOKEN_INPUT"
+    case "$which" in
+        both)     [ -n "$t" ] && [ -n "$r" ] || die "both tokens are needed. Nothing was changed." ;;
+        repo)     [ -n "$t" ] || die "no token was entered. Nothing was changed." ;;
+        registry) [ -n "$r" ] || die "no token was entered. Nothing was changed." ;;
+    esac
+    [ -z "$t" ] || store_token repo-token "$t" || die "could not write $STATE/secrets/repo-token."
+    [ -z "$r" ] || store_token registry-token "$r" || die "could not write $STATE/secrets/registry-token."
     echo "stored in $STATE/secrets (0600). They are never mounted into a container."
+    [ -s "$STATE/secrets/repo-token" ] && [ -s "$STATE/secrets/registry-token" ] \
+        || echo "note: a private fork needs both tokens and only one is stored; 'set-token' with no argument stores both."
+}
+# A failed run's reason is at the end of its own log: the line it stopped on and what led up to it.
+# The tab sends the admin to `status` to see why, so a failed last run shows it here.
+last_failure() {
+    local id code f
+    [ -s "$STATE/last-exit" ] || return 0
+    read -r id _ _ code _ <"$STATE/last-exit" || return 0
+    [ "${code:-0}" != 0 ] || return 0
+    # Written by this host, and checked anyway before it becomes part of a path.
+    grep -qE '^[0-9a-f]{32}$' <<<"$id" || { echo "why:       the last exit names no run, so there is no log to show"; return 0; }
+    f="$STATE/run-$id.log"
+    if [ -s "$f" ]; then
+        echo "why:       the end of $f"
+        tail -n "$WHY_LINES" "$f" | sed 's/^/  /'
+    else
+        echo "why:       $f is missing or empty"
+    fi
 }
 cmd_status() {
     echo "install:   $INSTALL_DIR (compose project $PROJECT)"
@@ -415,6 +456,7 @@ cmd_status() {
     ! run_alive || echo "running:   an upgrade is in progress (see $STATE/run-*.log)"
     [ ! -s "$STATE/last-run" ] || echo "last run:  $(cat "$STATE/last-run")"
     [ ! -s "$STATE/last-exit" ] || echo "last exit: $(cat "$STATE/last-exit")  (id from to code epoch)"
+    last_failure
     [ ! -s "$STATE/tick.log" ] || { echo "last ticks:"; tail -n 5 "$STATE/tick.log" | sed 's/^/  /'; }
 }
 cmd_probe() {
@@ -434,8 +476,8 @@ case "${1:-}" in
     disable)   cmd_disable ;;
     status)    cmd_status ;;
     ack)       cmd_ack ;;
-    set-token) cmd_set_token ;;
+    set-token) cmd_set_token "${2:-}" ;;
     probe)     cmd_probe ;;
     tick)      tick ;;
-    *) echo "usage: app-upgrades.sh enable | disable | status | ack | set-token | probe | tick"; exit 2 ;;
+    *) echo "usage: app-upgrades.sh enable | disable | status | ack | set-token [repo|registry] | probe | tick"; exit 2 ;;
 esac

@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { QueryClient } from '@tanstack/react-query';
 
-import { invalidateConvertedReads, invalidateHomeReads, invalidateLedgerRegister } from './registerInvalidation';
+import {
+    invalidateConvertedReads, invalidateHomeReads, invalidateLedgerRegister, invalidateNetWorthReads,
+} from './registerInvalidation';
 
 // ADR-0079 as amended 2026-11-03: a precise writer refreshes the home screen's
 // reads without touching the register's window key.
@@ -109,6 +111,47 @@ describe('invalidateConvertedReads', () => {
         expect(keys).toContainEqual(['fx-rates', 'led-1']);
         expect(keys).toContainEqual(['benchmarks', 'led-1']);
         expect(keys).toContainEqual(['report-summary', 'led-1']);
+        // A drill-down's and the Transactions report's lines carry converted figures too.
+        expect(keys).toContainEqual(['report-lines', 'led-1']);
         expect(keys).toContainEqual(['returns-series', 'led-1']);
+    });
+
+    // ADR-0118's reports and their drills each show converted figures (ADR-0114 D7), under
+    // the keys their views and panels read them by.
+    it.each([
+        ['net-worth-report', 'led-1', 'q'],
+        ['balances-report', 'led-1', 'q'],
+        ['portfolio-report', 'led-1', 'q'],
+        ['portfolio-lots', 'led-1', 'q', 'sec-1', null],
+        ['allocation-report', 'led-1', 'q'],
+        ['allocation-holdings', 'led-1', 'q', { by: 'bucket', bucket: 'equity' }],
+        ['gains-report', 'led-1', 'q'],
+        ['gain-sales', 'led-1', 'q'],
+        ['investment-income-report', 'led-1', 'q'],
+        ['investment-income-lines', 'led-1', 'q'],
+    ])('refreshes %s', (...key) => {
+        const queryClient = new QueryClient();
+        queryClient.setQueryData(key, {});
+        queryClient.setQueryData(['net-worth-report', 'led-2', 'q'], {});
+
+        invalidateConvertedReads(queryClient, 'led-1');
+
+        expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+        // Only the ledger's own.
+        expect(queryClient.getQueryState(['net-worth-report', 'led-2', 'q'])?.isInvalidated).toBe(false);
+    });
+});
+
+describe('invalidateNetWorthReads', () => {
+    it('refreshes the reports that read the net worth flag and the overview, for the ledger', () => {
+        const queryClient = new QueryClient();
+        const spy = vi.spyOn(queryClient, 'invalidateQueries');
+
+        invalidateNetWorthReads(queryClient, 'led-1');
+
+        const keys = spy.mock.calls.map((call) => call[0]?.queryKey);
+        expect(keys).toContainEqual(['net-worth-report', 'led-1']);
+        expect(keys).toContainEqual(['balances-report', 'led-1']);
+        expect(keys).toContainEqual(['overview', 'led-1']);
     });
 });

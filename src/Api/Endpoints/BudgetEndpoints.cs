@@ -265,12 +265,18 @@ public static class BudgetEndpoints
 
     /// <summary>
     /// <c>GET /api/ledgers/{ledgerId}/budget/transactions?month=yyyy-MM&amp;categoryId=…</c>
-    /// — the month's transactions for one category AND everything beneath it.
-    /// <para>The subtree, not the direct postings: the budget table rolls up, so
-    /// a row's figure already contains its descendants and a direct-only list
-    /// would not add up to the number the reader just clicked. Expanded
-    /// server-side so a click costs one request rather than one per
-    /// descendant.</para>
+    /// — the month's transactions behind one category's row: the category AND everything
+    /// beneath it.
+    /// <para>The lines are the postings the row's figure counts, read by the report's line
+    /// engine as a drill into the same summary the row comes from (spending by category,
+    /// rolled up, over the month): the subtree, since the budget table rolls up; only the
+    /// kinds a spending figure counts, so an income category beneath an expense parent
+    /// lists nothing; and a posting between two categories, which the row counts and which
+    /// has no real account's line, from the other category's side. So the lines add up to
+    /// the number the reader just clicked.</para>
+    /// <para>Each line is in the sign of the side the money moved in (a spend is
+    /// negative): the paying account's, or for a posting between two categories the other
+    /// category's, whose leg is never reconciled and so carries no status (null).</para>
     /// </summary>
     private static async Task<IResult> GetTransactionsAsync(
         Guid ledgerId,
@@ -279,7 +285,6 @@ public static class BudgetEndpoints
         int? limit,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
-        BudgetProgressRepository budget,
         ReportingRepository reporting,
         CancellationToken cancellationToken)
     {
@@ -293,27 +298,50 @@ public static class BudgetEndpoints
                 "month must be formatted yyyy-MM.");
 
         var fromUtc = new DateTime(first.Year, first.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-        var subtree = await budget
-            .CategorySubtreeAsync(ledgerId, categoryId, cancellationToken)
-            .ConfigureAwait(false);
-
-        var page = await reporting.ListTransactionsAsync(new TransactionQuery
+        var pageLimit = Math.Clamp(limit ?? 25, 1, 200);
+        var page = await reporting.LinesAsync(new ReportLinesQuery
         {
-            LedgerId = ledgerId,
-            CategoryIds = subtree,
-            FromUtc = fromUtc,
-            ToUtc = fromUtc.AddMonths(1),
-            // Register order, newest first — the shape a reader already knows.
-            // Note this changes what the LIMIT keeps: the most recent rather than
-            // the largest. That is the right trade for a list whose job is "what
-            // is in this category", and the caller says which it is showing.
-            Sort = TransactionSort.Date,
+            Spec = BudgetProgressRepository.MonthSpec(ledgerId, fromUtc),
+            Drill = new ReportDrill { By = ReportDrillBy.Group, GroupId = categoryId },
+            // Newest first — the register's order, the shape a reader already knows. The
+            // limit then keeps the most recent rather than the largest: the right trade for
+            // a list whose job is "what is in this category", and the caller says which it
+            // is showing.
+            SortBy = ReportLinesSort.Date,
             Descending = true,
-            Limit = Math.Clamp(limit ?? 25, 1, 200),
-        }, cancellationToken).ConfigureAwait(false);
+            Limit = pageLimit,
+        }, today: null, cancellationToken).ConfigureAwait(false);
 
-        return Results.Ok(page);
+        return Results.Ok(new TransactionLinesResult(
+            [.. page.Lines.Select(AsBudgetLine)], pageLimit, Offset: 0, page.HasMore));
     }
+
+    /// <summary>
+    /// A drill's line as the budget's list carries it (<see cref="TransactionLine"/>):
+    /// in the sign of the side the money moved in, and with that side's status. For a
+    /// posting between two categories that side is a category's leg, which is never
+    /// reconciled and has no status, so the line carries none, as the drill's line does.
+    /// </summary>
+    /// <remarks>The drill shows a line in its figure's sign, and a spending figure's
+    /// (<see cref="BudgetProgressRepository.BudgetMeasure"/>) is the category's own: a spend
+    /// is positive there and negative on the side that paid.</remarks>
+    private static TransactionLine AsBudgetLine(ReportLine line) => new(
+        line.HeaderId,
+        line.PostedAt,
+        line.Payee,
+        line.AccountId,
+        line.AccountName,
+        line.CounterpartyAccountId,
+        line.CounterpartyAccountName,
+        -line.Amount,
+        line.Memo,
+        line.Status,
+        line.TransactionMemo,
+        line.Tags,
+        line.LegId,
+        line.CurrencyCode,
+        line.TransactedAt,
+        line.TaxDate);
 
     /// <summary>Upper bound on one fill; see the call site for why.</summary>
     private const int MaxFillEntries = 500;

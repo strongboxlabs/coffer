@@ -25,10 +25,7 @@ public sealed class CategoryRegisterForeignLegPlanTests : DatabaseTest
         await StressLedger.SeedLedgerAsync(Db, ledger, StressLedger.Scale.Smoke);
         var category = StressLedger.CategoryId(ledger.LedgerId, 1);
         await CategoryRegisterConversionTests.SeedForeignLegsAsync(Db, ledger, category);
-        await using (var conn = Db.OpenServiceConnection())
-        await using (var analyze = new Npgsql.NpgsqlCommand(
-                         "ANALYZE txn_legs; ANALYZE txn_headers; ANALYZE accounts; ANALYZE txn_header_account_balances", conn))
-            await analyze.ExecuteNonQueryAsync();
+        await CategoryRegisterConversionTests.AnalyzeAsync(Db);
 
         var plan = await CategoryRegisterConversionTests.ForeignLegPlanAsync(Db, ledger, category);
         CategoryRegisterConversionTests.AssertReachesTheCategoryThroughItsAccountIndex(plan, Output);

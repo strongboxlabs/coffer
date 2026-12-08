@@ -418,13 +418,12 @@ public sealed class TransactionsEndpointsTests : DatabaseTest
         // under, with no way to correct it.
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
-        var holdings = brokerage.HoldingsAccountId!.Value;
         var security = await ledger.AddSecurityAsync("IDXC", "IDXC", assetClass: "equity");
         var dividends = await ledger.AddCategoryAsync("dividends");
         var interest = await ledger.AddCategoryAsync("interest");
 
         await ledger.AddInvestmentDividendAsync(
-            brokerage.Id, holdings, security, dividends.Id, 120m,
+            brokerage.Id, security, dividends.Id, 120m,
             new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc));
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
@@ -447,12 +446,11 @@ public sealed class TransactionsEndpointsTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
         var other = await ledger.AddInvestmentAccountAsync("Rollover");
-        var holdings = brokerage.HoldingsAccountId!.Value;
         var security = await ledger.AddSecurityAsync("IDXC", "IDXC", assetClass: "equity");
         var dividends = await ledger.AddCategoryAsync("dividends");
 
         await ledger.AddInvestmentDividendAsync(
-            brokerage.Id, holdings, security, dividends.Id, 120m,
+            brokerage.Id, security, dividends.Id, 120m,
             new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc));
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
@@ -593,12 +591,11 @@ public sealed class TransactionsEndpointsTests : DatabaseTest
         // to be heading that way — a dividend's holdings would stay behind.
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
-        var holdings = brokerage.HoldingsAccountId!.Value;
         var security = await ledger.AddSecurityAsync("IDXC", "IDXC", assetClass: "equity");
         var dividends = await ledger.AddCategoryAsync("dividends");
         var savings = await ledger.AddBankAccountAsync("savings");
         await ledger.AddInvestmentDividendAsync(
-            brokerage.Id, holdings, security, dividends.Id, 120m,
+            brokerage.Id, security, dividends.Id, 120m,
             new DateTime(2026, 2, 1, 0, 0, 0, DateTimeKind.Utc));
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
@@ -17,6 +17,9 @@ import type {
 } from '@/lib/types';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { Button } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/Checkbox';
+import { SortableTh } from '@/components/ui/SortableTh';
+import { sortRows, type SortState } from '@/lib/tableSort';
 import { EmptyStateInline } from '@/components/ui/EmptyState';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import {
@@ -41,6 +44,9 @@ export function SecuritiesCatalogPage() {
     const queryClient = useQueryClient();
 
     const [search, setSearch] = useState('');
+    // Inactive securities are listed, greyed, until this is unticked (as closed accounts and
+    // inactive categories are in the filter lists).
+    const [showInactive, setShowInactive] = useState(true);
     const [addOpen, setAddOpen] = useState(false);
     // A viewer reads the catalog and changes nothing in it: no price refresh, no
     // new security (the API refuses a viewer both).
@@ -83,7 +89,11 @@ export function SecuritiesCatalogPage() {
     });
 
     const ledger = ledgersQuery.data?.find((l) => l.id === ledgerId);
-    const rows = securitiesQuery.data;
+    const all = securitiesQuery.data;
+    const rows = useMemo(
+        () => (showInactive ? all : all?.filter((s) => s.isActive)),
+        [all, showInactive],
+    );
 
     return (
         <MainArea>
@@ -161,8 +171,16 @@ export function SecuritiesCatalogPage() {
                             placeholder="Search by ticker, CUSIP, or name…"
                             className="w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         />
+                        <Checkbox
+                            label="Show inactive securities"
+                            wrapperClassName="whitespace-nowrap text-sm"
+                            checked={showInactive}
+                            onChange={(e) => setShowInactive(e.target.checked)}
+                        />
                         <span className="whitespace-nowrap font-mono text-[0.6875rem] tabular-nums text-text-muted">
-                            {rows?.length ?? 0} securities
+                            {rows !== undefined && all !== undefined && rows.length !== all.length
+                                ? `${rows.length} of ${all.length} securities`
+                                : `${rows?.length ?? 0} securities`}
                         </span>
                     </div>
 
@@ -186,12 +204,16 @@ export function SecuritiesCatalogPage() {
                                 message={
                                     search.length > 0
                                         ? `No securities match "${search}".`
-                                        : 'No securities yet.'
+                                        : all !== undefined && all.length > 0
+                                            ? 'Every security is inactive.'
+                                            : 'No securities yet.'
                                 }
                                 hint={
                                     search.length > 0
                                         ? 'Try a different search.'
-                                        : canEdit ? 'Add one manually or import from Moneydance.' : undefined
+                                        : all !== undefined && all.length > 0
+                                            ? 'Tick Show inactive securities to list them.'
+                                            : canEdit ? 'Add one manually or import from Moneydance.' : undefined
                                 }
                             />
                         ) : (
@@ -241,28 +263,29 @@ function CatalogTable({
     rows: readonly SecuritySummary[];
     onRowClick: (id: string) => void;
 }) {
-    // Match the Ledger Hub's Securities-section order so a user
-    // bouncing between the hub and the full catalog sees the same
-    // sequence. Sort key: market value desc (qty × latest price),
-    // falling back to raw qty when no price, alpha by name as the
-    // final tiebreaker.
-    const sorted = [...rows].sort((a, b) => {
-        const av = sortKey(a);
-        const bv = sortKey(b);
-        if (bv !== av) return bv - av;
-        return a.name.localeCompare(b.name);
-    });
+    // Until a header is pressed, the Ledger Hub's Securities-section order, so a user
+    // bouncing between the hub and the full catalog sees the same sequence: market value
+    // desc (qty × latest price), raw qty when there is no price, name as the tiebreaker.
+    const [sort, setSort] = useState<SortState<CatalogSort> | null>({ key: 'amount', dir: 'desc' });
+    const sorted = useMemo(
+        () => sortRows(
+            [...rows].sort((a, b) => a.name.localeCompare(b.name)),
+            sort,
+            catalogSortValue,
+        ),
+        [rows, sort],
+    );
     return (
         <table className="w-full text-sm">
             <thead className="border-b border-border bg-surface-muted/40 text-[0.6875rem] uppercase tracking-wider text-text-muted">
                 <tr>
-                    <th className="px-4 py-2 text-left font-semibold">Ticker</th>
-                    <th className="px-4 py-2 text-left font-semibold">CUSIP</th>
-                    <th className="px-4 py-2 text-left font-semibold">Name</th>
-                    <th className="px-4 py-2 text-left font-semibold">Asset class</th>
-                    <th className="px-4 py-2 text-right font-semibold">Total qty</th>
-                    <th className="px-4 py-2 text-right font-semibold">Latest price</th>
-                    <th className="px-4 py-2 text-right font-semibold">Amount</th>
+                    <SortableTh label="Ticker" column="ticker" sort={sort} onSort={setSort} />
+                    <SortableTh label="CUSIP" column="cusip" sort={sort} onSort={setSort} />
+                    <SortableTh label="Name" column="name" sort={sort} onSort={setSort} />
+                    <SortableTh label="Asset class" column="assetClass" sort={sort} onSort={setSort} />
+                    <SortableTh label="Total qty" column="quantity" sort={sort} onSort={setSort} firstDir="desc" align="right" />
+                    <SortableTh label="Latest price" column="price" sort={sort} onSort={setSort} firstDir="desc" align="right" />
+                    <SortableTh label="Amount" column="amount" sort={sort} onSort={setSort} firstDir="desc" align="right" />
                 </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -318,6 +341,23 @@ function CatalogTable({
             </tbody>
         </table>
     );
+}
+
+/** The columns the catalog sorts by. */
+type CatalogSort = 'ticker' | 'cusip' | 'name' | 'assetClass' | 'quantity' | 'price' | 'amount';
+
+/** A row's value in a sortable column; null when the row shows none ("—"). */
+function catalogSortValue(s: SecuritySummary, key: CatalogSort): string | number | null {
+    switch (key) {
+        case 'ticker': return s.ticker;
+        case 'cusip': return s.cusip;
+        case 'name': return s.name;
+        case 'assetClass': return s.assetClass;
+        case 'quantity': return s.totalQuantity !== 0 ? s.totalQuantity : null;
+        case 'price': return s.latestPrice;
+        // The order the page opens in (and the hub's): value, else shares, never null.
+        case 'amount': return sortKey(s);
+    }
 }
 
 /** Sort key for the catalog list — matches the Ledger Hub's

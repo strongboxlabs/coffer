@@ -10,7 +10,7 @@ import { rowsToDuplicatePrefill } from './duplicatePrefill';
 const row = (over: Partial<BankRow>): BankRow => ({
     kind: 'bank',
     id: 'leg-1', accountId: 'usd-bank', payee: 'Payee One', amount: -100,
-    postedAt: '2026-01-02T00:00:00.000Z', transactedAt: '2026-01-02T00:00:00.000Z',
+    postedAt: '2026-01-02T00:00:00.000Z', transactedAt: null,
     status: 'uncleared', isHidden: false, balanceAfter: 100, origin: 'manual',
     currencyCode: 'USD', balanceCurrencyCode: 'USD',
     isPending: false, externalId: null, checkNumber: null, counterpartyId: 'cp-1',

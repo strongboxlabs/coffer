@@ -437,9 +437,14 @@ public sealed class RegisterNotesDisplayTests : DatabaseTest
         var failures = new List<string>();
         var compared = new Dictionary<string, int>(StringComparer.Ordinal);
 
+        // A brokerage's line against its own Holdings account names no other side, as the
+        // brokerage's register names none; every other line names its leg's other account.
+        var ownHoldings = new[] { s.BrokerA, s.BrokerB }.ToDictionary(b => b.Id, b => b.HoldingsAccountId!.Value);
+        Guid? ListedOther(StoredLeg l) =>
+            ownHoldings.TryGetValue(l.AccountId, out var holdings) && l.OtherAccountId == holdings ? null : l.OtherAccountId;
         StoredLeg LegOf(TransactionLine line) =>
             legs.Single(l => l.HeaderId == line.HeaderId && l.AccountId == line.AccountId && l.Amount == line.Amount
-                             && l.OtherAccountId == line.CounterpartyAccountId);
+                             && ListedOther(l) == line.CounterpartyAccountId);
 
         // Each line against the register of the leg it is presented from.
         async Task CompareAsync(string scope, IEnumerable<TransactionLine> lines, Func<StoredLeg, Guid> seenFrom)
@@ -491,15 +496,19 @@ public sealed class RegisterNotesDisplayTests : DatabaseTest
                 differs++;
         Assert.True(differs > 0, "no line between two real accounts reads differently from its outflow leg");
 
-        // The budget drill-down: the money side of a category's lines, each presented
-        // as the category it pairs with shows it, the register the drill-down is of.
+        // The budget drill-down: every posting the category's row counts, each listed from
+        // the side the money moved in (the other category's, for a posting between two
+        // categories) and presented as a report's drill presents it: from the real account
+        // the category's posting pairs with, or from the category's own leg when it pairs
+        // with another category (as ReportOracleAsync reads a report's postings).
         var budget = await GetJsonAsync<TransactionLinesResult>(client,
             $"/api/ledgers/{ledger.LedgerId}/budget/transactions?month=2026-03&categoryId={s.CatA.Id}&limit=200");
         Assert.All(budget.Lines, l => Assert.Equal(3, l.PostedAt.Month));
         Assert.Equal(
-            legs.Where(l => l.AccountType != "category" && l.OtherAccountId == s.CatA.Id).Select(l => l.Id).Order(),
+            legs.Where(l => l.OtherAccountId == s.CatA.Id).Select(l => l.Id).Order(),
             budget.Lines.Select(LegOf).Select(l => l.Id).Order());
-        await CompareAsync("budget", budget.Lines, leg => leg.OtherId!.Value);
+        Assert.Contains(budget.Lines.Select(LegOf), l => l.AccountType == "category");
+        await CompareAsync("budget", budget.Lines, leg => leg.AccountType == "category" ? leg.OtherId!.Value : leg.Id);
         // The same scope through the listing's category filter.
         var byCategory = await reporting.ListTransactionsAsync(new TransactionQuery { LedgerId = ledger.LedgerId, CategoryId = s.CatA.Id, Limit = 500 });
         await CompareAsync("category", byCategory.Lines, leg => leg.OtherId!.Value);
@@ -1174,7 +1183,6 @@ public sealed class RegisterNotesDisplayTests : DatabaseTest
             header.ProviderKey = "qif";
             header.Payee = "Payee Imported";
             header.PostedAt = Next();
-            header.TransactedAt = header.PostedAt;
             db.TxnHeaders.Add(header);
             var a1 = Amount();
             var a2 = Amount();
@@ -1418,7 +1426,6 @@ public sealed class RegisterNotesDisplayTests : DatabaseTest
             header.ProviderKey = "qif";
             header.Payee = payee;
             header.PostedAt = postedAt;
-            header.TransactedAt = postedAt;
             db.TxnHeaders.Add(header);
             for (var i = 0; i < postings.Length; i++)
                 db.TxnLegs.AddRange(
@@ -1480,7 +1487,7 @@ public sealed class RegisterNotesDisplayTests : DatabaseTest
         await GetJsonAsync<RegisterPage>(client, $"/api/ledgers/{ledger.LedgerId}/transactions?account_id={accountId}&limit=500{query}");
 
     private static Task<ReportResult> SummaryAsync(HttpClient client, SyntheticLedger ledger, string query, string measure = "Net") =>
-        GetJsonAsync<ReportResult>(client, $"/api/ledgers/{ledger.LedgerId}/reports/summary?measure={measure}&bucket=None{query}");
+        GetJsonAsync<ReportResult>(client, $"/api/ledgers/{ledger.LedgerId}/reports/summary?measure={measure}&bucket=None&dateMode=Static{query}");
 
     private static async Task<T> GetJsonAsync<T>(HttpClient client, string url)
     {

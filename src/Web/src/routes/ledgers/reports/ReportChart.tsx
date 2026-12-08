@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 
 import { Bar } from '@/components/chart/Series';
 import { AxisLabels, ChartFrame, ValueAxis, VIEWBOX, ZeroRule } from '@/components/chart/ChartFrame';
@@ -7,13 +7,14 @@ import { currencySymbol, formatCurrency } from '@/lib/money';
 import { cn } from '@/lib/cn';
 import { NO_RATE_LABEL } from '@/lib/conversion';
 import type { RateUnavailable } from '@/lib/types';
-import type { ReportChartStack, ReportGroupBy, ReportRest } from '@/types/report';
+import type { ReportChartStack, ReportGroupBy, ReportPeriodTotal, ReportRest } from '@/types/report';
 
 import { NoRate } from '../home/Money';
 import { OTHER_FILL, RANKED_BG, assignHues, hueFill, otherLabel, shadesOf } from './chartSeries';
 import { GroupName } from './GroupName';
 import { fullGroupName, groupNameParts, type GroupNameParts } from './groupLabel';
-import type { ChartRow as PivotRow } from './ReportView';
+import { DRILL_HINT, drillGroupOf, sameFigure, type DrillGroup, type DrillTarget } from './reportDrill';
+import type { ChartRow as PivotRow } from './reportPivot';
 
 /**
  * The report's Chart view (ADR-0104 D4, FU-008 #1).
@@ -35,11 +36,23 @@ import type { ChartRow as PivotRow } from './ReportView';
  * THE COLOUR COUNT DOES NOT DECIDE HOW MANY SERIES. "All" draws every group:
  * past nine, a series takes a deeper shade of a hue already used, and past
  * those the colours repeat. A repeat is told apart by naming it: hovering a
- * segment (its tooltip) or a legend entry lights that series and dims the rest.
+ * segment (its tooltip), or hovering or focusing a legend entry, lights that
+ * series and dims the rest.
  * Other exists only when the report's own cap folded groups away, with the
  * server's `rest` for its figures. A fold whose figures need a missing rate
  * (ADR-0114 D9) has none, so Other is named, reads "no rate" and is drawn
  * nowhere; the report views withhold the whole chart first in that case.
+ *
+ * THE TOTALS ARE THE SERVER'S. Each period's total sits above its column (or its
+ * cluster), and the range's heads the legend: `periodTotals` and `total`, never
+ * the drawn segments added up (ADR-0109 D8).
+ *
+ * A SEGMENT OPENS ITS TRANSACTIONS when the page passes `onDrill` (a home tile
+ * does not): the group in that period, or for Other everything the cut did not
+ * draw, which the server works out. The chart is then one stop for the keyboard:
+ * Left and Right move between periods, Up and Down between the series in one,
+ * Enter opens it. Pointing at or focusing a segment names it, its period and its
+ * figure, and says it opens its transactions.
  */
 
 const { width: VB_W, height: VB_H } = VIEWBOX;
@@ -71,6 +84,8 @@ interface Series {
     rateUnavailable?: readonly RateUnavailable[];
     /** The fill class over time. A ranking draws every bar in one neutral. */
     fill: string;
+    /** What its segments open: the group, or Other's rest. Null for a group no drill can name. */
+    drill: DrillGroup | null;
 }
 
 type FiguredSeries = Series & { total: number };
@@ -150,6 +165,7 @@ function seriesOf(
     groupBy: ReportGroupBy,
     rest: ReportRest | null,
     systemIds: ReadonlySet<string>,
+    groupDrill?: (row: PivotRow) => DrillGroup | null,
 ): Series[] {
     const drawn = drawnOf(rows);
     const identities = drawn.map((r) => ({
@@ -171,6 +187,7 @@ function seriesOf(
             byPeriod: r.byPeriod,
             total: r.total,
             fill: hueFill(hues.get(r.key)!, shades.get(r.key)),
+            drill: groupDrill ? groupDrill(r) : drillGroupOf(r, groupBy),
         };
     });
 
@@ -184,9 +201,34 @@ function seriesOf(
             label: fullGroupName(parts),
             ...restFigures(rest),
             fill: OTHER_FILL,
+            drill: { by: 'rest' },
         });
     }
     return series;
+}
+
+/** A segment's, or a ranked bar's, figure as the drill opens it. */
+function targetOf(s: Series, period: string | null, amount: number, currency: string): DrillTarget {
+    return { group: s.drill!, name: s.parts, period, window: 'current', amount, currencyCode: currency };
+}
+
+/**
+ * Hides a period's total while its column is narrower than the figure and a
+ * character's gap: `ch` in a container query is the column's own font's, which is
+ * the totals' (the axis labels thin the same way, axisLabels.ts). Written out in
+ * full because Tailwind reads class names off the source; past the last, the last.
+ */
+const HIDE_TOTAL_BELOW = [
+    '@max-[3ch]/total:hidden', '@max-[4ch]/total:hidden', '@max-[5ch]/total:hidden', '@max-[6ch]/total:hidden',
+    '@max-[7ch]/total:hidden', '@max-[8ch]/total:hidden', '@max-[9ch]/total:hidden', '@max-[10ch]/total:hidden',
+    '@max-[11ch]/total:hidden', '@max-[12ch]/total:hidden', '@max-[13ch]/total:hidden', '@max-[14ch]/total:hidden',
+    '@max-[15ch]/total:hidden', '@max-[16ch]/total:hidden', '@max-[17ch]/total:hidden', '@max-[18ch]/total:hidden',
+    '@max-[19ch]/total:hidden', '@max-[20ch]/total:hidden', '@max-[21ch]/total:hidden',
+] as const;
+
+/** The class that hides a total of `length` characters, as HIDE_TOTAL_BELOW. */
+function hideTotalBelow(length: number): string {
+    return HIDE_TOTAL_BELOW[Math.min(Math.max(length - 2, 0), HIDE_TOTAL_BELOW.length - 1)]!;
 }
 
 /**
@@ -210,6 +252,7 @@ const NO_SYSTEM_IDS: ReadonlySet<string> = new Set();
 export function ReportChart({
     rows, periods, bucketed, stack = 'stacked', currency, groupBy,
     rest = null, systemCategoryIds = NO_SYSTEM_IDS, fit = false,
+    periodTotals, total, onDrill, drilled = null, groupDrill,
 }: {
     rows: readonly PivotRow[];
     periods: readonly string[];
@@ -229,12 +272,31 @@ export function ReportChart({
      * the legend scrolls past two lines, so chart and legend share the height.
      */
     fit?: boolean;
+    /** The server's total of each period, drawn above its column or cluster. */
+    periodTotals?: readonly ReportPeriodTotal[];
+    /** The server's total for the range, heading the legend. */
+    total?: number | null;
+    /** Opens a segment's transactions. Absent, the segments are marks only. */
+    onDrill?: (target: DrillTarget) => void;
+    /** The figure whose transactions are open, outlined while they are. */
+    drilled?: DrillTarget | null;
+    /**
+     * What a series' segments open, for a report whose groups are not the
+     * aggregation's (Investment income's "(no security)" group, which has no id,
+     * ADR-0118). Absent, the group-by's own rule (drillGroupOf).
+     */
+    groupDrill?: (row: PivotRow) => DrillGroup | null;
 }) {
     if (rows.length === 0) return null;
-    const series = seriesOf(rows, groupBy, rest, systemCategoryIds);
+    const series = seriesOf(rows, groupBy, rest, systemCategoryIds, groupDrill);
     return bucketed && periods.length > 0
-        ? <OverTime series={series} periods={periods} stack={stack} currency={currency} fit={fit} />
-        : <Ranked series={series} currency={currency} />;
+        ? (
+            <OverTime
+                series={series} periods={periods} stack={stack} currency={currency} fit={fit}
+                periodTotals={periodTotals} total={total} onDrill={onDrill} drilled={drilled}
+            />
+        )
+        : <Ranked series={series} currency={currency} onDrill={onDrill} drilled={drilled} />;
 }
 
 /**
@@ -254,8 +316,41 @@ export function ReportChart({
  * ONE FILL. With the name beside each bar a colour carries nothing, and a
  * ranking in nine hues reads as nine kinds of thing. Other is the last row;
  * one with no figures has no bar, and its figure reads "no rate".
+ *
+ * With `onDrill` each row with a figure opens its transactions over the whole
+ * range: one stop for the keyboard, Up and Down between rows, Enter to open.
  */
-function Ranked({ series: ranked, currency }: { series: readonly Series[]; currency: string }) {
+function Ranked({
+    series: ranked, currency, onDrill, drilled,
+}: {
+    series: readonly Series[];
+    currency: string;
+    onDrill?: (target: DrillTarget) => void;
+    drilled: DrillTarget | null;
+}) {
+    const hintId = useId();
+    const listRef = useRef<HTMLDivElement>(null);
+    const [active, setActive] = useState<number | null>(null);
+    const [hovered, setHovered] = useState<number | null>(null);
+    const [focused, setFocused] = useState<number | null>(null);
+    const hinted = hovered ?? focused;
+    const opens = (r: Series): r is FiguredSeries => onDrill !== undefined && hasFigure(r) && r.drill !== null;
+    const openable = ranked.flatMap((r, i) => (opens(r) ? [i] : []));
+    const stop = active !== null && openable.includes(active) ? active : openable[0] ?? null;
+    const onRowKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
+        const at = openable.indexOf(i);
+        const next = e.key === 'ArrowDown' ? openable[at + 1]
+            : e.key === 'ArrowUp' ? openable[at - 1]
+                : e.key === 'Home' ? openable[0]
+                    : e.key === 'End' ? openable[openable.length - 1]
+                        : null;
+        if (next === null) return;
+        e.preventDefault();
+        if (next === undefined) return;
+        setActive(next);
+        listRef.current?.querySelector<HTMLButtonElement>(`[data-ranked-index="${next}"]`)?.focus();
+    };
+
     const figured = ranked.filter(hasFigure);
     const widest = Math.max(...figured.map((r) => Math.abs(r.total)), 1);
     const anyNegative = figured.some((r) => r.total < 0);
@@ -275,47 +370,103 @@ function Ranked({ series: ranked, currency }: { series: readonly Series[]; curre
 
     return (
         <div
+            ref={listRef}
             className="flex h-full min-h-0 flex-col gap-1 overflow-y-auto pr-2"
             role="list"
             aria-label={summarize(figured, currency)}
         >
-            {ranked.map((r) => (
-                <div key={r.key} role="listitem" className="flex min-w-0 items-center gap-3 text-xs">
-                    <span className="flex min-w-0 shrink basis-fixed-160px text-text" data-ranked-name>
-                        <GroupName parts={r.parts} />
-                    </span>
-                    {hasFigure(r) ? (
-                        <span className="relative h-control-20px min-w-fixed-48px flex-1 rounded bg-surface-muted" data-ranked-track>
-                            {anyNegative ? (
+            {ranked.map((r, i) => {
+                const row = (
+                    <>
+                        <span className="flex min-w-0 shrink basis-fixed-160px text-text" data-ranked-name>
+                            <GroupName parts={r.parts} />
+                        </span>
+                        {hasFigure(r) ? (
+                            <span className="relative h-control-20px min-w-fixed-48px flex-1 rounded bg-surface-muted" data-ranked-track>
+                                {anyNegative ? (
+                                    <span
+                                        aria-hidden
+                                        className="absolute inset-y-0 left-1/2 w-px bg-border-strong"
+                                    />
+                                ) : null}
                                 <span
                                     aria-hidden
-                                    className="absolute inset-y-0 left-1/2 w-px bg-border-strong"
+                                    className={cn('absolute inset-y-0.5 rounded-sm', RANKED_BG)}
+                                    style={r.total < 0
+                                        ? { right: '50%', width: `${widthPct(r.total)}%` }
+                                        : { left: anyNegative ? '50%' : '0', width: `${widthPct(r.total)}%` }}
                                 />
-                            ) : null}
-                            <span
-                                aria-hidden
-                                className={cn('absolute inset-y-0.5 rounded-sm', RANKED_BG)}
-                                style={r.total < 0
-                                    ? { right: '50%', width: `${widthPct(r.total)}%` }
-                                    : { left: anyNegative ? '50%' : '0', width: `${widthPct(r.total)}%` }}
-                            />
+                            </span>
+                        ) : (
+                            // No track either: an empty one reads as a bar of zero.
+                            <span aria-hidden className="h-control-20px min-w-fixed-48px flex-1" />
+                        )}
+                        <span
+                            className="shrink-0 whitespace-nowrap text-right font-mono tabular-nums text-text-muted"
+                            style={{ width: `${figureChars}ch` }}
+                            data-ranked-figure
+                        >
+                            {hasFigure(r)
+                                ? formatCurrency(r.total, currency)
+                                : <NoRate missing={r.rateUnavailable ?? []} />}
                         </span>
-                    ) : (
-                        // No track either: an empty one reads as a bar of zero.
-                        <span aria-hidden className="h-control-20px min-w-fixed-48px flex-1" />
-                    )}
-                    <span
-                        className="shrink-0 whitespace-nowrap text-right font-mono tabular-nums text-text-muted"
-                        style={{ width: `${figureChars}ch` }}
-                        data-ranked-figure
-                    >
-                        {hasFigure(r)
-                            ? formatCurrency(r.total, currency)
-                            : <NoRate missing={r.rateUnavailable ?? []} />}
-                    </span>
-                </div>
-            ))}
+                    </>
+                );
+                if (!opens(r)) {
+                    return <div key={r.key} role="listitem" className="flex min-w-0 items-center gap-3 text-xs">{row}</div>;
+                }
+                const t = targetOf(r, null, r.total, currency);
+                return (
+                    <div key={r.key} role="listitem" className="relative flex min-w-0 text-xs">
+                        <button
+                            type="button"
+                            data-ranked-index={i}
+                            tabIndex={stop === i ? 0 : -1}
+                            aria-describedby={hinted === i ? hintId : undefined}
+                            aria-current={sameFigure(drilled, t) ? 'true' : undefined}
+                            className={cn(
+                                'flex min-w-0 flex-1 items-center gap-3 rounded-sm text-left',
+                                'hover:outline-2 hover:-outline-offset-2 hover:outline-accent',
+                                'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
+                                sameFigure(drilled, t) && 'outline-2 -outline-offset-2 outline-accent',
+                            )}
+                            onClick={() => onDrill!(t)}
+                            onKeyDown={(e) => onRowKey(e, i)}
+                            onFocus={() => { setActive(i); setFocused(i); }}
+                            onBlur={() => setFocused((f) => (f === i ? null : f))}
+                            onMouseEnter={() => setHovered(i)}
+                            onMouseLeave={() => setHovered((h) => (h === i ? null : h))}
+                        >
+                            {row}
+                        </button>
+                        {hinted === i ? <DrillHint id={hintId} className="top-full right-0 mt-0.5" /> : null}
+                    </div>
+                );
+            })}
         </div>
+    );
+}
+
+/**
+ * The hint a figure that opens its transactions shows while pointed at or focused:
+ * what it is, when that is not beside it, and that it opens its transactions.
+ */
+function DrillHint({
+    id, className, style, children,
+}: { id: string; className?: string; style?: CSSProperties; children?: ReactNode }) {
+    return (
+        <span
+            id={id}
+            role="tooltip"
+            className={cn(
+                'pointer-events-none absolute z-30 whitespace-nowrap rounded border border-border bg-surface px-1.5 py-0.5 text-[0.6875rem] leading-[1rem] shadow-sm',
+                className,
+            )}
+            style={style}
+        >
+            {children}
+            <span className="block text-text-muted">{DRILL_HINT}</span>
+        </span>
     );
 }
 
@@ -335,25 +486,50 @@ function Ranked({ series: ranked, currency }: { series: readonly Series[]; curre
  * at two or three, which is why it stays available rather than being decided
  * for the reader.
  */
+/** One drawn segment: a series in a period, where it is drawn. */
+interface Segment {
+    /** `period index:series index`, its `data-segment`. */
+    id: string;
+    pi: number;
+    si: number;
+    series: FiguredSeries;
+    period: string;
+    value: number;
+    x: number;
+    width: number;
+    /** The segment's two ends, in viewBox units. */
+    y0: number;
+    y1: number;
+}
+
 function OverTime({
     // Largest first, Other last: on top of each stack, and the first a grouped
     // cluster drops when it runs out of width.
-    series: ranked, periods, stack, currency, fit,
+    series: ranked, periods, stack, currency, fit, periodTotals, total, onDrill, drilled,
 }: {
     series: readonly Series[];
     periods: readonly string[];
     stack: ReportChartStack;
     currency: string;
     fit: boolean;
+    periodTotals?: readonly ReportPeriodTotal[];
+    total?: number | null;
+    onDrill?: (target: DrillTarget) => void;
+    drilled: DrillTarget | null;
 }) {
     const valueAt = (r: Series, p: string) => r.byPeriod.get(p) ?? 0;
 
-    // The series under the pointer, from a segment or a legend entry. The rest
-    // dim, so a colour another series shares stops being ambiguous.
+    // The series under the pointer, from a segment or a legend entry, or the one
+    // whose legend entry has focus. The rest dim, so a colour another series
+    // shares stops being ambiguous.
     const [lit, setLit] = useState<string | null>(null);
     const fillOf = (r: Series) => cn(r.fill, lit !== null && lit !== r.key && 'opacity-25');
-    const hoverOf = (r: Series) => (over: boolean) => setLit(over ? r.key : null);
     const titleOf = (r: Series, p: string) => `${r.label} · ${p} · ${formatCurrency(valueAt(r, p), currency)}`;
+    // The segment under the pointer and the one with focus, which the hint names;
+    // and the one the keyboard reaches the chart on.
+    const [pointed, setPointed] = useState<string | null>(null);
+    const [focused, setFocused] = useState<string | null>(null);
+    const [active, setActive] = useState<string | null>(null);
 
     // An Other with no figures draws nothing; the legend still names it.
     const figured = ranked.filter(hasFigure);
@@ -391,6 +567,90 @@ function OverTime({
 
     const tickValues = ticks(domain, 4);
 
+    // Every segment, placed. Grouped: a bar per series per period, each from zero.
+    // Stacked: two running totals, so a refund grows the column DOWNWARD instead
+    // of eating into the segment above it; a zero takes no room in a stack.
+    const segments: Segment[] = [];
+    periods.forEach((p, pi) => {
+        if (stack === 'grouped') {
+            const left = clusters.center(pi) - clusters.width * 0.4;
+            visible.forEach((r, si) => segments.push({
+                id: `${pi}:${si}`, pi, si, series: r, period: p, value: valueAt(r, p),
+                x: left + inner.center(si) - inner.width * 0.4, width: inner.width * 0.8,
+                y0: zero, y1: y(valueAt(r, p)),
+            }));
+            return;
+        }
+        let up = 0;
+        let down = 0;
+        const width = clusters.width * 0.7;
+        const x = clusters.center(pi) - width / 2;
+        visible.forEach((r, si) => {
+            const v = valueAt(r, p);
+            if (v === 0) return;
+            const from = v >= 0 ? up : down;
+            const to = from + v;
+            if (v >= 0) up = to; else down = to;
+            segments.push({ id: `${pi}:${si}`, pi, si, series: r, period: p, value: v, x, width, y0: y(from), y1: y(to) });
+        });
+    });
+
+    // The segments that open their transactions, and the one Tab reaches. A
+    // grouped hairline where a series has no figure in a period has none to open.
+    const opens = (s: Segment) => onDrill !== undefined && s.series.drill !== null && s.series.byPeriod.has(s.period);
+    const openable = segments.filter(opens);
+    const stop = openable.find((s) => s.id === active)?.id ?? openable[0]?.id ?? null;
+    const onSegmentKey = (from: Segment, e: KeyboardEvent<SVGRectElement>) => {
+        const nearest = (candidates: Segment[], by: (s: Segment) => number) =>
+            candidates.sort((a, b) => by(a) - by(b))[0];
+        const series = openable.filter((s) => s.si === from.si);
+        const column = openable.filter((s) => s.pi === from.pi);
+        let next: Segment | undefined;
+        switch (e.key) {
+            case 'ArrowRight': next = nearest(series.filter((s) => s.pi > from.pi), (s) => s.pi); break;
+            case 'ArrowLeft': next = nearest(series.filter((s) => s.pi < from.pi), (s) => -s.pi); break;
+            case 'ArrowUp': next = nearest(column.filter((s) => s.si > from.si), (s) => s.si); break;
+            case 'ArrowDown': next = nearest(column.filter((s) => s.si < from.si), (s) => -s.si); break;
+            case 'Home': next = nearest(series, (s) => s.pi); break;
+            case 'End': next = nearest(series, (s) => -s.pi); break;
+            default: return;
+        }
+        // Every arrow is the chart's while a segment has focus: none scrolls the page.
+        e.preventDefault();
+        if (next === undefined) return;
+        setActive(next.id);
+        e.currentTarget.ownerSVGElement?.querySelector<SVGRectElement>(`[data-segment="${next.id}"]`)?.focus();
+    };
+    const targetAt = (s: Segment) => targetOf(s.series, s.period, s.value, currency);
+
+    // Where each column's total sits: above its highest segment, or on zero when
+    // nothing in it rises above the line.
+    const tops = periods.map((_, pi) => Math.min(zero, ...segments.filter((s) => s.pi === pi).map((s) => Math.min(s.y0, s.y1))));
+    const totalOf = new Map((periodTotals ?? []).map((t) => [t.period, t.amount]));
+
+    // The hint, beside the segment pointed at or focused, on the side with room.
+    const hinted = onDrill ? segments.find((s) => s.id === (pointed ?? focused)) : undefined;
+    const hintId = useId();
+    const hint = hinted ? (() => {
+        const right = ((hinted.x + hinted.width) / VB_W) * 100;
+        const left = (hinted.x / VB_W) * 100;
+        const top = `${(Math.min(hinted.y0, hinted.y1) / VB_H) * 100}%`;
+        return (
+            <DrillHint
+                id={hintId}
+                // Past three quarters of the width it would run off the plot, so it
+                // sits on the segment's left instead.
+                style={right > 75
+                    ? { right: `calc(${100 - left}% + 4px)`, top }
+                    : { left: `calc(${right}% + 4px)`, top }}
+            >
+                <span className="block text-text">
+                    {hinted.series.label} · {hinted.period} · <span className="font-mono tabular-nums">{formatCurrency(hinted.value, currency)}</span>
+                </span>
+            </DrillHint>
+        );
+    })() : null;
+
     return (
         <figure className="m-0 flex h-full min-h-0 flex-col">
             <ChartFrame
@@ -400,6 +660,7 @@ function OverTime({
                 heightClass={fit ? 'min-h-fixed-64px flex-1' : 'min-h-fixed-176px flex-1'}
                 ariaLabel={summarize(visible, currency)}
                 gutter
+                interactive={openable.length > 0}
                 // The gridlines beneath the bars, which cover them; zero over
                 // them, the line a sign is read against.
                 underlay={
@@ -410,51 +671,72 @@ function OverTime({
                         zeroRule={false}
                     />
                 }
-                overlay={<ZeroRule atPercent={(zero / VB_H) * 100} />}
+                overlay={
+                    <>
+                        <ZeroRule atPercent={(zero / VB_H) * 100} />
+                        {periodTotals ? (
+                            // One column per period, the plot's own bands, so a total
+                            // sits over its column at any width; each column is a
+                            // container, and a total wider than its column is not drawn.
+                            <div
+                                aria-hidden
+                                data-period-totals
+                                className="pointer-events-none absolute inset-0 grid"
+                                style={{ gridTemplateColumns: `repeat(${periods.length}, minmax(0, 1fr))` }}
+                            >
+                                {periods.map((p, pi) => {
+                                    const amount = totalOf.get(p);
+                                    if (amount === undefined || amount === null) return <span key={p} />;
+                                    const text = formatCurrency(amount, currency);
+                                    return (
+                                        <span key={p} className="@container/total relative font-mono text-[0.6875rem]">
+                                            <span
+                                                data-period-total={p}
+                                                className={cn(
+                                                    'absolute left-1/2 -translate-x-1/2 -translate-y-full whitespace-nowrap pb-0.5 leading-[1rem] tabular-nums text-text',
+                                                    hideTotalBelow(text.length),
+                                                )}
+                                                style={{ top: `${(tops[pi]! / VB_H) * 100}%` }}
+                                            >
+                                                {text}
+                                            </span>
+                                        </span>
+                                    );
+                                })}
+                            </div>
+                        ) : null}
+                        {hint}
+                    </>
+                }
             >
-                {periods.map((p, pi) => {
-                    if (stack === 'grouped') {
-                        const left = clusters.center(pi) - clusters.width * 0.4;
-                        return visible.map((r, si) => (
-                            <Bar
-                                key={`${p}_${r.key}`}
-                                x={left + inner.center(si) - inner.width * 0.4}
-                                width={inner.width * 0.8}
-                                baselineY={zero}
-                                valueY={y(valueAt(r, p))}
-                                className={fillOf(r)}
-                                title={titleOf(r, p)}
-                                onHover={hoverOf(r)}
-                            />
-                        ));
-                    }
-
-                    // Two running totals, so a refund grows the column
-                    // DOWNWARD instead of eating into the segment above it.
-                    let up = 0;
-                    let down = 0;
-                    const width = clusters.width * 0.7;
-                    const x = clusters.center(pi) - width / 2;
-                    return visible.map((r) => {
-                        const v = valueAt(r, p);
-                        if (v === 0) return null;
-                        const from = v >= 0 ? up : down;
-                        const to = from + v;
-                        if (v >= 0) up = to; else down = to;
-                        return (
-                            <Bar
-                                key={`${p}_${r.key}`}
-                                x={x}
-                                width={width}
-                                baselineY={y(from)}
-                                valueY={y(to)}
-                                className={fillOf(r)}
-                                title={titleOf(r, p)}
-                                onHover={hoverOf(r)}
-                            />
-                        );
-                    });
-                })}
+                {segments.map((s) => (
+                    <Bar
+                        key={`${s.period}_${s.series.key}`}
+                        x={s.x}
+                        width={s.width}
+                        baselineY={s.y0}
+                        valueY={s.y1}
+                        className={fillOf(s.series)}
+                        title={titleOf(s.series, s.period)}
+                        onHover={(over) => {
+                            setLit(over ? s.series.key : null);
+                            setPointed(over ? s.id : null);
+                        }}
+                        control={opens(s) ? {
+                            label: titleOf(s.series, s.period),
+                            onSelect: () => onDrill!(targetAt(s)),
+                            tabIndex: s.id === stop ? 0 : -1,
+                            selected: sameFigure(drilled, targetAt(s)),
+                            onFocusChange: (on) => {
+                                setLit(on ? s.series.key : null);
+                                setFocused(on ? s.id : null);
+                                if (on) setActive(s.id);
+                            },
+                            onKeyDown: (e) => onSegmentKey(s, e),
+                            segment: s.id,
+                        } : undefined}
+                    />
+                ))}
             </ChartFrame>
             <AxisLabels labels={periods} gutter />
             <Legend
@@ -465,6 +747,7 @@ function OverTime({
                 fit={fit}
                 lit={lit}
                 onLit={setLit}
+                total={total}
             />
         </figure>
     );
@@ -483,16 +766,18 @@ function OverTime({
  * do they scroll, inside their own box.
  */
 function Legend({
-    rows, unfigured, dropped, currency, fit, lit, onLit,
+    rows, unfigured, dropped, currency, fit, lit, onLit, total,
 }: {
     rows: readonly FiguredSeries[];
     unfigured: readonly Series[];
     dropped: number;
     currency: string;
     fit: boolean;
-    /** The series lit by the pointer, if any, and the way to light one. */
+    /** The series lit by the pointer or by focus, if any, and the way to light one. */
     lit: string | null;
     onLit: (key: string | null) => void;
+    /** The server's total for the range, on a line of its own above the series. */
+    total?: number | null;
 }) {
     const entry = (r: FiguredSeries) => (
         <LegendEntry key={r.key} dim={lit !== null && lit !== r.key} onLit={(on) => onLit(on ? r.key : null)}>
@@ -525,6 +810,12 @@ function Legend({
             LEGEND_LINE,
             fit && 'min-h-0',
         )}>
+            {total !== undefined && total !== null ? (
+                <div data-legend-total className="flex shrink-0 items-baseline gap-1.5 px-1">
+                    <span className="font-semibold text-text">Total</span>
+                    <span className="font-mono tabular-nums text-text">{formatCurrency(total, currency)}</span>
+                </div>
+            ) : null}
             {/* In a tile the series are laid out in the room the figure leaves them
                 (min-h-0), and drawn in the whole lines that room holds. */}
             {fit && series ? <div data-legend-room className="min-h-0">{series}</div> : series}
@@ -591,6 +882,13 @@ export function LegendChip({ fill }: { fill: string }) {
  * entry never runs past its box: the name truncates only when it does not fit a
  * line by itself. The lines are the legend's, a gap apart. Every report's chart keys
  * its series with it, and lights one by hovering it.
+ *
+ * AN ENTRY THAT LIGHTS TAKES FOCUS. The pointer is not the only way to tell a
+ * repeated colour apart, so an entry with `onLit` is a tab stop, and focusing it
+ * lights its series as hovering does; leaving it lets go. An entry that lights
+ * nothing is no tab stop, as there is nothing for focus to do there. The ring is
+ * inset, as the chart kit's point buttons draw theirs, because the legend scrolls
+ * and would clip one drawn outside an entry on its edge.
  */
 export function LegendEntry({
     children, dim = false, onLit,
@@ -603,8 +901,19 @@ export function LegendEntry({
     return (
         <span
             data-legend-entry
-            className={cn('inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-1', dim && 'opacity-40')}
-            {...(onLit ? { onMouseEnter: () => onLit(true), onMouseLeave: () => onLit(false) } : {})}
+            className={cn(
+                'inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1 gap-y-1',
+                // The padding keeps the inset ring off the swatch and the last digit.
+                onLit && 'rounded-sm px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                dim && 'opacity-40',
+            )}
+            {...(onLit ? {
+                tabIndex: 0,
+                onMouseEnter: () => onLit(true),
+                onMouseLeave: () => onLit(false),
+                onFocus: () => onLit(true),
+                onBlur: () => onLit(false),
+            } : {})}
         >
             {children}
         </span>

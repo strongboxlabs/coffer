@@ -82,6 +82,22 @@ public static class UpgradeRehearsal
     }
 
     /// <summary>
+    /// Stage every migration numbered below <see cref="MigrationRunner.FirstGuardedMigration"/>:
+    /// the set 0.145.0 ships, the release an install older than 0.128.0 upgrades through
+    /// first (ADR-0119). This release's directory refuses to run a migration up to 266 on
+    /// a database that has applied some of them (<see cref="MigrationRunner.RefuseTooOld"/>);
+    /// a directory with no guarded migration is an older release's own upgrade, which the
+    /// rule leaves alone.
+    /// </summary>
+    public static string StageBeforeGuarded(string workDir)
+    {
+        var source = MigrationsDirectoryLocator.Locate(AppContext.BaseDirectory);
+        var prefix = MigrationRunner.FirstGuardedMigration.ToString("D3", CultureInfo.InvariantCulture) + "_";
+        var first = Directory.GetFiles(source, prefix + "*.sql").Select(Path.GetFileName).Single()!;
+        return StageBefore(first, workDir);
+    }
+
+    /// <summary>
     /// Run every migration currently staged in <paramref name="workDir"/> against
     /// <paramref name="connectionString"/>.
     /// </summary>

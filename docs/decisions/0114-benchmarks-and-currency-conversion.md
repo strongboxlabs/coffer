@@ -284,7 +284,19 @@ A position converts from its price's currency into its account's currency at the
 rate, and the account then converts as a whole. A combined figure is the sum of what each
 account shows, converted, rounded once at the end, to the 4-place bound read-side figures
 keep, and the screen presents it at the reporting currency's places (D15). The ledger
-Returns line is unhedged.
+Returns line is unhedged. *(Amended 2026-11-25, [ADR-0104](0104-reports-are-a-place-you-go.md)
+D4 and D5: a report's averages per period and its comparison's Change are rounded once at the
+currency's minor units rather than at the 4-place bound, so a converted Change can differ by
+one minor unit from the two figures it compares as shown; whether a figure is nothing, which
+decides "new", a null Change % and a total that gives no shares, is judged at the currency's
+minor units too, so a converted residue below one minor unit is nothing; and a report on the
+tax-date basis converts a transaction at the rate of its implied tax date, the date it groups
+it by. A drill's lines convert one by one, each rounded to the 4-place bound, and can differ
+from their figure in the fourth decimal place ([ADR-0117](0117-a-figure-opens-its-transactions.md)
+D3).)* *(Amended 2026-11-28, [ADR-0118](0118-investment-balance-and-loan-reports.md) D3: a
+report on a group of accounts converts as the ledger does, into the reporting currency, even
+when every account in the group shares one other currency; a report on exactly one account
+stays in that account's currency, and a row that is one account is its own figure.)*
 
 `DisplayCurrency` becomes the stored column. The `mixed` marker leaves the combined
 figures, and with it the two client-side checks at `AccountsWidget.tsx:61` and

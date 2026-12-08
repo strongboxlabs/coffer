@@ -40,7 +40,17 @@ export interface TagComboboxProps {
     maxLength?: number;
     /** The <input>, for a host that moves focus to it. */
     inputRef?: Ref<HTMLInputElement>;
+    /**
+     * One choice that is not a tag, listed first while the draft is part of its
+     * label: a report filter's "Untagged", postings with no tag in play. It is its
+     * own row with its own callback, never a name, so a tag that happens to be
+     * called the same is still that tag.
+     */
+    pinnedOption?: { label: string; onCommit: () => void } | null;
 }
+
+/** A row of the suggestions: the pinned choice, a tag, or the Create row. */
+type Option = { kind: 'pinned' } | { kind: 'tag'; tag: TagDto } | { kind: 'create' };
 
 export function TagCombobox({
     tags,
@@ -55,6 +65,7 @@ export function TagCombobox({
     inputClassName,
     maxLength = 64,
     inputRef,
+    pinnedOption,
 }: TagComboboxProps) {
     const listId = useId();
     const [draft, setDraft] = useState('');
@@ -88,11 +99,18 @@ export function TagCombobox({
     );
     const showCreate = allowCreate && trimmed.length > 0 && !exactExists;
 
-    // Flat option list the keyboard + click share: existing matches then
-    // the optional create row (represented as `null`).
-    const options: Array<TagDto | null> = useMemo(
-        () => (showCreate ? [...matches, null] : matches),
-        [matches, showCreate],
+    const showPinned = pinnedOption != null
+        && (draftLower === '' || pinnedOption.label.toLowerCase().includes(draftLower));
+
+    // Flat option list the keyboard + click share: the pinned choice, existing
+    // matches, then the optional create row.
+    const options: Option[] = useMemo(
+        () => [
+            ...(showPinned ? [{ kind: 'pinned' } as const] : []),
+            ...matches.map((tag) => ({ kind: 'tag', tag }) as const),
+            ...(showCreate ? [{ kind: 'create' } as const] : []),
+        ],
+        [matches, showCreate, showPinned],
     );
 
     // The suggestions are on screen only while open with something to show.
@@ -120,7 +138,14 @@ export function TagCombobox({
     const commitOption = (index: number) => {
         const opt = options[index];
         if (opt === undefined) return;
-        commit(opt === null ? trimmed : opt.name);
+        if (opt.kind === 'pinned') {
+            pinnedOption?.onCommit();
+            setDraft('');
+            setOpen(false);
+            setHighlight(0);
+            return;
+        }
+        commit(opt.kind === 'create' ? trimmed : opt.tag.name);
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -194,8 +219,7 @@ export function TagCombobox({
                     className="absolute left-0 top-full z-40 mt-1 max-h-fixed-224px w-fixed-224px max-w-[16rem] overflow-auto rounded border border-border bg-surface py-1 text-xs shadow-lg"
                 >
                     {options.map((opt, i) => {
-                        const isCreate = opt === null;
-                        const key = isCreate ? '__create__' : opt.id;
+                        const key = opt.kind === 'tag' ? opt.tag.id : `__${opt.kind}__`;
                         return (
                             <li key={key} role="option" aria-selected={i === highlight}>
                                 <button
@@ -210,9 +234,13 @@ export function TagCombobox({
                                         i === highlight ? 'bg-surface-hover' : 'hover:bg-surface-hover',
                                     )}
                                 >
-                                    {isCreate ? (
+                                    {opt.kind === 'create' ? (
                                         <span className="truncate text-accent">
                                             Create “{trimmed}”
+                                        </span>
+                                    ) : opt.kind === 'pinned' ? (
+                                        <span className="min-w-0 flex-1 truncate italic text-text-muted">
+                                            {pinnedOption?.label}
                                         </span>
                                     ) : (
                                         <>
@@ -220,15 +248,15 @@ export function TagCombobox({
                                                 aria-hidden
                                                 className={cn(
                                                     'size-dot-md shrink-0 rounded-full border border-border/50',
-                                                    opt.color ? '' : 'bg-surface-hover',
+                                                    opt.tag.color ? '' : 'bg-surface-hover',
                                                 )}
-                                                style={opt.color ? { backgroundColor: opt.color } : undefined}
+                                                style={opt.tag.color ? { backgroundColor: opt.tag.color } : undefined}
                                             />
                                             <span className="min-w-0 flex-1 truncate text-text">
-                                                {opt.name}
+                                                {opt.tag.name}
                                             </span>
                                             <span className="shrink-0 tabular-nums text-text-subtle">
-                                                {opt.transactionCount}
+                                                {opt.tag.transactionCount}
                                             </span>
                                         </>
                                     )}

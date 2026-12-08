@@ -91,6 +91,14 @@ public sealed class TradePriceRecomputeService
         IEnumerable<(Guid LedgerId, Guid SecurityId, DateOnly Day)> days,
         CancellationToken cancellationToken = default)
     {
+        // Inside a deferring scope the days are collected and re-derived once at its end
+        // (DerivedRecomputeDeferral).
+        if (_db.DeferredRecompute is { } deferred)
+        {
+            deferred.AddTradeDays(days);
+            return;
+        }
+
         // One call per distinct key; a multi-leg event on one (security, day)
         // collapses to a single re-derivation.
         var keys = InWriteOrder(days.Distinct(), k => k).ToList();

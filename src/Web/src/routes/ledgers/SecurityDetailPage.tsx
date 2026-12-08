@@ -5,7 +5,7 @@ import {
     useInfiniteQuery,
 } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
-import { Link, useNavigate, useParams } from '@tanstack/react-router';
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 
 import {
     ApiError,
@@ -27,20 +27,18 @@ import type {
     SecurityComponent,
     SecurityDetail,
     SecurityPriceRow,
-    SecurityTransaction,
 } from '@/lib/types';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { EmptyStateInline } from '@/components/ui/EmptyState';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Modal } from '@/components/ui/Modal';
 import { MoneyInput } from '@/components/ui/MoneyInput';
-import { usePendingButtonProps } from '@/components/ui/pending';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { SecurityFormFields, useSecurityForm } from './components/SecurityForm';
-import { LedgerHubSection } from '@/components/LedgerHubSection';
+import { ViewTab } from '@/components/ui/ViewTab';
+import { useLoadAllPages } from '@/lib/useLoadAllPages';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import {
     MainArea,
@@ -52,21 +50,26 @@ import { errorMessage } from '@/lib/errorMessage';
 import { invalidateHomeReads } from '@/lib/registerInvalidation';
 import { atDisplayPrecision, formatCurrency, formatPrice, formatQuantity } from '@/lib/money';
 import { NoRate } from './home/Money';
-import { formatInvestmentAction } from './register/strategies/investmentStrategy';
+import { SecurityHoldingsTab } from './security/SecurityHoldingsTab';
+import { SecurityPricesTab } from './security/SecurityPricesTab';
+import { SecurityTransactionsTab } from './security/SecurityTransactionsTab';
 
 /**
  * `/ledgers/:lid/securities/:sid` — Securities Detail.
  *
  *   Hero: ticker · name, asset class, latest price + as-of, total qty,
  *   cost basis, market value, unrealized gain.
- *   Transactions: collapsible LedgerHubSection, cursor-paginated
- *     "Load more"; all rows reachable.
- *   Prices: collapsible LedgerHubSection, cursor-paginated; per-row
- *     edit + delete, headerAction adds a fresh price.
+ *   Tabs under it (the selected one is `?tab=`, Holdings when absent):
+ *     Holdings: where it is held today, one row per brokerage with its lots.
+ *     Transactions and Prices: every row loaded (the pages fetched back to back),
+ *       sorted by any column and filtered; a price opens its editor from its date,
+ *       and the Prices tab adds a fresh price.
  *
- * Collapsible state persists per (securityId, section) — bouncing
- * between securities preserves each one's layout.
+ * A tab keeps its filter and sort while another is showing.
  */
+/** The views under the hero; the URL's `tab`, Holdings when absent. */
+export type SecurityTab = 'holdings' | 'transactions' | 'prices';
+
 export function SecurityDetailPage() {
     const { ledgerId, securityId } = useParams({ strict: false }) as {
         ledgerId: string;
@@ -90,7 +93,7 @@ export function SecurityDetailPage() {
         queryFn: ({ pageParam }) =>
             fetchSecurityTransactions(ledgerId, securityId, {
                 cursor: pageParam,
-                limit: 50,
+                limit: 100,
             }),
         initialPageParam: null as string | null,
         getNextPageParam: (last) => last.cursorForOlder,
@@ -102,12 +105,15 @@ export function SecurityDetailPage() {
         queryFn: ({ pageParam }) =>
             fetchSecurityPrices(ledgerId, securityId, {
                 cursor: pageParam,
-                limit: 100,
+                limit: 200,
             }),
         initialPageParam: null as string | null,
         getNextPageParam: (last) => last.cursorForOlder,
         enabled: detailQuery.isSuccess,
     });
+    // Every row is loaded: the tables sort and filter them all.
+    useLoadAllPages(txnsQuery);
+    useLoadAllPages(pricesQuery);
 
     const ledger = ledgersQuery.data?.find((l) => l.id === ledgerId);
     const detail = detailQuery.data;
@@ -118,6 +124,15 @@ export function SecurityDetailPage() {
         | { kind: 'edit'; row: SecurityPriceRow }
         | null
     >(null);
+
+    const search = useSearch({ strict: false }) as { tab?: SecurityTab };
+    const tab: SecurityTab = search.tab ?? 'holdings';
+    const navigate = useNavigate();
+    const selectTab = (next: SecurityTab) =>
+        void navigate({ to: '.', search: next === 'holdings' ? {} : { tab: next }, replace: true });
+    // A tab is built when first shown and kept, hidden, so its filter and sort stay.
+    const [visited, setVisited] = useState<ReadonlySet<SecurityTab>>(() => new Set([tab]));
+    if (!visited.has(tab)) setVisited(new Set([...visited, tab]));
 
     const txnRows = useMemo(
         () => (txnsQuery.data?.pages.flatMap((p) => p.items) ?? []),
@@ -190,61 +205,71 @@ export function SecurityDetailPage() {
                                 detail={detail}
                                 onEdit={canEdit ? () => setEditOpen(true) : undefined}
                             />
-                            <LedgerHubSection
-                                sectionKey="transactions"
-                                ledgerId={securityId}
-                                title="Transactions"
-                                count={
-                                    txnsQuery.data ? txnRows.length : undefined
-                                }
-                                totalCount={
-                                    txnsQuery.data?.pages[0]?.totalCount
-                                }
-                            >
-                                <TransactionsTable
-                                    ledgerId={ledgerId}
-                                    items={txnRows}
-                                    isPending={txnsQuery.isPending}
-                                    isError={txnsQuery.isError}
-                                    error={txnsQuery.error}
-                                    hasNext={txnsQuery.hasNextPage}
-                                    fetchingNext={txnsQuery.isFetchingNextPage}
-                                    onLoadMore={() => void txnsQuery.fetchNextPage()}
-                                />
-                            </LedgerHubSection>
-                            <LedgerHubSection
-                                sectionKey="prices"
-                                ledgerId={securityId}
-                                title="Prices"
-                                count={
-                                    pricesQuery.data ? priceRows.length : undefined
-                                }
-                                totalCount={
-                                    pricesQuery.data?.pages[0]?.totalCount
-                                }
-                                headerAction={canEdit ? (
-                                    <button
-                                        ref={addPriceRef}
-                                        type="button"
-                                        onClick={() => setPriceEditor({ kind: 'add' })}
-                                        className="font-medium text-accent hover:underline"
-                                    >
-                                        + Add price
-                                    </button>
-                                ) : undefined}
-                            >
-                                <PricesTable
-                                    rows={priceRows}
-                                    isPending={pricesQuery.isPending}
-                                    isError={pricesQuery.isError}
-                                    error={pricesQuery.error}
-                                    hasNext={pricesQuery.hasNextPage}
-                                    fetchingNext={pricesQuery.isFetchingNextPage}
-                                    onLoadMore={() => void pricesQuery.fetchNextPage()}
-                                    onEdit={canEdit ? (row) => setPriceEditor({ kind: 'edit', row }) : undefined}
-                                    editControl={editPriceControl}
-                                />
-                            </LedgerHubSection>
+                            <Panel>
+                                <nav
+                                    role="tablist"
+                                    aria-label="Security views"
+                                    className="flex items-end border-b border-border px-2 text-xs"
+                                >
+                                    <ViewTab label="Holdings" selected={tab === 'holdings'} onSelect={() => selectTab('holdings')} />
+                                    <ViewTab
+                                        label="Transactions"
+                                        count={txnsQuery.data?.pages[0]?.totalCount}
+                                        selected={tab === 'transactions'}
+                                        onSelect={() => selectTab('transactions')}
+                                    />
+                                    <ViewTab
+                                        label="Prices"
+                                        count={pricesQuery.data?.pages[0]?.totalCount}
+                                        selected={tab === 'prices'}
+                                        onSelect={() => selectTab('prices')}
+                                    />
+                                    {canEdit && tab === 'prices' ? (
+                                        <button
+                                            ref={addPriceRef}
+                                            type="button"
+                                            onClick={() => setPriceEditor({ kind: 'add' })}
+                                            className="mb-1.5 ml-auto px-2 text-xs font-medium text-accent hover:underline"
+                                        >
+                                            + Add price
+                                        </button>
+                                    ) : null}
+                                </nav>
+                                <div role="tabpanel" aria-label="Holdings" hidden={tab !== 'holdings'}>
+                                    {visited.has('holdings') ? (
+                                        <SecurityHoldingsTab ledgerId={ledgerId} securityId={securityId} />
+                                    ) : null}
+                                </div>
+                                <div role="tabpanel" aria-label="Transactions" hidden={tab !== 'transactions'}>
+                                    {visited.has('transactions') ? (
+                                        <SecurityTransactionsTab
+                                            ledgerId={ledgerId}
+                                            rows={txnRows}
+                                            total={txnsQuery.data?.pages[0]?.totalCount ?? 0}
+                                            isPending={txnsQuery.isPending}
+                                            isError={txnsQuery.isError}
+                                            error={txnsQuery.error}
+                                            loading={txnsQuery.hasNextPage || txnsQuery.isFetchingNextPage}
+                                            onRetry={() => void txnsQuery.fetchNextPage()}
+                                        />
+                                    ) : null}
+                                </div>
+                                <div role="tabpanel" aria-label="Prices" hidden={tab !== 'prices'}>
+                                    {visited.has('prices') ? (
+                                        <SecurityPricesTab
+                                            rows={priceRows}
+                                            total={pricesQuery.data?.pages[0]?.totalCount ?? 0}
+                                            isPending={pricesQuery.isPending}
+                                            isError={pricesQuery.isError}
+                                            error={pricesQuery.error}
+                                            loading={pricesQuery.hasNextPage || pricesQuery.isFetchingNextPage}
+                                            onRetry={() => void pricesQuery.fetchNextPage()}
+                                            onEdit={canEdit ? (row) => setPriceEditor({ kind: 'edit', row }) : undefined}
+                                            editControl={editPriceControl}
+                                        />
+                                    ) : null}
+                                </div>
+                            </Panel>
                         </>
                     ) : null}
                 </div>
@@ -497,292 +522,6 @@ function SleeveEditor({
                 </Button>
             </div>
         </div>
-    );
-}
-
-function TransactionsTable({
-    ledgerId,
-    items,
-    isPending,
-    isError,
-    error,
-    hasNext,
-    fetchingNext,
-    onLoadMore,
-}: {
-    ledgerId: string;
-    /** Each carries its account's currency, which its price and amount are in. */
-    items: readonly SecurityTransaction[];
-    isPending: boolean;
-    isError: boolean;
-    error: unknown;
-    hasNext: boolean;
-    fetchingNext: boolean;
-    onLoadMore: () => void;
-}) {
-    const pendingProps = usePendingButtonProps();
-    if (isPending) {
-        return (
-            <PanelBody>
-                <p className="text-sm text-text-subtle">Loading…</p>
-            </PanelBody>
-        );
-    }
-    if (isError) {
-        return (
-            <PanelBody>
-                <p role="alert" className="text-sm text-state-danger">
-                    {errorMessage(error, 'Could not load this security.')}
-                </p>
-            </PanelBody>
-        );
-    }
-    if (items.length === 0) {
-        return (
-            <EmptyStateInline message="No transactions touch this security yet." />
-        );
-    }
-
-    // Columns ordered: Date · Account · Action · Qty · Price · Amount.
-    // Account follows Date so the user sees the brokerage first
-    // (matches how they think about the transaction); action stays
-    // adjacent since it qualifies the row's intent.
-    return (
-        <>
-            <table className="w-full text-sm">
-                <thead className="border-b border-border text-[0.6875rem] uppercase tracking-wider text-text-muted">
-                    <tr>
-                        <th className="px-4 py-2 text-left font-semibold">Date</th>
-                        <th className="px-4 py-2 text-left font-semibold">Account</th>
-                        <th className="px-4 py-2 text-left font-semibold">Action</th>
-                        <th className="px-4 py-2 text-right font-semibold">Qty</th>
-                        <th className="px-4 py-2 text-right font-semibold">Price</th>
-                        <th className="px-4 py-2 text-right font-semibold">Amount</th>
-                    </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                    {items.map((t) => (
-                        <tr key={`${t.headerId}-${t.accountId}`} className="hover:bg-surface-hover">
-                            <td className="px-4 py-2 font-mono text-[0.75rem] tabular-nums">
-                                {formatDate(t.postedAt)}
-                            </td>
-                            <td className="px-4 py-2">
-                                <Link
-                                    to="/ledgers/$ledgerId/accounts/$accountId"
-                                    params={{ ledgerId, accountId: t.accountId }}
-                                    search={{ focus: t.headerId }}
-                                    className="text-accent hover:underline"
-                                >
-                                    {t.accountName}
-                                </Link>
-                            </td>
-                            {/* Not uppercased or letter-spaced, unlike the column heads: the
-                                word reads as the register's chip prints it (Reinvest, not
-                                REINVEST), in the column's small muted type. */}
-                            <td className="px-4 py-2 text-[0.6875rem] text-text-muted">
-                                {/* The stored action is a catalog value; the page names it
-                                    with the word every other surface uses. */}
-                                {t.action ? formatInvestmentAction(t.action) : '—'}
-                            </td>
-                            <td
-                                className={
-                                    'px-4 py-2 text-right font-mono tabular-nums ' +
-                                    (t.quantity !== null && t.quantity < 0
-                                        ? 'text-state-danger'
-                                        : '')
-                                }
-                            >
-                                {t.quantity !== null ? formatQuantity(t.quantity) : '—'}
-                            </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums">
-                                {t.unitPrice !== null ? formatPrice(t.unitPrice, t.currencyCode) : '—'}
-                            </td>
-                            <td
-                                className={
-                                    'px-4 py-2 text-right font-mono tabular-nums ' +
-                                    (t.amount < 0 ? 'text-state-danger' : '')
-                                }
-                            >
-                                {formatCurrency(t.amount, t.currencyCode)}
-                            </td>
-                        </tr>
-                    ))}
-                </tbody>
-            </table>
-            {hasNext ? (
-                <div className="border-t border-border/60 px-4 py-2 text-center">
-                    <button
-                        type="button"
-                        {...pendingProps(fetchingNext, onLoadMore)}
-                        className="text-xs font-medium text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                    >
-                        <PendingLabel pending={fetchingNext} label="Load more" pendingLabel="Loading…" />
-                    </button>
-                </div>
-            ) : null}
-        </>
-    );
-}
-
-/** Human label for a price's origin (security_prices.source, ADR-0070). */
-const PRICE_SOURCE_LABELS: Record<string, string> = {
-    simplefin: 'SimpleFIN',
-    fetch: 'Market data',
-    manual: 'Manual',
-    import: 'Imported',
-    trade: 'From a trade',
-};
-function priceSourceLabel(source: string): string {
-    return PRICE_SOURCE_LABELS[source] ?? source;
-}
-
-function PricesTable({
-    rows,
-    isPending,
-    isError,
-    error,
-    hasNext,
-    fetchingNext,
-    onLoadMore,
-    onEdit,
-    editControl,
-}: {
-    rows: readonly SecurityPriceRow[];
-    isPending: boolean;
-    isError: boolean;
-    error: unknown;
-    hasNext: boolean;
-    fetchingNext: boolean;
-    onLoadMore: () => void;
-    /** Absent for a viewer: a row reads, and opens nothing. */
-    onEdit?: (row: SecurityPriceRow) => void;
-    /** The ref for a row's edit button, for when its row goes (useRowRemovalFocus). */
-    editControl: (id: string) => (el: HTMLElement | null) => void;
-}) {
-    const pendingProps = usePendingButtonProps();
-    if (isPending) {
-        return (
-            <PanelBody>
-                <p className="text-sm text-text-subtle">Loading…</p>
-            </PanelBody>
-        );
-    }
-    if (isError) {
-        return (
-            <PanelBody>
-                <p role="alert" className="text-sm text-state-danger">
-                    {errorMessage(error, 'Could not load this security.')}
-                </p>
-            </PanelBody>
-        );
-    }
-    if (rows.length === 0) {
-        return (
-            <EmptyStateInline message="No prices recorded yet." />
-        );
-    }
-    return (
-        <>
-            <table className="w-full text-sm">
-                <thead className="border-b border-border text-[0.6875rem] uppercase tracking-wider text-text-muted">
-                    <tr>
-                        <th className="px-4 py-2 text-left font-semibold">As of</th>
-                        <th className="px-4 py-2 text-right font-semibold">Price</th>
-                        <th className="px-4 py-2 text-right font-semibold">High</th>
-                        <th className="px-4 py-2 text-right font-semibold">Low</th>
-                        <th className="px-4 py-2 text-right font-semibold">Volume</th>
-                        <th className="px-4 py-2 text-left font-semibold">Source</th>
-                        <th className="px-4 py-2 text-right font-semibold" aria-hidden></th>
-                    </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                    {rows.map((p) => (
-                        <tr
-                            key={p.id}
-                            // A click anywhere on the row opens it through its
-                            // edit button, which takes focus first: the dialog
-                            // then gives focus back to it (or, once the row has
-                            // gone, to the next row's) when it closes.
-                            onClick={onEdit ? (e) => {
-                                e.currentTarget.querySelector<HTMLElement>('[data-edit-price]')?.focus();
-                                onEdit(p);
-                            } : undefined}
-                            className={onEdit ? 'cursor-pointer hover:bg-surface-hover' : undefined}
-                        >
-                            <td className="px-4 py-2 font-mono text-[0.75rem] tabular-nums">
-                                {formatDate(p.asOf)}
-                            </td>
-                            {/* A price row carries its own currency. */}
-                            <td className="px-4 py-2 text-right font-mono tabular-nums">
-                                {formatPrice(p.price, p.currencyCode)}
-                            </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums text-text-muted">
-                                {p.high !== null ? formatPrice(p.high, p.currencyCode) : '—'}
-                            </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums text-text-muted">
-                                {p.low !== null ? formatPrice(p.low, p.currencyCode) : '—'}
-                            </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums text-text-muted">
-                                {p.volume !== null ? formatInteger(p.volume) : '—'}
-                            </td>
-                            <td className="px-4 py-2 text-left text-[0.6875rem] text-text-muted">
-                                {/* Struck through, and ONLY the source word — a
-                                    struck-through row reads as deleted, and this
-                                    row is not. What is no longer true is the
-                                    claim the word makes: that a trade produced
-                                    this price. The title carries the rest,
-                                    because a strikethrough alone is a rebus. */}
-                                {p.unbacked ? (
-                                    <span
-                                        className="line-through decoration-state-warning decoration-2"
-                                        title={
-                                            'No transaction currently produces this price — '
-                                            + 'the trade behind it was deleted or edited. '
-                                            + 'It may still be correct.'
-                                            + (onEdit ? ' Edit it to keep it as a price you set, or delete it.' : '')
-                                        }
-                                    >
-                                        {priceSourceLabel(p.source)}
-                                    </span>
-                                ) : (
-                                    priceSourceLabel(p.source)
-                                )}
-                            </td>
-                            <td className="px-4 py-2 text-right text-[0.6875rem] text-text-subtle">
-                                {/* A real button, so the keyboard reaches Edit
-                                    price and Delete price as the pointer does. */}
-                                {onEdit ? (
-                                    <button
-                                        ref={editControl(p.id)}
-                                        type="button"
-                                        data-edit-price
-                                        aria-label={`Edit price for ${formatDate(p.asOf)}`}
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            onEdit(p);
-                                        }}
-                                        className="rounded hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                                    >
-                                        edit →
-                                    </button>
-                                ) : null}
-                            </td>
-                        </tr>
-                    ))}
-                </tbody>
-            </table>
-            {hasNext ? (
-                <div className="border-t border-border/60 px-4 py-2 text-center">
-                    <button
-                        type="button"
-                        {...pendingProps(fetchingNext, onLoadMore)}
-                        className="text-xs font-medium text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                    >
-                        <PendingLabel pending={fetchingNext} label="Load more" pendingLabel="Loading…" />
-                    </button>
-                </div>
-            ) : null}
-        </>
     );
 }
 
@@ -1339,13 +1078,6 @@ function PriceDialog({
         </>
     );
 }
-
-function formatInteger(n: number): string {
-    return new Intl.NumberFormat(undefined, {
-        maximumFractionDigits: 0,
-    }).format(n);
-}
-
 
 function errorMessageForCode(code: string | undefined): string | null {
     switch (code) {

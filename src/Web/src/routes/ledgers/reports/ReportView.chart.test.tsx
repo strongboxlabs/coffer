@@ -10,6 +10,13 @@ import type { ReportResult, ReportRow } from '@/types/report';
 import { ReportView } from './ReportView';
 import { ALL_GROUPS, hueFill } from './chartSeries';
 import { groupLabel } from './groupLabel';
+import { groupTotalsOf } from './reportTestFixtures';
+
+/**
+ * The page's chart over time. Its segments open their transactions, so its plot is
+ * a group of them under the chart's accessible name, not an image (ChartFrame).
+ */
+const findChart = () => screen.findByRole('group', { name: /series/ });
 
 // The chart and the table ask the server different questions: the chart marks
 // which rows it draws (so it always sends a cut, All being every group), the
@@ -45,8 +52,14 @@ function summary(topN: string | null): ReportResult {
         fromUtc: '2026-03-01T00:00:00Z',
         toUtc: '2026-04-01T00:00:00Z',
         periodTotals: [{ period: PERIOD, amount: total }],
-        groupTotals: GROUPS.map(({ groupId, groupName, amount }) => ({ groupId, groupName, groupPath: [groupName], amount, currencyCode: 'USD' })),
+        groupTotals: GROUPS.map(({ groupId, groupName, amount }) => ({
+            groupId, groupName, groupPath: [groupName], amount, currencyCode: 'USD',
+            average: amount, percent: null, previous: null, change: null, changePercent: null,
+        })),
         currencyCode: 'USD',
+        periodCount: 1,
+        averageTotal: total,
+        previous: null,
         ...(topN === null ? {} : {
             rest: {
                 count: cut.length,
@@ -106,7 +119,7 @@ const sentTopN = (stub: FetchStub) =>
 
 /** A legend entry's swatch class, in the chart on screen. */
 const swatch = (label: string) =>
-    within(screen.getByRole('img').closest('figure')!.querySelector('figcaption')!)
+    within(screen.getByRole('group', { name: /series/ }).closest('figure')!.querySelector('figcaption')!)
         .getByText(label).parentElement!.querySelector('rect')!.getAttribute('class');
 
 /**
@@ -136,13 +149,13 @@ describe('the chart and the table ask for different cuts', () => {
         ['a cap of 5', '&topN=5', '5'],
     ])('a chart over a report with %s asks for that cut', async (_shape, cap, expected) => {
         const { stub } = renderReport(`groupBy=Category&bucket=Month&view=chart${cap}`);
-        expect(await screen.findByRole('img')).toBeInTheDocument();
+        expect(await findChart()).toBeInTheDocument();
         expect(sentTopN(stub)).toEqual([expected]);
     });
 
     it('draws all twelve groups over All, past the nine colour families, with no Other', async () => {
         renderReport('groupBy=Category&bucket=Month&view=chart');
-        const figure = (await screen.findByRole('img')).closest('figure')!;
+        const figure = (await findChart()).closest('figure')!;
         const caption = within(figure.querySelector('figcaption')!);
         for (const g of GROUPS) expect(caption.getByText(g.groupName)).toBeInTheDocument();
         expect(caption.queryByText(/^Other/)).toBeNull();
@@ -171,7 +184,7 @@ describe('roll-up belongs to the table', () => {
 
     it('offers no Roll up on a chart, and draws it flat even when the report has it on', async () => {
         const { stub } = renderReport('groupBy=Category&bucket=Month&view=chart&rollup=true');
-        expect(await screen.findByRole('img')).toBeInTheDocument();
+        expect(await findChart()).toBeInTheDocument();
         expect(screen.queryByLabelText('Roll up')).toBeNull();
         expect(rollupSent(stub).every((r) => r !== 'true')).toBe(true);
     });
@@ -181,14 +194,13 @@ describe('a category chart', () => {
     // Two categories whose names give the same chip colour; the larger is the
     // system Uncategorized, whose chip is the neutral one, so it borrows and the
     // smaller keeps the colour.
-    const twoGrocers = (): ReportResult => ({
-        ...summary('9'),
-        rows: [
+    const twoGrocers = (): ReportResult => {
+        const rows: ReportRow[] = [
             { period: PERIOD, groupId: 'cat-u', groupName: 'Grocer U', groupPath: ['Grocer U'], parentId: null, amount: 200, currencyCode: 'USD', drawn: true },
             { period: PERIOD, groupId: 'cat-b', groupName: 'Grocer B', groupPath: ['Grocer B'], parentId: null, amount: 100, currencyCode: 'USD', drawn: true },
-        ],
-        rest: { count: 0, total: 0, byPeriod: [] },
-    });
+        ];
+        return { ...summary('9'), rows, groupTotals: groupTotalsOf(rows), rest: { count: 0, total: 0, byPeriod: [] } };
+    };
     const ACCOUNTS = [
         { id: 'cat-u', name: 'Grocer U', accountType: 'category', isSystem: true },
         { id: 'cat-b', name: 'Grocer B', accountType: 'category', isSystem: false },
@@ -199,7 +211,7 @@ describe('a category chart', () => {
     it('reads the ledger\'s Uncategorized from its accounts and moves it off its name\'s colour', async () => {
         renderReport('groupBy=Category&bucket=Month&view=chart', { answer: twoGrocers, accounts: ACCOUNTS });
 
-        await screen.findByRole('img');
+        await findChart();
         expect(swatch('Grocer B')).toBe(hueFill('groc'));
         expect(swatch('Grocer U')).toBe(hueFill('din'));
     });
@@ -213,11 +225,11 @@ describe('a category chart', () => {
         // The summary has settled; the accounts list is still held.
         await waitFor(() => expect(summarySettled(queryClient)).toBe('success'));
         expect(screen.getByText('Running…')).toBeInTheDocument();
-        expect(screen.queryByRole('img')).toBeNull();
+        expect(screen.queryByRole('group', { name: /series/ }) ?? screen.queryByRole('img')).toBeNull();
         expect(document.querySelector('figcaption')).toBeNull();
 
         releaseAccounts();
-        await screen.findByRole('img');
+        await findChart();
         expect(swatch('Grocer U')).toBe(hueFill('din'));
         expect(swatch('Grocer B')).toBe(hueFill('groc'));
         paint.stop();
@@ -237,7 +249,7 @@ describe('a category chart', () => {
         const paint = recordSwatches('Grocer U');
 
         // The fallback: an ordinary category, which as the larger keeps its own colour.
-        await screen.findByRole('img');
+        await findChart();
         expect(swatch('Grocer U')).toBe(hueFill('groc'));
         expect(screen.queryByRole('alert')).toBeNull();
 
@@ -257,14 +269,13 @@ describe('a category chart', () => {
 describe('a chart grouped by kind', () => {
     // The table's names for the kinds, from the one function the page uses.
     const KINDS = ['income', 'expense'] as const;
-    const byKind = (bucket: string | null) => (): ReportResult => ({
-        ...summary(null),
-        rows: [
-            { period: bucket, groupId: null, groupName: 'income', groupPath: ['income'], parentId: null, amount: 300, currencyCode: 'USD' },
-            { period: bucket, groupId: null, groupName: 'expense', groupPath: ['expense'], parentId: null, amount: -200, currencyCode: 'USD' },
-        ],
-        groupTotals: [],
-    });
+    const byKind = (bucket: string | null) => (): ReportResult => {
+        const rows: ReportRow[] = [
+            { period: bucket, groupId: null, groupName: 'income', groupPath: ['income'], parentId: null, amount: 300, currencyCode: 'USD', kind: 'Income' },
+            { period: bucket, groupId: null, groupName: 'expense', groupPath: ['expense'], parentId: null, amount: -200, currencyCode: 'USD', kind: 'Expense' },
+        ];
+        return { ...summary(null), rows, groupTotals: groupTotalsOf(rows) };
+    };
 
     it('names each kind in the legend and the accessible label as the table does', async () => {
         const user = userEvent.setup();
@@ -275,7 +286,7 @@ describe('a chart grouped by kind', () => {
         for (const name of names) expect(within(table).getByText(name)).toBeInTheDocument();
 
         await user.click(screen.getByRole('button', { name: 'Chart' }));
-        const img = await screen.findByRole('img');
+        const img = await findChart();
         const legend = within(img.closest('figure')!.querySelector('figcaption')!);
         for (const name of names) expect(legend.getByText(name)).toBeInTheDocument();
         expect(img.getAttribute('aria-label')).toContain(names[0]);
@@ -312,7 +323,7 @@ describe('a subcategory is named by its path wherever nothing beside it names it
         if (rollup) {
             rows.push({ period: bucket, groupId: 'cat-p', groupName: 'Category P', groupPath: ['Category P'], parentId: null, amount: 40, currencyCode: 'USD' });
         }
-        return { ...summary(null), rows, groupTotals: [] };
+        return { ...summary(null), rows, groupTotals: groupTotalsOf(rows) };
     };
 
     it('shows a top-level subcategory in the table under its whole path', async () => {
@@ -350,7 +361,7 @@ describe('a subcategory is named by its path wherever nothing beside it names it
     it('names a series by its whole path in the legend and the accessible label', async () => {
         renderReport('groupBy=Category&bucket=Month&view=chart', { answer: answer(false, PERIOD) });
 
-        const img = await screen.findByRole('img');
+        const img = await findChart();
         const legend = within(img.closest('figure')!.querySelector('figcaption')!);
         expect(legend.getByTitle(FULL)).toHaveTextContent(FULL);
         expectOneColour(legend.getByTitle(FULL));
@@ -379,7 +390,7 @@ describe('switching from the table to the chart', () => {
         for (const g of GROUPS) expect(within(table).getByText(g.groupName)).toBeInTheDocument();
 
         await user.click(screen.getByRole('button', { name: 'Chart' }));
-        const chart = (await screen.findByRole('img')).closest('figure')!;
+        const chart = (await findChart()).closest('figure')!;
         const legend = within(chart.querySelector('figcaption')!);
         for (const g of GROUPS) expect(legend.getByText(g.groupName)).toBeInTheDocument();
         expect(legend.queryByText(/^Other/)).toBeNull();

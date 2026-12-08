@@ -48,7 +48,10 @@ public sealed class HeaderOriginalsSeedImportTests : DatabaseTest
                  "ol.orig-memo":"raw memo","dt":"20260104","chk":"XIn",
                  "invest.txntype":"bank","xfer_type":"xfrtp_bank",
                  "0.id":"s-3","0.acctid":"a-bank","0.invest.splittype":"xfr",
-                 "0.samt":"1000","0.pamt":"-1000"}
+                 "0.samt":"1000","0.pamt":"-1000"},
+                {"obj_type":"txn","id":"t-sametd","acctid":"a-bank","desc":"Shop",
+                 "ol.orig-payee":"SHOP 0001 RAW","dt":"20260105","td":"20260105",
+                 "0.id":"s-4","0.acctid":"a-cat","0.samt":"1000","0.pamt":"-1000"}
               ]
             }
             """;
@@ -62,7 +65,7 @@ public sealed class HeaderOriginalsSeedImportTests : DatabaseTest
 
         // t-same's feed text equals its curated text: no row, so it does not
         // read as one whose feed text differs.
-        Assert.Equal(["t-diff", "t-inv"], rows.Select(r => r.ExternalId));
+        Assert.Equal(["t-diff", "t-inv", "t-sametd"], rows.Select(r => r.ExternalId));
 
         var bank = rows[0];
         Assert.Equal(ledgerId,        bank.LedgerId);
@@ -71,7 +74,19 @@ public sealed class HeaderOriginalsSeedImportTests : DatabaseTest
         Assert.Equal(bank.HeaderPostedAt,     bank.PostedAt);
         Assert.Equal(bank.HeaderTransactedAt, bank.TransactedAt);
         Assert.Equal("7",                     bank.CheckNumber);
+        // A td on another day than dt is an entered tax date, kept (ADR-0116).
+        Assert.Equal(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), bank.TransactedAt?.ToUniversalTime());
         Assert.NotEqual(bank.PostedAt, bank.TransactedAt);   // the two dates are not conflated
+
+        // A td on dt's own day is Moneydance's copy of dt, not an entry: NULL on the
+        // header and on the seed taken from it.
+        var sameDay = rows[2];
+        Assert.Null(sameDay.HeaderTransactedAt);
+        Assert.Null(sameDay.TransactedAt);
+        // The raw td is not lost: it stays in the archived payload.
+        Assert.Equal("20260105", await conn.ExecuteScalarAsync<string>(
+            "SELECT provider_raw_payload->>'td' FROM txn_headers WHERE ledger_id = @L AND external_id = 't-sametd';",
+            new { L = ledgerId }));
         // ADR-0114 D15: the amount as written on the originating account, and no rounding
         // mark, since a seed is a whole-row snapshot, not a rounded import.
         Assert.Equal(-10.00m, bank.Amount);
@@ -84,6 +99,7 @@ public sealed class HeaderOriginalsSeedImportTests : DatabaseTest
         Assert.Equal("raw memo", inv.Memo);
         Assert.Equal(inv.HeaderPostedAt,     inv.PostedAt);
         Assert.Equal(inv.HeaderTransactedAt, inv.TransactedAt);
+        Assert.Null(inv.HeaderTransactedAt);                     // no td: not entered
         Assert.Equal("XIn",                  inv.CheckNumber);   // the investment route's chk
         Assert.Equal(inv.HeaderCheckNumber,  inv.CheckNumber);
         Assert.Equal(-10.00m, inv.Amount);
@@ -94,7 +110,7 @@ public sealed class HeaderOriginalsSeedImportTests : DatabaseTest
         var payees = (await conn.QueryAsync<string>(
             "SELECT payee FROM txn_headers WHERE ledger_id = @L ORDER BY external_id;",
             new { L = ledgerId })).ToList();
-        Assert.Equal(["Shop", "Sweep", "Shop"], payees);   // t-diff, t-inv, t-same
+        Assert.Equal(["Shop", "Sweep", "Shop", "Shop"], payees);   // t-diff, t-inv, t-same, t-sametd
     }
 
     [Fact]
@@ -221,7 +237,7 @@ public sealed class HeaderOriginalsSeedImportTests : DatabaseTest
         DateTime? TransactedAt,
         string? CheckNumber,
         DateTime HeaderPostedAt,
-        DateTime HeaderTransactedAt,
+        DateTime? HeaderTransactedAt,
         string? HeaderCheckNumber,
         decimal? Amount,
         bool RoundedAtImport,

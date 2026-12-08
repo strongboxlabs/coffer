@@ -27,8 +27,11 @@ internal static class MergedAway
 {
     /// <summary>
     /// The headers a user-initiated write by id may target: every header except one merged
-    /// into another.
+    /// into another, and except a reminder's template, which is no transaction (ADR-0047)
+    /// and which only the reminder writers write. The balance guard cannot see a template
+    /// (it is in no sum), so a transaction route that reached one would rewrite a reminder
+    /// unchecked; here it is not found, as a merged-away row is (ADR-0119).
     /// </summary>
     public static IQueryable<TxnHeaderRow> NotMergedAway(this IQueryable<TxnHeaderRow> headers) =>
-        headers.Where(h => h.IsMergedInto == null);
+        headers.Where(h => h.IsMergedInto == null && !h.IsRecurringTemplate);
 }

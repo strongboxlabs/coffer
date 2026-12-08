@@ -172,6 +172,46 @@ describe('investmentEditContext', () => {
         expect(fed!.inherited.fromRole).toBeNull();
     });
 
+    it('seeds a transfer of shares opened from its destination with the event\'s memo and tags, oriented from the source', () => {
+        // ADR-0119 D14: a transfer of shares is an event of several postings, so its
+        // memo and tags are one value on its header, which every leg shows as its
+        // own. Read from the destination's leg, they seed the draft as they do from
+        // the source's.
+        const DEST = OTHER_SIDE;
+        const SOURCE_HOLDINGS = UNCATEGORIZED;
+        const DEST_HOLDINGS = INCOME_CAT;
+        const event = {
+            investmentAction: 'transfer_shares', postingRole: 'security', headerTotalPostings: 4,
+            accountPostingsOnHeader: 2, memo: 'Moved in kind', tags: ['Tag A'],
+        } satisfies Partial<InvestmentRow>;
+        const legs = [
+            leg({ accountId: BROKERAGE, amount: 0, legIndex: 0, ...event }),
+            leg({ accountId: SOURCE_HOLDINGS, amount: -400, legIndex: 0, securityId: SECURITY, quantity: -4, ...event }),
+            leg({ accountId: BROKERAGE, amount: 0, legIndex: 1, ...event }),
+            leg({ accountId: SOURCE_HOLDINGS, amount: -600, legIndex: 1, securityId: SECURITY, quantity: -6, ...event }),
+            leg({ accountId: DEST, amount: 0, legIndex: 2, ...event }),
+            leg({ accountId: DEST_HOLDINGS, amount: 400, legIndex: 2, securityId: SECURITY, quantity: 4, ...event }),
+            leg({ accountId: DEST, amount: 0, legIndex: 3, ...event }),
+            leg({ accountId: DEST_HOLDINGS, amount: 600, legIndex: 3, securityId: SECURITY, quantity: 6, ...event }),
+        ];
+
+        const fromDest = investmentEditContext(HEADER, DEST, legs);
+        expect(fromDest).toEqual(registerInline(HEADER, DEST, legs));
+        expect(fromDest!.initialDraft).toMatchObject({
+            action: 'transfer_shares',
+            brokerageAccountId: BROKERAGE,
+            transferAccountId: DEST,
+            securityId: SECURITY,
+            shares: 10,
+            memo: 'Moved in kind',
+            tags: ['Tag A'],
+        });
+        expect(fromDest!.inherited).toEqual({ memo: null, tags: [], fromAccountId: null, fromRole: null });
+
+        // The same seed as from the source's register.
+        expect(investmentEditContext(HEADER, BROKERAGE, legs)!.initialDraft).toEqual(fromDest!.initialDraft);
+    });
+
     it('inverts investment-shape legs, reading the brokerage\'s leg first', () => {
         const event = { investmentAction: 'dividend_cash', needsReview: false, headerTotalPostings: 2 };
         const got = bothAgree([

@@ -23,40 +23,20 @@ namespace Coffer.Api.Tests.Integration.Snapshots;
 /// HTTP endpoints (real serialisation, real auth); restore is
 /// exercised the same way.
 /// </summary>
+/// <remarks>
+/// Every <see cref="ApiFactory"/> runs one consistency pass at start, at a moment nothing
+/// controls; a test that seeds a verdict waits for that pass to end first
+/// (<see cref="ApiFactory.WaitForBootPassAsync"/>). What keeps the seeded row untouched
+/// afterwards is the tick interval alone (<c>SchedulerService.TickInterval</c>, 15
+/// minutes), not the 12h cadence window: the tests seed an old <c>LastCheckedAt</c>, which
+/// makes the ledger due again on the next tick.
+/// </remarks>
 [Collection(ApiCollection.Name)]
 public sealed class SnapshotsTests : DatabaseTest
 {
     public SnapshotsTests(PostgresFixture fixture, ITestOutputHelper output)
         : base(fixture, output)
     {
-    }
-
-    /// <summary>
-    /// Block until the monitor's boot pass has recorded a verdict for this ledger.
-    /// </summary>
-    /// <remarks>
-    /// <c>SchedulerService</c> runs its first tick at process start with no initial
-    /// delay, so every test that builds an <c>ApiFactory</c> gets one consistency
-    /// pass whether it wants one or not, at a moment nothing controls. Setting up
-    /// around it is a coin flip; waiting for it makes the state deterministic.
-    /// <para>Once it lands the ledger is inside the 12h cadence window, so no later
-    /// tick will touch the row.</para>
-    /// </remarks>
-    private async Task WaitForBootCheckAsync(SyntheticLedger ledger)
-    {
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            await using (var svc = Db.NewServiceDbContext())
-            {
-                if (await svc.LedgerConsistencyStates.AsNoTracking()
-                        .AnyAsync(r => r.LedgerId == ledger.LedgerId && r.LastCheckedAt != null))
-                    return;
-            }
-
-            await Task.Delay(100);
-        }
-
-        Assert.Fail("The consistency monitor never recorded a verdict for this ledger.");
     }
 
     private static async Task<HttpClient> AuthedClientAsync(
@@ -222,7 +202,7 @@ public sealed class SnapshotsTests : DatabaseTest
         // for the app role, which is the posture being relied on here, not worked
         // around.
         var checkedAt = new DateTime(2026, 5, 6, 9, 0, 0, DateTimeKind.Utc);
-        await WaitForBootCheckAsync(ledger);
+        await factory.WaitForBootPassAsync();
         await using (var svc = Db.NewServiceDbContext())
         {
             var seeded = await svc.LedgerConsistencyStates
@@ -278,7 +258,7 @@ public sealed class SnapshotsTests : DatabaseTest
         var snap = (await createResp.Content.ReadFromJsonAsync<CreateSnapshotResponse>())!.Snapshot!;
 
         // Anchor: a settled verdict, then a restore, then no verdict.
-        await WaitForBootCheckAsync(ledger);
+        await factory.WaitForBootPassAsync();
         await using (var seedCtx = Db.NewServiceDbContext())
         {
             var seeded = await seedCtx.LedgerConsistencyStates
@@ -664,7 +644,6 @@ public sealed class SnapshotsTests : DatabaseTest
             var template = TxnHeaderRow.NewTemplate(templateId, ledger.LedgerId, bank.Id);
             template.Payee = "Rent";
             template.PostedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-            template.TransactedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             db.TxnHeaders.Add(template);
             db.RecurringTransactions.Add(new RecurringTransactionRow
             {
@@ -677,7 +656,6 @@ public sealed class SnapshotsTests : DatabaseTest
             var occurrence = TxnHeaderRow.NewOccurrence(occurrenceId, ledger.LedgerId, bank.Id);
             occurrence.Payee = "Rent";
             occurrence.PostedAt = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
-            occurrence.TransactedAt = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
             occurrence.RecurringTransactionId = seriesId;
             db.TxnHeaders.Add(occurrence);
             foreach (var headerId in new[] { templateId, occurrenceId })

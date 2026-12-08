@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useId, type KeyboardEvent } from 'react';
 
 import { cn } from '@/lib/cn';
 
@@ -107,15 +107,42 @@ export function Area({
 }
 
 /**
+ * What makes a bar a control: a figure a reader can open (a report's segment).
+ *
+ * The bar is then a button named by `label`, a stop for the keyboard at
+ * `tabIndex` (a chart gives one bar 0 and moves focus among the rest itself), and
+ * Enter or Space selects it as a click does. It is outlined in the accent while
+ * the pointer is over it, while it has focus, and while it is `selected`. The
+ * outline is a stroke that keeps its pixel width whatever the viewBox's stretch.
+ */
+export interface BarControl {
+    label: string;
+    onSelect: () => void;
+    tabIndex: 0 | -1;
+    selected: boolean;
+    /** Focus on the bar (true) and off it (false), as `onHover` is for the pointer. */
+    onFocusChange: (focused: boolean) => void;
+    /** Every other key, for a chart that moves focus between its bars. */
+    onKeyDown: (e: KeyboardEvent<SVGRectElement>) => void;
+    /** Written to `data-segment`, which is how a chart finds a bar to move focus to. */
+    segment: string;
+}
+
+/**
  * One rectangle, given its baseline and its value position.
  *
  * Takes both rather than a height, so a NEGATIVE bar is drawn by the same code
  * as a positive one — it hangs below the baseline instead of being a rectangle
  * with a negative height, which renders as nothing at all and is the classic
  * way a refund disappears from a chart.
+ *
+ * Without `control` a bar is a mark and nothing else. With one it is a button
+ * (BarControl), and its `title` is left out: the control's label names it, and a
+ * chart that offers a figure draws its own hint beside it, which a browser's
+ * tooltip would only cover.
  */
 export function Bar({
-    x, width, baselineY, valueY, className, hatched = false, title, onHover,
+    x, width, baselineY, valueY, className, hatched = false, title, onHover, control,
 }: {
     x: number;
     width: number;
@@ -137,6 +164,8 @@ export function Bar({
     title?: string;
     /** Pointer over the bar (true) and off it (false). */
     onHover?: (over: boolean) => void;
+    /** Makes the bar a control (BarControl). Absent, it is a mark only. */
+    control?: BarControl;
 }) {
     // A pattern id unique per bar; useId's punctuation is not safe inside url(#…).
     const patternId = `hatch${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
@@ -150,14 +179,38 @@ export function Bar({
         // netted to nothing is visibly present rather than absent.
         height: fmt(Math.max(height, 1)),
     };
+    const hover = onHover ? { onMouseEnter: () => onHover(true), onMouseLeave: () => onHover(false) } : {};
+    // The control's half, on the rect a pointer meets: the solid bar, or the
+    // stripes over a hatched one.
+    const asControl = (fill: string) => (control ? {
+        role: 'button',
+        tabIndex: control.tabIndex,
+        'aria-label': control.label,
+        'data-segment': control.segment,
+        strokeWidth: 2,
+        vectorEffect: 'non-scaling-stroke' as const,
+        className: cn(
+            fill,
+            'cursor-pointer focus:outline-none hover:stroke-accent focus-visible:stroke-accent',
+            control.selected && 'stroke-accent',
+        ),
+        onClick: control.onSelect,
+        onKeyDown: (e: KeyboardEvent<SVGRectElement>) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                // A button acts on both, and Space would otherwise scroll the page.
+                e.preventDefault();
+                control.onSelect();
+            } else {
+                control.onKeyDown(e);
+            }
+        },
+        onFocus: () => control.onFocusChange(true),
+        onBlur: () => control.onFocusChange(false),
+    } : { className: fill });
     if (!hatched) {
         return (
-            <rect
-                {...box}
-                className={className}
-                {...(onHover ? { onMouseEnter: () => onHover(true), onMouseLeave: () => onHover(false) } : {})}
-            >
-                {title ? <title>{title}</title> : null}
+            <rect {...box} {...hover} {...asControl(className)}>
+                {title && !control ? <title>{title}</title> : null}
             </rect>
         );
     }
@@ -170,7 +223,7 @@ export function Bar({
             </defs>
             {/* A faint fill under the stripes keeps the bar's extent readable. */}
             <rect {...box} className={cn(className, 'opacity-30')} />
-            <rect {...box} fill={`url(#${patternId})`} />
+            <rect {...box} fill={`url(#${patternId})`} {...(control ? asControl('') : {})} />
         </g>
     );
 }

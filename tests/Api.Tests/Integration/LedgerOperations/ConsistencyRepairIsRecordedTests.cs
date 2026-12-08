@@ -21,6 +21,12 @@ namespace Coffer.Api.Tests.Integration.LedgerOperations;
 /// an operator with several ledgers cannot tell one that was repaired from one
 /// nobody has opened — and a report expected to be unhealthy on some unremembered
 /// subset trains people to ignore the one signal that matters.</para>
+/// <para>Every <see cref="ApiFactory"/> runs one consistency pass at start, at a moment
+/// nothing controls; a test that sets up a verdict waits for that pass to end first
+/// (<see cref="ApiFactory.WaitForBootPassAsync"/>). The next tick is 15 minutes away
+/// (<c>SchedulerService.TickInterval</c>), so a verdict set up afterwards is still there
+/// when the test reads it. That interval is the guarantee, not the 12h cadence window: a
+/// test that deletes the state row makes the ledger due again on the next tick.</para>
 /// </remarks>
 [Collection(ApiCollection.Name)]
 public sealed class ConsistencyRepairIsRecordedTests : DatabaseTest
@@ -35,35 +41,6 @@ public sealed class ConsistencyRepairIsRecordedTests : DatabaseTest
     /// <summary>Drop the sub-microsecond ticks a <c>timestamptz</c> cannot hold.</summary>
     private static DateTime ToMicroseconds(DateTime value) =>
         new(value.Ticks - (value.Ticks % (TimeSpan.TicksPerMillisecond / 1000)), value.Kind);
-
-    /// <summary>
-    /// Block until the monitor's boot pass has recorded a verdict for this ledger.
-    /// </summary>
-    /// <remarks>
-    /// <c>SchedulerService</c> runs its first tick at process start with no initial
-    /// delay, so every test that builds an <c>ApiFactory</c> gets one consistency
-    /// pass whether it wants one or not, at a moment nothing controls. Asserting
-    /// around it is a coin flip; waiting for it makes the state deterministic.
-    /// <para>Once it lands the ledger is inside the 12h cadence window, so no later
-    /// tick will touch the row — which is what lets the tests below set up a verdict
-    /// and trust it to still be there.</para>
-    /// </remarks>
-    private async Task WaitForBootCheckAsync(SyntheticLedger ledger)
-    {
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            await using (var svc = Db.NewServiceDbContext())
-            {
-                if (await svc.LedgerConsistencyStates.AsNoTracking()
-                        .AnyAsync(r => r.LedgerId == ledger.LedgerId && r.LastCheckedAt != null))
-                    return;
-            }
-
-            await Task.Delay(100);
-        }
-
-        Assert.Fail("The consistency monitor never recorded a verdict for this ledger.");
-    }
 
     private static async Task<HttpClient> AuthedClientAsync(ApiFactory factory, SyntheticLedger ledger)
     {
@@ -147,7 +124,7 @@ public sealed class ConsistencyRepairIsRecordedTests : DatabaseTest
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, ledger);
-        await WaitForBootCheckAsync(ledger);
+        await factory.WaitForBootPassAsync();
 
         // Pin the verdict, so "replaced" is a comparison against a known value
         // rather than against whatever the boot pass happened to write.
@@ -201,7 +178,7 @@ public sealed class ConsistencyRepairIsRecordedTests : DatabaseTest
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, ledger);
-        await WaitForBootCheckAsync(ledger);
+        await factory.WaitForBootPassAsync();
         var path = $"/api/ledgers/{ledger.LedgerId}/balances/consistency/state";
 
         // A verdict the check would not reach on its own, so reading it back proves
@@ -251,7 +228,7 @@ public sealed class ConsistencyRepairIsRecordedTests : DatabaseTest
         // Wait for the boot pass, THEN clear what it wrote. Deleting first would
         // only race it; deleting after is what puts the ledger back into the
         // never-checked state this test is about. The next tick is 15 minutes out.
-        await WaitForBootCheckAsync(ledger);
+        await factory.WaitForBootPassAsync();
         await using (var svc = Db.NewServiceDbContext())
         {
             await svc.LedgerConsistencyStates

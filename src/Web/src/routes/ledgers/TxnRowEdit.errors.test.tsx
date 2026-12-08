@@ -210,7 +210,13 @@ async function createRefusedWith(detail: string, code: string, extensions?: Reco
     const save = await screen.findByRole('button', { name: 'Save' });
     await vi.waitFor(() => expect(save).toBeEnabled());
     fireEvent.click(save);
-    return screen.findByRole('alert');
+    // The save's own refusal: a transfer of shares' lot preview reads its shortfall out as
+    // an alert of its own (ADR-0119 D14), which is not the refusal.
+    return vi.waitFor(() => {
+        const refusals = screen.getAllByRole('alert').filter((a) => a.closest('section[aria-label$="preview"]') === null);
+        expect(refusals).toHaveLength(1);
+        return refusals[0]!;
+    });
 }
 
 describe('the investment editor says its refusals in words (ADR-0114 D13, D15)', () => {

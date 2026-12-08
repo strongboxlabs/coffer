@@ -39,7 +39,9 @@ internal sealed class TradePriceCheckRow
     /// checked and found legitimate even when the two prices disagree, because a
     /// missing trade price is CORRECT on a day a close or a gap-fill owns. A stored
     /// trade price the rule derives nothing for is not returned since migration 240;
-    /// the unbacked-price advisory lists it (ADR-0084 D6).
+    /// the unbacked-price advisory lists it (ADR-0084 D6), except a price on a day whose
+    /// executions are all too small to price it, which <c>fn_dust_trade_price_days</c>
+    /// returns and the check reports (migration 314, ADR-0084 D7).
     /// </summary>
     public string? Reason { get; init; }
 

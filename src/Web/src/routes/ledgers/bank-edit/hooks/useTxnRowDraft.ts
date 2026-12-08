@@ -49,7 +49,7 @@ export interface TxnRowDraft {
     checkNumber: string;
     /** `yyyy-mm-dd`, the date input's own format — not an ISO stamp. */
     postedAt: string;
-    /** `yyyy-mm-dd`, or '' meaning "no distinct tax date". */
+    /** The entered tax date, `yyyy-mm-dd`, or '' meaning "not entered" (sent as null). */
     transactedAt: string;
     tags: readonly string[];
     postings: readonly PostingDraft[];

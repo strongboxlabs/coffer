@@ -40,6 +40,22 @@ public sealed class AppDbContext : DbContext
     }
 
     /// <summary>
+    /// The balance guard open on this context's transaction (ADR-0119), if any: set by
+    /// <see cref="Guard.BalanceGuard.BeginAsync"/>, cleared when the ledger write scope that
+    /// opened the transaction ends it. A save that changes a transaction while none is open
+    /// is refused (<see cref="Guard.BalanceGuardTouchInterceptor"/>).
+    /// </summary>
+    internal Guard.BalanceGuard? ActiveBalanceGuard { get; set; }
+
+    /// <summary>
+    /// While set, a recompute of stored holdings, lots and realized gains, or of stored
+    /// balances, collects what it was asked for here instead of running, and the scope that set
+    /// it recomputes each once at its end (<see cref="Repositories.DerivedRecomputeDeferral"/>):
+    /// the later transfers' step, whose re-plans read only the FIFO walk and the legs.
+    /// </summary>
+    internal Repositories.DerivedRecomputeDeferral? DeferredRecompute { get; set; }
+
+    /// <summary>
     /// A save, and on any failure the end of the transaction the stored-notes
     /// interceptor opened for it: EF reports a concurrency failure without raising
     /// <c>SaveChangesFailed</c>, which would otherwise leave this context inside that
@@ -178,6 +194,8 @@ public sealed class AppDbContext : DbContext
     internal DbSet<TxnLegRow> TxnLegs => Set<TxnLegRow>();
     internal DbSet<TxnHeaderOriginalRow> TxnHeaderOriginals => Set<TxnHeaderOriginalRow>();
     internal DbSet<TxnLegReconRow> TxnLegRecon => Set<TxnLegReconRow>();
+    internal DbSet<InKindConversionRow> InKindConversions => Set<InKindConversionRow>();
+    internal DbSet<InKindConversionOriginalRow> InKindConversionOriginals => Set<InKindConversionOriginalRow>();
     internal DbSet<TxnHeaderTagRow> TxnHeaderTags => Set<TxnHeaderTagRow>();
     internal DbSet<TxnLegTagRow> TxnLegTags => Set<TxnLegTagRow>();
     // Migration 264: what the memo-and-tags rule produces per leg, stored at write time.
@@ -743,6 +761,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.OpenedOn).HasColumnName("opened_on");
             b.Property(x => x.IsActive).HasColumnName("is_active");
             b.Property(x => x.TaxStatus).HasColumnName("tax_status");   // ADR-0066 / mig 149
+            b.Property(x => x.CountsInNetWorth).HasColumnName("counts_in_net_worth"); // FU-113 / mig 308
             b.Property(x => x.FeedConnectionId).HasColumnName("feed_connection_id");
             b.Property(x => x.ExternalId).HasColumnName("external_id");
             b.Property(x => x.ImportProviderKey).HasColumnName("import_provider_key");
@@ -1465,6 +1484,7 @@ public sealed class AppDbContext : DbContext
             // v2 payload (mig 179): server-side jsonb; NON-NULL marks a v2 snapshot.
             // Never SELECTed in full — callers project `ContentJson != null` only.
             b.Property(x => x.ContentJson).HasColumnName("content_json").HasColumnType("jsonb");
+            b.Property(x => x.LedgerDigest).HasColumnName("ledger_digest");
 
             // ledger_snapshots.ledger_id → ledgers(id) ON DELETE CASCADE
             // Snapshots are per-ledger artifacts; deleting the ledger
@@ -1680,6 +1700,9 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.SecurityId).HasColumnName("security_id");
             b.Property(x => x.Quantity).HasColumnName("quantity");
             b.Property(x => x.UnitPrice).HasColumnName("unit_price");
+            // Migration 309: the lot an arriving transfer-of-shares leg carries.
+            b.Property(x => x.CarriedAcquiredAt).HasColumnName("carried_acquired_at");
+            b.Property(x => x.CarriedUnitCost).HasColumnName("carried_unit_cost");
             b.Property(x => x.PostingRole).HasColumnName("posting_role");
             // Denormalized posting counts (migration 120, ADR-0036).
             // ValueGeneratedOnAddOrUpdate so EF treats them as fully
@@ -1791,6 +1814,35 @@ public sealed class AppDbContext : DbContext
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
+        // In-kind conversions (migration 310, ADR-0065 D4 amended). The references are
+        // declared so a save orders the inserts and deletes; the database's own are
+        // deferred, and refuse a header delete while a conversion names it.
+        modelBuilder.Entity<InKindConversionRow>(b =>
+        {
+            b.ToTable("in_kind_conversions");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Id).HasColumnName("id");
+            b.Property(x => x.LedgerId).HasColumnName("ledger_id");
+            b.Property(x => x.TransferHeaderId).HasColumnName("transfer_header_id");
+            b.Property(x => x.SourceCorrectionHeaderId).HasColumnName("source_correction_header_id");
+            b.Property(x => x.DestinationCorrectionHeaderId).HasColumnName("destination_correction_header_id");
+            b.Property(x => x.CreatedAt).HasColumnName("created_at").ValueGeneratedOnAdd();
+            b.HasOne<TxnHeaderRow>().WithMany().HasForeignKey(x => x.TransferHeaderId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<TxnHeaderRow>().WithMany().HasForeignKey(x => x.SourceCorrectionHeaderId).OnDelete(DeleteBehavior.Restrict);
+            b.HasOne<TxnHeaderRow>().WithMany().HasForeignKey(x => x.DestinationCorrectionHeaderId).OnDelete(DeleteBehavior.Restrict);
+        });
+        modelBuilder.Entity<InKindConversionOriginalRow>(b =>
+        {
+            b.ToTable("in_kind_conversion_originals");
+            b.HasKey(x => x.HeaderId);
+            b.Property(x => x.HeaderId).HasColumnName("header_id");
+            b.Property(x => x.LedgerId).HasColumnName("ledger_id");
+            b.Property(x => x.ConversionId).HasColumnName("conversion_id");
+            b.Property(x => x.Side).HasColumnName("side");
+            b.HasOne<InKindConversionRow>().WithMany().HasForeignKey(x => x.ConversionId).OnDelete(DeleteBehavior.Cascade);
+            b.HasOne<TxnHeaderRow>().WithMany().HasForeignKey(x => x.HeaderId).OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<TagRow>(b =>
         {
             b.ToTable("tags");
@@ -1842,6 +1894,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.Name).HasColumnName("name");
             b.Property(x => x.Spec).HasColumnName("spec").HasColumnType("jsonb");
             b.Property(x => x.Visibility).HasColumnName("visibility");
+            b.Property(x => x.Description).HasColumnName("description");
             b.Property(x => x.CreatedAt).HasColumnName("created_at").ValueGeneratedOnAdd();
             b.Property(x => x.UpdatedAt).HasColumnName("updated_at");
         });
@@ -2095,6 +2148,16 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.StoredCurrency).HasColumnName("stored_currency");
         });
 
+        // fn_dust_trade_price_days (migration 314) result type.
+        modelBuilder.Entity<DustTradePriceRow>(b =>
+        {
+            b.HasNoKey();
+            b.Property(x => x.SecurityId).HasColumnName("security_id");
+            b.Property(x => x.PriceDate).HasColumnName("price_date");
+            b.Property(x => x.StoredPrice).HasColumnName("stored_price");
+            b.Property(x => x.AccountId).HasColumnName("account_id");
+        });
+
         // fn_unbacked_price_dates (migration 241) result type.
         modelBuilder.Entity<UnbackedPriceDateRow>(b =>
         {
@@ -2156,6 +2219,12 @@ public sealed class AppDbContext : DbContext
         {
             b.HasNoKey();
             b.Property(x => x.Locked).HasColumnName("locked");
+        });
+        // Migration 310: a dry run's deferred checks, fired before its rollback.
+        modelBuilder.Entity<ConstraintsImmediateRow>(b =>
+        {
+            b.HasNoKey();
+            b.Property(x => x.Done).HasColumnName("done");
         });
         modelBuilder.Entity<LedgerWriteUnlockRow>(b =>
         {
@@ -2294,10 +2363,12 @@ public sealed class AppDbContext : DbContext
         modelBuilder.Entity<HoldingsFifoOpenLotRow>(b =>
         {
             b.HasNoKey();
+            b.Property(x => x.Ord).HasColumnName("ord");
             b.Property(x => x.LegId).HasColumnName("leg_id");
             b.Property(x => x.AcquiredAt).HasColumnName("acquired_at");
             b.Property(x => x.Quantity).HasColumnName("quantity");
             b.Property(x => x.UnitCost).HasColumnName("unit_cost");
+            b.Property(x => x.LotUnitCost).HasColumnName("lot_unit_cost");
         });
         // Migration 282 — a cost basis lot by lot, for a figure converted at each lot's
         // acquisition date (ADR-0114 D7).
@@ -2420,7 +2491,8 @@ public sealed class AppDbContext : DbContext
         });
 
         // Migration 263 result types: tag_name_keys (one key per requested name) and
-        // saved_reports_repoint_tag (reports changed, and those the caller can see).
+        // saved_reports_repoint_tag (reports changed, and those the caller can see),
+        // whose shape migration 306's saved_reports_repoint_category shares.
         modelBuilder.Entity<TagNameKeyRow>(b =>
         {
             b.HasNoKey();
@@ -2432,6 +2504,17 @@ public sealed class AppDbContext : DbContext
             b.HasNoKey();
             b.Property(x => x.Repointed).HasColumnName("repointed");
             b.Property(x => x.RepointedVisible).HasColumnName("repointed_visible");
+        });
+
+        // Migration 306: saved_reports_hand_over (what a member's removal did to their reports).
+        modelBuilder.Entity<SavedReportsHandOverRow>(b =>
+        {
+            b.HasNoKey();
+            b.Property(x => x.HeirUserId).HasColumnName("heir_user_id");
+            b.Property(x => x.HandedOver).HasColumnName("handed_over");
+            b.Property(x => x.Renamed).HasColumnName("renamed");
+            b.Property(x => x.Deleted).HasColumnName("deleted");
+            b.Property(x => x.Unpinned).HasColumnName("unpinned");
         });
 
         // Table-valued function bindings. EF Core translates each
@@ -2456,6 +2539,10 @@ public sealed class AppDbContext : DbContext
                 .GetMethod(nameof(LedgerWriteLockFn), InternalInstance,
                     types: new[] { typeof(Guid), typeof(int) })!)
             .HasName("fn_ledger_write_lock");
+        modelBuilder
+            .HasDbFunction(typeof(AppDbContext)
+                .GetMethod(nameof(ConstraintsImmediateFn), InternalInstance, types: Type.EmptyTypes)!)
+            .HasName("fn_constraints_immediate");
         modelBuilder
             .HasDbFunction(typeof(AppDbContext)
                 .GetMethod(nameof(LedgerWriteSessionLockFn), InternalInstance,
@@ -2531,6 +2618,13 @@ public sealed class AppDbContext : DbContext
                 .GetMethod(nameof(TradePriceReseed), InternalInstance,
                     types: new[] { typeof(Guid), typeof(Guid), typeof(DateOnly) })!)
             .HasName("fn_trade_price_reseed");
+
+        // Migration 314 — the trade-source prices on days of nothing but dust.
+        modelBuilder
+            .HasDbFunction(typeof(AppDbContext)
+                .GetMethod(nameof(DustTradePriceDays), InternalInstance,
+                    types: new[] { typeof(Guid) })!)
+            .HasName("fn_dust_trade_price_days");
 
         // Migration 240 — the advisory list behind the consistency panel.
         modelBuilder
@@ -2624,7 +2718,7 @@ public sealed class AppDbContext : DbContext
         modelBuilder
             .HasDbFunction(typeof(AppDbContext)
                 .GetMethod(nameof(HoldingsFifoOpenLots), InternalInstance,
-                    types: new[] { typeof(Guid), typeof(Guid), typeof(DateTime), typeof(Guid?) })!)
+                    types: new[] { typeof(Guid), typeof(Guid), typeof(DateTime), typeof(Guid?), typeof(Guid?), typeof(Guid?) })!)
             .HasName("holdings_fifo_open_lots");
         // Migration 282 — the lots behind a cost basis and a realized gain.
         modelBuilder
@@ -2761,6 +2855,25 @@ public sealed class AppDbContext : DbContext
                 .GetMethod(nameof(SavedReportsRepointTag), InternalInstance,
                     types: new[] { typeof(Guid), typeof(Guid), typeof(Guid) })!)
             .HasName("saved_reports_repoint_tag");
+
+        // Migration 306 — see SavedReportsRepointCategory and SavedReportsHandOver below.
+        modelBuilder
+            .HasDbFunction(typeof(AppDbContext)
+                .GetMethod(nameof(SavedReportsRepointCategory), InternalInstance,
+                    types: new[] { typeof(Guid), typeof(Guid), typeof(Guid) })!)
+            .HasName("saved_reports_repoint_category");
+        modelBuilder
+            .HasDbFunction(typeof(AppDbContext)
+                .GetMethod(nameof(SavedReportsHandOver), InternalInstance,
+                    types: new[] { typeof(Guid), typeof(Guid), typeof(Guid) })!)
+            .HasName("saved_reports_hand_over");
+
+        // Migration 308 — see SavedReportsRepointSecurity below.
+        modelBuilder
+            .HasDbFunction(typeof(AppDbContext)
+                .GetMethod(nameof(SavedReportsRepointSecurity), InternalInstance,
+                    types: new[] { typeof(Guid), typeof(Guid), typeof(Guid) })!)
+            .HasName("saved_reports_repoint_security");
     }
 
     // -- Postgres TVF translation anchor ----------------------------------------
@@ -2791,6 +2904,15 @@ public sealed class AppDbContext : DbContext
     /// </summary>
     internal IQueryable<TradePriceCheckRow> TradePriceCheck(Guid ledgerId) =>
         FromExpression(() => TradePriceCheck(ledgerId));
+
+    /// <summary>
+    /// Maps to <c>fn_dust_trade_price_days(p_ledger_id)</c> (migration 314): every
+    /// trade-source price on a day whose executions exist and are all too small to price
+    /// it. The consistency check's second kind of "Prices from trades" finding, which its
+    /// repair removes (ADR-0084 D7).
+    /// </summary>
+    internal IQueryable<DustTradePriceRow> DustTradePriceDays(Guid ledgerId) =>
+        FromExpression(() => DustTradePriceDays(ledgerId));
 
     /// <summary>
     /// Maps to <c>fn_unbacked_price_dates(ledger, security)</c> (migration 241):
@@ -2903,6 +3025,11 @@ public sealed class AppDbContext : DbContext
     /// <paramref name="waitMs"/> as <see cref="LedgerWriteBusyException"/>.</remarks>
     internal IQueryable<LedgerWriteLockRow> LedgerWriteLockFn(Guid ledgerId, int waitMs) =>
         FromExpression(() => LedgerWriteLockFn(ledgerId, waitMs));
+
+    /// <summary>Maps to <c>fn_constraints_immediate()</c> (migration 310): every deferred
+    /// check of this transaction fires now. A dry run's last statement before its rollback.</summary>
+    internal IQueryable<ConstraintsImmediateRow> ConstraintsImmediateFn() =>
+        FromExpression(() => ConstraintsImmediateFn());
 
     /// <summary>
     /// Maps to <c>fn_ledger_write_session_lock(p_ledger_id, p_wait_ms)</c> (migration 275):
@@ -3195,13 +3322,20 @@ public sealed class AppDbContext : DbContext
 
     /// <summary>
     /// Maps to <c>holdings_fifo_open_lots(p_account_id, p_security_id, p_as_of,
-    /// p_exclude_header_id)</c> (migration 256) — the open lots of one
-    /// (HOLDINGS account, security) as of an instant, optionally without one
-    /// header: what was available to a sale being edited. Instant must be UTC.
+    /// p_exclude_header_id, p_before_header_id, p_before_leg_id)</c> (migrations 256, 309,
+    /// 312, 313) — the open lots of one (HOLDINGS account, security) as of an instant,
+    /// optionally without one header; with <paramref name="beforeHeaderId"/>, what the
+    /// position held where that transfer of shares stands in the walk's order, without it
+    /// (the planner's question); with <paramref name="beforeLegId"/>, what it held where
+    /// that sale's leg stands (a sale's preview, its header left out). Ordered by
+    /// <see cref="HoldingsFifoOpenLotRow.Ord"/>, the order a disposal consumes them. Each
+    /// lot's cost is the walk's own (migration 313); a planner of a transfer reads it at 12
+    /// places, <see cref="HoldingsFifoOpenLotRow.LotUnitCost"/>. Instant must be UTC.
     /// </summary>
     internal IQueryable<HoldingsFifoOpenLotRow> HoldingsFifoOpenLots(
-        Guid holdingsAccountId, Guid securityId, DateTime asOf, Guid? excludeHeaderId) =>
-        FromExpression(() => HoldingsFifoOpenLots(holdingsAccountId, securityId, asOf, excludeHeaderId));
+        Guid holdingsAccountId, Guid securityId, DateTime asOf, Guid? excludeHeaderId, Guid? beforeHeaderId,
+        Guid? beforeLegId) =>
+        FromExpression(() => HoldingsFifoOpenLots(holdingsAccountId, securityId, asOf, excludeHeaderId, beforeHeaderId, beforeLegId));
 
     /// <summary>
     /// Maps to <c>holdings_open_lots_as_of(p_ledger_id, p_as_of, p_account_ids)</c>
@@ -3343,14 +3477,48 @@ public sealed class AppDbContext : DbContext
 
     /// <summary>
     /// Maps to <c>saved_reports_repoint_tag(p_ledger_id, p_from_tag_id, p_to_tag_id)</c>
-    /// (migration 263): rewrites <c>spec.tagId</c> on every saved report of
-    /// the ledger that filters on <paramref name="fromTagId"/>, other members' private
-    /// reports included. SECURITY DEFINER, so it checks the caller's owner/editor grant
-    /// on the ledger itself (42501 otherwise) and that both tags are the ledger's (22023).
+    /// (migration 263, on lists since 306): rewrites <paramref name="fromTagId"/> to
+    /// <paramref name="toTagId"/> in <c>spec.tagIds</c> on every saved report of the
+    /// ledger that filters on it, other members' private reports included, each tag then
+    /// listed once. SECURITY DEFINER, so it checks the caller's owner/editor grant on the
+    /// ledger itself (42501 otherwise) and that both tags are the ledger's (22023).
     /// Called by the tag merge only, inside its transaction, between the junction
     /// repoints and the source delete.
     /// </summary>
     internal IQueryable<SavedReportsRepointTagRow> SavedReportsRepointTag(
         Guid ledgerId, Guid fromTagId, Guid toTagId) =>
         FromExpression(() => SavedReportsRepointTag(ledgerId, fromTagId, toTagId));
+
+    /// <summary>
+    /// Maps to <c>saved_reports_repoint_category(p_ledger_id, p_from_category_id,
+    /// p_to_category_id)</c> (migration 306): the tag repoint's twin for
+    /// <c>spec.categoryIds</c>, with the same checks (an owner/editor grant, 42501; two
+    /// different categories of the ledger, 22023) and the same result. Called by the
+    /// category merge only, inside its transaction.
+    /// </summary>
+    internal IQueryable<SavedReportsRepointTagRow> SavedReportsRepointCategory(
+        Guid ledgerId, Guid fromCategoryId, Guid toCategoryId) =>
+        FromExpression(() => SavedReportsRepointCategory(ledgerId, fromCategoryId, toCategoryId));
+
+    /// <summary>
+    /// Maps to <c>saved_reports_repoint_security(p_ledger_id, p_from_security_id,
+    /// p_to_security_id)</c> (migration 308): the category repoint's twin for
+    /// <c>spec.securityIds</c>, with the same checks (an owner/editor grant, 42501; two
+    /// different securities of the ledger, 22023) and the same result. Called by the
+    /// security merge only, inside its transaction.
+    /// </summary>
+    internal IQueryable<SavedReportsRepointTagRow> SavedReportsRepointSecurity(
+        Guid ledgerId, Guid fromSecurityId, Guid toSecurityId) =>
+        FromExpression(() => SavedReportsRepointSecurity(ledgerId, fromSecurityId, toSecurityId));
+
+    /// <summary>
+    /// Maps to <c>saved_reports_hand_over(p_ledger_id, p_member_user_id, p_removed_by)</c>
+    /// (migration 306): a removed member's shared reports pass to the owner who removed
+    /// them (renamed on a clash), their private reports and pins on the ledger go. Not a
+    /// definer and callable by its owner only, the service role: called by the member
+    /// removal, in its transaction, after the grant is deleted (22023 while it is not).
+    /// </summary>
+    internal IQueryable<SavedReportsHandOverRow> SavedReportsHandOver(
+        Guid ledgerId, Guid memberUserId, Guid removedBy) =>
+        FromExpression(() => SavedReportsHandOver(ledgerId, memberUserId, removedBy));
 }

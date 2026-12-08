@@ -26,7 +26,10 @@ import { TagsTab } from '@/routes/ledgers/structure/TagsTab';
 import { TaggedTransactionsPage } from '@/routes/ledgers/structure/TaggedTransactionsPage';
 import { BudgetPage } from './routes/ledgers/BudgetPage';
 import { ReportsPage } from './routes/ledgers/reports/ReportsPage';
-import { ReportView, type ReportSearch } from './routes/ledgers/reports/ReportView';
+import { ReportView } from './routes/ledgers/reports/ReportView';
+import type { ReportSearch } from './routes/ledgers/reports/reportSpec';
+import { readAsOf } from './routes/ledgers/reports/asOf';
+import type { ReportKind, ReportTaxTreatment, ReportTransactionKind } from './types/report';
 import { SecurityDetailPage } from '@/routes/ledgers/SecurityDetailPage';
 import { SettingsPage } from '@/routes/ledgers/settings/SettingsPage';
 import { RemindersPage } from '@/routes/ledgers/reminders/RemindersPage';
@@ -285,11 +288,14 @@ const budgetRoute = createRoute({
 });
 
 // /ledgers/$ledgerId/securities/$securityId — Securities Detail.
-// Hero + recent transactions + recent prices.
+// Hero + tabs: Holdings, Transactions, Prices. `?tab=` names the one showing; absent is
+// Holdings, so the bare path stays the canonical entry.
 const securityDetailRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/securities/$securityId',
     component: SecurityDetailPage,
+    validateSearch: (search: Record<string, unknown>): { tab?: 'transactions' | 'prices' } =>
+        search.tab === 'transactions' || search.tab === 'prices' ? { tab: search.tab } : {},
 });
 
 const registerRoute = createRoute({
@@ -407,64 +413,154 @@ const reportsRoute = createRoute({
 
 // /ledgers/$ledgerId/reports/view — one report. The whole spec is in the
 // search params, because the summary endpoint is a GET and a report someone is
-// reading should be a link they can send. It also makes Back move between
-// questions instead of losing them.
+// reading should be a link they can send. A control's change replaces the
+// history entry rather than adding one, so Back leaves the report rather than
+// stepping through every adjustment made to it.
 const reportViewRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/reports/view',
     component: ReportView,
     validateSearch: (search: Record<string, unknown>): ReportSearch => {
-        const str = (k: string) => (typeof search[k] === 'string' ? (search[k] as string) : undefined);
-        const num = (k: string) => {
-            const raw = search[k];
-            const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
-            return Number.isFinite(n) ? n : undefined;
-        };
-        const bool = (k: string) => {
-            const raw = search[k];
-            if (typeof raw === 'boolean') return raw;
-            if (raw === 'true') return true;
-            if (raw === 'false') return false;
-            return undefined;
-        };
-        // Unknown values are DROPPED rather than passed through. A typo in a
-        // hand-edited URL then falls back to the default instead of reaching
-        // the API as a 400 the page has no way to explain.
-        const oneOf = <T extends string>(k: string, allowed: readonly T[]): T | undefined => {
-            const v = str(k);
-            return v !== undefined && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
-        };
+        // The report this one was opened from (a drill-down's "Open as Transactions
+        // report"), read by the same rules, one level deep: its own `back` is not read.
+        const back = search.back;
         return {
-            measure: oneOf('measure', ['Spending', 'Income', 'Net'] as const),
-            groupBy: oneOf('groupBy', ['Category', 'Account', 'Payee', 'Tag', 'CategoryKind'] as const),
-            bucket: oneOf('bucket', ['None', 'Day', 'Month', 'Quarter', 'Year'] as const),
-            dateMode: oneOf('dateMode', ['Static', 'Sliding'] as const),
-            windowUnit: oneOf('windowUnit', ['Day', 'Month', 'Quarter', 'Year'] as const),
-            windowCount: num('windowCount'),
-            windowAlign: bool('windowAlign'),
-            rollup: bool('rollup'),
-            topN: num('topN'),
-            from: str('from'),
-            to: str('to'),
-            tagId: str('tagId'),
-            // Which report: only `returns` is marked, and no marker is the
-            // aggregation, so an older saved row or link reads as it always did.
-            kind: oneOf('kind', ['returns'] as const),
-            returnsShow: oneOf('returnsShow', ['index', 'gain'] as const),
-            accountId: str('accountId'),
-            includeAccounts: bool('includeAccounts'),
-            // A symbol's shape only, as the server checks it (ADR-0114 D1): one the
-            // ledger no longer holds still reads, and its footnote says so.
-            benchmark: benchmarkSymbol(str('benchmark')),
-            // The table/chart choice (and the bar shape) ride in the URL too;
-            // the Returns view opens as a chart and needs the choice to survive.
-            view: oneOf('view', ['table', 'chart'] as const),
-            chartStack: oneOf('chartStack', ['stacked', 'grouped'] as const),
-            saved: str('saved'),
-            name: str('name'),
+            ...readReportSearch(search),
+            back: back !== null && typeof back === 'object' && !Array.isArray(back)
+                ? readReportSearch(back as Record<string, unknown>)
+                : undefined,
         };
     },
 });
+
+/** Every report's marker; the aggregation has none. */
+const REPORT_KINDS: readonly ReportKind[] = [
+    'returns', 'transactions', 'net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'loan-schedule',
+];
+
+/** Capital gains' tax treatments, as its filter names them. */
+const TAX_TREATMENTS: readonly ReportTaxTreatment[] = ['Taxable', 'TaxDeferred', 'TaxFree', 'Other', 'NotSet'];
+
+/** One report's search as the URL carries it, every value checked (reportViewRoute). */
+function readReportSearch(search: Record<string, unknown>): Omit<ReportSearch, 'back'> {
+    const str = (k: string) => (typeof search[k] === 'string' ? (search[k] as string) : undefined);
+    // Free text the router's own parser may have read as a number or a
+    // boolean (a hand-typed `?text=2024`): it was typed as text.
+    const text = (k: string) => {
+        const raw = search[k];
+        const v = typeof raw === 'string' ? raw
+            : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw)
+            : undefined;
+        return v === undefined || v.trim() === '' ? undefined : v;
+    };
+    // A list filter: an array, or one bare value (a hand-typed
+    // `?accountIds=a`). Its values are strings; a payee whose name is all digits
+    // comes back from the router's parser as a number and is read as the name.
+    // Repeats are dropped, and an empty list is no filter at all.
+    const list = (k: string): string[] | undefined => {
+        const raw = search[k];
+        const items = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
+        const out = [...new Set(items
+            .map((v) => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : ''))
+            .filter((v) => v !== ''))];
+        return out.length > 0 ? out : undefined;
+    };
+    const num = (k: string) => {
+        const raw = search[k];
+        const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+        return Number.isFinite(n) ? n : undefined;
+    };
+    const bool = (k: string) => {
+        const raw = search[k];
+        if (typeof raw === 'boolean') return raw;
+        if (raw === 'true') return true;
+        if (raw === 'false') return false;
+        return undefined;
+    };
+    // Unknown values are DROPPED rather than passed through. A typo in a
+    // hand-edited URL then falls back to the default instead of reaching
+    // the API as a 400 the page has no way to explain.
+    const oneOf = <T extends string>(k: string, allowed: readonly T[]): T | undefined => {
+        const v = str(k);
+        return v !== undefined && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
+    };
+    // A size: an amount filter compares absolute values, so a negative
+    // bound is no bound the server would take.
+    const size = (k: string) => {
+        const n = num(k);
+        return n !== undefined && n >= 0 ? n : undefined;
+    };
+    const kinds = list('kinds')?.filter(
+        (k): k is ReportTransactionKind => k === 'Expense' || k === 'Income' || k === 'Transfer',
+    );
+    const taxTreatments = list('taxTreatments')?.filter((t): t is ReportTaxTreatment =>
+        (TAX_TREATMENTS as readonly string[]).includes(t));
+    const kind = oneOf('kind', REPORT_KINDS);
+    // Returns took one account and "and each account" before it took a list and Show
+    // each account (ADR-0118): an old link's keys read as what they meant, the new
+    // keys winning where both are carried. Only Returns had them.
+    const legacyAccountId = kind === 'returns' ? str('accountId') : undefined;
+    const legacyEach = kind === 'returns' ? bool('includeAccounts') : undefined;
+    return {
+        measure: oneOf('measure', ['Spending', 'Income', 'Net'] as const),
+        groupBy: oneOf('groupBy', ['Category', 'Account', 'Payee', 'Tag', 'CategoryKind'] as const),
+        bucket: oneOf('bucket', ['None', 'Day', 'Month', 'Quarter', 'Year'] as const),
+        dateMode: oneOf('dateMode', ['Static', 'Sliding'] as const),
+        windowUnit: oneOf('windowUnit', ['Day', 'Month', 'Quarter', 'Year'] as const),
+        windowCount: num('windowCount'),
+        windowAlign: bool('windowAlign'),
+        windowComplete: bool('windowComplete'),
+        rollup: bool('rollup'),
+        topN: num('topN'),
+        from: str('from'),
+        to: str('to'),
+        dateBasis: oneOf('dateBasis', ['Posted', 'Tax'] as const),
+        compare: oneOf('compare', ['PreviousPeriod', 'PreviousYear'] as const),
+        accountIds: list('accountIds') ?? (legacyAccountId !== undefined && legacyAccountId !== '' ? [legacyAccountId] : undefined),
+        categoryIds: list('categoryIds'),
+        payees: list('payees'),
+        noPayee: bool('noPayee'),
+        // The tags filter took one tag before it took several: an old link's
+        // `tagId` is the one-tag list it meant.
+        tagIds: list('tagIds') ?? list('tagId'),
+        untagged: bool('untagged'),
+        minAmount: size('minAmount'),
+        maxAmount: size('maxAmount'),
+        text: text('text'),
+        cleared: oneOf('cleared', ['Cleared', 'NotCleared'] as const),
+        sortBy: oneOf('sortBy', [
+            'Group', 'Total', 'Average', 'Percent', 'Change', 'Date', 'Amount', 'Payee',
+        ] as const),
+        sortDir: oneOf('sortDir', ['asc', 'desc'] as const),
+        kinds: kinds !== undefined && kinds.length > 0 ? kinds : undefined,
+        // Which report: every report but the aggregation is marked, and no
+        // marker is the aggregation, so an older saved row or link reads as
+        // it always did. A marker the app does not know is dropped with it.
+        kind,
+        returnsShow: oneOf('returnsShow', ['index', 'gain'] as const),
+        showEachAccount: bool('showEachAccount')
+            ?? (legacyEach !== undefined ? legacyEach && (legacyAccountId === undefined || legacyAccountId === '') : undefined),
+        // The balance, investment and loan reports' own keys (ADR-0118): an as-of
+        // preset or a calendar day, a grouping, the security and tax-treatment
+        // filters, and the loan.
+        asOf: readAsOf(search.asOf),
+        grouping: oneOf('grouping', [
+            'Type', 'Folder', 'Security', 'Account', 'AssetClass', 'Region', 'Vehicle', 'TaxTreatment', 'Category',
+        ] as const),
+        securityIds: list('securityIds'),
+        taxTreatments: taxTreatments !== undefined && taxTreatments.length > 0 ? taxTreatments : undefined,
+        loanAccountId: str('loanAccountId'),
+        // A symbol's shape only, as the server checks it (ADR-0114 D1): one the
+        // ledger no longer holds still reads, and its footnote says so.
+        benchmark: benchmarkSymbol(str('benchmark')),
+        // The table/chart choice (and the bar shape) ride in the URL too;
+        // the Returns view opens as a chart and needs the choice to survive.
+        view: oneOf('view', ['table', 'chart'] as const),
+        chartStack: oneOf('chartStack', ['stacked', 'grouped'] as const),
+        saved: str('saved'),
+        name: str('name'),
+    };
+}
 
 const routeTree = rootRoute.addChildren([
     loginRoute,

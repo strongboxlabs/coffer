@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Db;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Db.Repositories;
+using Coffer.Api.Errors;
 using Coffer.Api.Ingest.Ofx;
 using Coffer.Api.Sync.SimpleFin;
 using Coffer.Domain.Annotations;
@@ -325,6 +327,9 @@ public sealed class IngestOrchestrator
         // Promote-on-clear events captured for the sync_run audit
         // log; flushed in the closing SaveChanges.
         var promotions = new List<(Guid HeaderId, decimal Was, decimal Became)>();
+        // Each promotion as the balance guard is told it (ADR-0119), and the new rows' count.
+        var promoteDeclarations = new List<(Guid HeaderId, Guid SyncedAccountId, decimal BankAmount, Guid? OriginatingAccountId)>();
+        var inserted = 0;
         var totalFetched = pullResult.Accounts.Sum(a => a.Transactions.Count);
 
         var mappedByExternalId = mappedAccountsForWindow
@@ -481,6 +486,9 @@ public sealed class IngestOrchestrator
                     //   (T, T)  re-sync of a still-pending row. No-op.
                     if (existing.IsPending && !t.Pending)
                     {
+                        // What the balance guard holds the promotion to: the bank's figure
+                        // for the synced account, against the row as the lock finds it.
+                        promoteDeclarations.Add((existing.Id, ledgerAccountId, t.Amount, existing.OriginatingAccountId));
                         existing.IsPending = false;
                         var promoted = await PromoteClearedAsync(
                                 existing, ledgerAccountId, t.Amount,
@@ -496,23 +504,9 @@ public sealed class IngestOrchestrator
 
                 // New external_id — insert one txn_header + a
                 // symmetric posting (ADR-0019) on the mapped account
-                // ↔ Uncategorized.
-                try
-                {
-                    uncategorizedAccountId ??= await EnsureUncategorizedAsync(
-                        ledgerId, cancellationToken).ConfigureAwait(false);
-                }
-                catch (LedgerWriteBusyException)
-                {
-                    await CloseRunAsBusyAsync(run).ConfigureAwait(false);
-                    return IngestPullOutcome.Fail(IngestFailureReason.LedgerBusy);
-                }
-                catch (Exception ex)
-                {
-                    // Its save flushes what the run has tracked, as the final save does.
-                    await CloseRunAsFailedToSaveAsync(run, ex, PullSaveFailedDetail(ex)).ConfigureAwait(false);
-                    throw;
-                }
+                // ↔ Uncategorized, which the run's own save writes with them.
+                uncategorizedAccountId ??= await EnsureUncategorizedAsync(
+                    ledgerId, cancellationToken).ConfigureAwait(false);
 
                 // ADR-0031 Phase 3c: classifier hints. The orchestrator
                 // stays on the bank-shape insert (cash-flow → Uncategorized)
@@ -555,9 +549,7 @@ public sealed class IngestOrchestrator
                 // sees something in the register's Payee column.
                 header.Payee = t.Payee ?? t.Description;
                 header.PostedAt = t.PostedAt;
-                // NOT NULL since mig 189: feeds often omit a transacted date, and
-                // "no distinct tax date" is stored as the posted date.
-                header.TransactedAt = t.TransactedAt ?? t.PostedAt;
+                header.TransactedAt = FeedTaxDate(t);
                 header.IsPending = t.Pending;
                 header.NeedsReview = true;
                 header.IngestActionHint = t.Action;
@@ -578,6 +570,7 @@ public sealed class IngestOrchestrator
                 // anything we don't currently model.
                 header.ProviderRawPayload = t.RawProviderPayload;
                 _db.TxnHeaders.Add(header);
+                inserted++;
                 await AddIngestedLegsAsync(
                         header, ledgerAccountId, uncategorizedAccountId.Value, t.Amount, accountCurrency,
                         t.Payee is not null ? t.Description : null, cancellationToken)
@@ -589,19 +582,11 @@ public sealed class IngestOrchestrator
             await AnnotationWriter.ApplyManyAsync(_db, backfillWrites, cancellationToken).ConfigureAwait(false);
         }
 
-        // Stamp last_synced_at + clear any prior needs_reauth /
-        // error status now that we have a clean round trip.
-        // connection.last_synced_at is the LAST ATTEMPT timestamp
-        // (display only); the per-account watermark below drives
-        // the next sync's start-date math.
+        // The connection's last_synced_at and its status are stamped with the run's save,
+        // below, in its transaction: "active, synced just now" says what the run saved, so a
+        // save the lock or the guard refuses leaves them as they were (display only; the
+        // per-account watermark drives the next sync's start-date math).
         var nowUtc = _clock.GetUtcNow().UtcDateTime;
-        await _db.FeedConnections
-            .Where(c => c.Id == connectionId)
-            .ExecuteUpdateAsync(s => s
-                .SetProperty(c => c.LastSyncedAt, nowUtc)
-                .SetProperty(c => c.Status, "active"),
-                cancellationToken)
-            .ConfigureAwait(false);
 
         // Slice 2c.5: advance the per-account watermark only for
         // accounts that were mapped AT this sync's read time AND
@@ -677,6 +662,15 @@ public sealed class IngestOrchestrator
         {
             await using (write)
             {
+                // Each promotion takes the bank's figure, the new rows arrive, and nothing
+                // else moves (ADR-0119). Opened before the save that writes what the run
+                // tracked, so its before-image is the store as the lock finds it.
+                var effect = BalanceEffect.Inserts(inserted);
+                foreach (var p in promoteDeclarations)
+                    effect += BalanceEffect.Replace(p.HeaderId, new PromoteRule(p.SyncedAccountId, p.BankAmount, p.OriginatingAccountId));
+                var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.PromoteOnClear, effect, cancellationToken)
+                    .ConfigureAwait(false);
+
                 if (advanceForAccountIds.Length > 0)
                 {
                     await _db.Accounts
@@ -686,8 +680,17 @@ public sealed class IngestOrchestrator
                             cancellationToken)
                         .ConfigureAwait(false);
                 }
+                // A clean round trip, saved: clears a prior needs_reauth or error status.
+                await _db.FeedConnections
+                    .Where(c => c.Id == connectionId)
+                    .ExecuteUpdateAsync(s => s
+                        .SetProperty(c => c.LastSyncedAt, nowUtc)
+                        .SetProperty(c => c.Status, "active"),
+                        cancellationToken)
+                    .ConfigureAwait(false);
 
                 await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
                 await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
         }
@@ -697,6 +700,14 @@ public sealed class IngestOrchestrator
             // tracked unless dropped here, and the scheduler saves its own bookkeeping on
             // this context next.
             await CloseRunAsFailedToSaveAsync(run, ex, PullSaveFailedDetail(ex)).ConfigureAwait(false);
+            if (BalanceGuardExceptionHandler.RefusalIn(ex) is not null)
+            {
+                // A refusal is a defect: logged once with its cells, shown on the connection,
+                // and returned, so it fails this connection only (ADR-0119 D4).
+                BalanceGuardExceptionHandler.Log(_logger, ex);
+                await MarkConnectionRefusedAsync(connectionId).ConfigureAwait(false);
+                return IngestPullOutcome.Fail(IngestFailureReason.SaveRefused);
+            }
             throw;
         }
 
@@ -1025,8 +1036,7 @@ public sealed class IngestOrchestrator
             header.LedgerOperationId = run.Id;
             header.Payee = t.Payee ?? t.Description;
             header.PostedAt = t.PostedAt;
-            // NOT NULL since mig 189 — see the pull path above.
-            header.TransactedAt = t.TransactedAt ?? t.PostedAt;
+            header.TransactedAt = FeedTaxDate(t);
             header.IsPending = false;                       // OFX statements are post-clear
             header.NeedsReview = true;
             header.IngestActionHint = t.Action;
@@ -1091,7 +1101,12 @@ public sealed class IngestOrchestrator
         // run as failed and reaches the caller as the busy refusal (a 422).
         await using (var write = await _db.BeginLedgerWriteAsync(context.LedgerId, cancellationToken).ConfigureAwait(false))
         {
+            // The import's new rows arrive and nothing that exists moves (ADR-0119).
+            var guard = await _db.BeginBalanceGuardAsync(write, context.LedgerId, BalanceWriter.Create,
+                    BalanceEffect.Inserts(transactionsForReview), cancellationToken)
+                .ConfigureAwait(false);
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -1315,13 +1330,23 @@ public sealed class IngestOrchestrator
     /// shared with the Moneydance importer (<see cref="UncategorizedCategory"/>),
     /// which lands MD's blank-named category on the same row.
     /// </summary>
-    /// <remarks>Its save flushes everything the run has tracked so far (a promoted row's
-    /// amounts among them), so it can recompute balances: it runs in a transaction that
-    /// takes the ledger's write lock first, and a lock held past the wait throws
-    /// <see cref="LedgerWriteBusyException"/> with nothing saved.</remarks>
+    /// <remarks>It saves nothing (ADR-0119): the row is added to what the run tracks, and
+    /// the run's own save, under the ledger write lock and the balance guard, writes it with
+    /// the rows that land on it. A save here would flush the run's tracked promotions and
+    /// new rows outside the guard. Asked twice in one run, it returns the row it added.</remarks>
     private async Task<Guid> EnsureUncategorizedAsync(
         Guid ledgerId, CancellationToken cancellationToken)
     {
+        var tracked = _db.ChangeTracker.Entries<AccountRow>()
+            .Where(e => e.State == EntityState.Added
+                        && e.Entity.LedgerId == ledgerId
+                        && e.Entity.IsSystem
+                        && e.Entity.AccountType == UncategorizedCategory.AccountType
+                        && e.Entity.Name == UncategorizedCategory.Name)
+            .Select(e => (Guid?)e.Entity.Id)
+            .FirstOrDefault();
+        if (tracked is { } added) return added;
+
         var existing = await _db.Accounts
             .AsNoTracking()
             .Where(a => a.LedgerId == ledgerId
@@ -1351,10 +1376,6 @@ public sealed class IngestOrchestrator
             IsSystem = true,
         };
         _db.Accounts.Add(inserted);
-        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
-            .ConfigureAwait(false);
-        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return inserted.Id;
     }
 
@@ -1410,6 +1431,20 @@ public sealed class IngestOrchestrator
         failure is OperationCanceledException ? ImportCancelledDetail : ImportSaveFailedDetail;
 
     /// <summary>
+    /// The tax date an ingested row stores (ADR-0116): the feed's date only when it
+    /// falls on another UTC calendar day than the posted date, otherwise NULL (not
+    /// entered). Applied here, once, for every feed and both write paths, so a new
+    /// row and a row upgraded by migration 305 of the same shape store the same
+    /// thing; a feed's same-day date is its copy of the posted date, not an entry.
+    /// The feed's raw value stays in <c>provider_raw_payload</c>.
+    /// </summary>
+    internal static DateTime? FeedTaxDate(IngestedTransaction t) =>
+        t.TransactedAt is { } transacted
+        && HeaderDates.UtcDay(transacted) != HeaderDates.UtcDay(t.PostedAt)
+            ? transacted
+            : null;
+
+    /// <summary>
     /// Close <paramref name="run"/> as failed with <paramref name="detail"/> because a save of
     /// what it fetched or read threw <paramref name="failure"/>, other than the busy refusal
     /// (on a file import, anything after its run row was saved, a cancellation among them),
@@ -1447,6 +1482,25 @@ public sealed class IngestOrchestrator
         _logger.LogError(failure,
             "Ingest run {RunId} on ledger {LedgerId} failed before its save committed; nothing it fetched or read was saved.",
             run.Id, run.LedgerId);
+    }
+
+    /// <summary>Show a pull the balance guard refused on its connection: <c>error</c>, which
+    /// the settings and the home screen show, until a sync saves (ADR-0119 D4). Its
+    /// last_synced_at stays the last save's. A failure to mark it is logged, never thrown,
+    /// so the refusal is what the caller answers.</summary>
+    private async Task MarkConnectionRefusedAsync(Guid connectionId)
+    {
+        try
+        {
+            await _db.FeedConnections
+                .Where(c => c.Id == connectionId)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Status, "error"), CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception markFailure)
+        {
+            _logger.LogError(markFailure, "Feed connection {ConnectionId} could not be marked as failed after a refused save.", connectionId);
+        }
     }
 
     /// <summary>Detach every entry the context holds to be written, the run row's among
@@ -1665,6 +1719,22 @@ public sealed class IngestOrchestrator
                 }
             }
             sideMemo = first.Leg.LegMemo;
+        }
+        else if (legs.Any(l => l.Leg.SecurityId is not null && l.Leg.Quantity is not null))
+        {
+            // A row with a holdings leg (an investment line, which no feed row lands as) is
+            // never rewritten here: the bank's figure is cash, not a basis. Held for review
+            // with the figure, as a split that does not add up is (ADR-0119).
+            var synced = side[0];
+            was = synced.Leg.Amount;
+            amount = was;
+            (_, rounded) = IngestAmounts.Fit(bankAmount, synced.CurrencyCode);
+            if (header.IsMergedInto is null && !header.IsHidden)
+            {
+                header.HoldForClearedFigure(bankAmount, byMatch: false);
+                heldForFigure = true;
+            }
+            sideMemo = synced.Leg.LegMemo;
         }
         else
         {

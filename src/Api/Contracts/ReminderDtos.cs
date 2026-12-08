@@ -150,6 +150,11 @@ public sealed class FireBankReminderRequest
     public string? CheckNumber { get; init; }
     public DateOnly? PostedDate { get; init; }
 
+    /// <summary>The occurrence's tax date as entered, with the bank create's
+    /// meaning (<see cref="CreateTransactionRequest.TransactedAt"/>): null or
+    /// omitted = not entered, stored NULL; any value is stored as sent.</summary>
+    public DateTime? TransactedAt { get; init; }
+
     /// <summary>The occurrence's memo and tags, as on a bank create
     /// (<see cref="CreateTransactionRequest.Notes"/>), written from
     /// <see cref="SourceAccountId"/>.</summary>

@@ -86,10 +86,10 @@ BEGIN
     INSERT INTO accounts (id, ledger_id, name, account_type, category_kind) VALUES
         (v_cat, v_ledger, 'category', 'category', 'expense'),
         (v_o_cat, v_other, 'category', 'category', 'expense');
-    INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, transacted_at, created_at,
+    INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, created_at,
                              originating_account_id) VALUES
-        (v_header,   v_ledger, 'manual', 'payee', v_day, v_day, v_day, v_bank),
-        (v_o_header, v_other,  'manual', 'payee', v_day, v_day, v_day, v_o_bank);
+        (v_header,   v_ledger, 'manual', 'payee', v_day, v_day, v_bank),
+        (v_o_header, v_other,  'manual', 'payee', v_day, v_day, v_o_bank);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount) VALUES
         (v_leg_bank, v_header, v_ledger, v_bank, 0, -10),
         (v_leg_cat,  v_header, v_ledger, v_cat,  0,  10),

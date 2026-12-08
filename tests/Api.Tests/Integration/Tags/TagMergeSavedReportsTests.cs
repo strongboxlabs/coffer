@@ -61,8 +61,8 @@ public sealed class TagMergeSavedReportsTests : DatabaseTest
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var echo = await response.Content.ReadFromJsonAsync<MergeTagResponse>();
-        // The editor's own report and the two shared ones; the four private reports of
-        // X and Y are repointed but not counted.
+        // The editor's own report and the shared ones; the private reports of X and Y are
+        // repointed but not counted.
         Assert.Equal(1 + w.SharedOnS.Count, echo!.SavedReportsRepointed);
         Assert.Equal(1, echo.TransactionsRepointed);
         w.AssertRepointedOnly(before, await w.ReportsAsync(Db));
@@ -82,17 +82,21 @@ public sealed class TagMergeSavedReportsTests : DatabaseTest
             Assert.Equal(HttpStatusCode.OK, merged.StatusCode);
         }
 
-        // Every report that was on S, each read and run by its own owner.
+        // Every report that was on S, each read and run by its own owner, with the tags its
+        // saved spec now lists (T, and the other tag beside it where it had one, which
+        // tags nothing here).
         foreach (var reportId in w.OnS)
         {
             using var member = await ClientForAsync(factory, w.OwnerOf[reportId]);
             var report = await member.GetFromJsonAsync<JsonElement>(
                 $"/api/ledgers/{w.A.LedgerId}/reports/saved/{reportId}");
-            var tagId = report.GetProperty("spec").GetProperty("tagId").GetString();
-            Assert.Equal(w.T.ToString(), tagId);
+            var tagIds = report.GetProperty("spec").GetProperty("tagIds").EnumerateArray()
+                .Select(e => e.GetString()!).ToList();
+            Assert.Equal(w.TagsAfterMerge[reportId].Select(g => g.ToString()), tagIds);
 
             var summary = await member.GetFromJsonAsync<JsonElement>(
-                $"/api/ledgers/{w.A.LedgerId}/reports/summary?measure=Spending&groupBy=Category&tagId={tagId}");
+                $"/api/ledgers/{w.A.LedgerId}/reports/summary?measure=Spending&groupBy=Category&bucket=None&dateMode=Static"
+                + string.Concat(tagIds.Select(id => $"&tagIds={id}")));
             Assert.Equal(OnSAmount + OnTAmount, summary.GetProperty("total").GetDecimal());
         }
     }

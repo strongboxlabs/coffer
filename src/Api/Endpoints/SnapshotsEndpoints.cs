@@ -264,6 +264,12 @@ public static class SnapshotsEndpoints
             LedgerSnapshotsRepository.RestoreOutcome.PayloadCorrupt =>
                 BusinessError.Problem(BusinessError.Codes.SnapshotPayloadCorrupt,
                     "Snapshot payload could not be decoded; the snapshot may be from a different format version."),
+            // A defect, never the request's fault: a 500 with its own code (ADR-0119).
+            LedgerSnapshotsRepository.RestoreOutcome.DigestMismatch => Results.Problem(
+                title: "Not restored",
+                detail: "This restore was not applied: the restored ledger did not match the snapshot. Nothing was changed.",
+                statusCode: StatusCodes.Status500InternalServerError,
+                extensions: new Dictionary<string, object?> { ["code"] = BusinessError.Codes.SnapshotRestoreRefused }),
             _ => Results.Problem("Unexpected snapshot restore outcome.", statusCode: 500),
         };
     }

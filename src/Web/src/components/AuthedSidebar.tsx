@@ -144,7 +144,10 @@ export function AuthedSidebar() {
     useEffect(() => {
         if (routeLedgerId) setLastLedgerId(routeLedgerId);
     }, [routeLedgerId]);
-    const ledgerId = routeLedgerId ?? lastLedgerId ?? ledgersQuery.data?.[0]?.id;
+    // The last ledger viewed only while the list still offers it: one the reader deleted,
+    // or removed themselves from, is not theirs to open, and the rail moves on past it.
+    const remembered = ledgersQuery.data?.some((l) => l.id === lastLedgerId) ? lastLedgerId : undefined;
+    const ledgerId = routeLedgerId ?? remembered ?? ledgersQuery.data?.[0]?.id;
 
     // One fetch for all three indicators in this rail, shared with the ones on the
     // Manage ledgers page and the Notifications tab (FU-049). React Query serves every
@@ -230,6 +233,9 @@ export function AuthedSidebar() {
     // the rail's shape is.
     const [reportsOpen, toggleReportsOpen] = usePersistedDisclosure('coffer.sidebar.reportsOpen', false);
     const hasPins = useHasReportPins(ledgerId);
+    // The Reports destination: where focus goes when the last pin is unpinned
+    // from the rail and the pinned list goes with it (ADR-0023 §L).
+    const reportsLinkRef = useRef<HTMLAnchorElement | null>(null);
     const accountsQuery = useQuery({
         // The same cache the bank register reads (includeInactive: true).
         queryKey: ['accounts', ledgerId, { includeInactive: true }],
@@ -596,7 +602,7 @@ export function AuthedSidebar() {
                             return (
                                 <Fragment key={d.label}>
                                 <div className={isReports && hasPins ? 'relative' : undefined}>
-                                <SidebarNavLink asChild active={active}>
+                                <SidebarNavLink asChild active={active} ref={isReports ? reportsLinkRef : undefined}>
                                     {/* Exact, because the router's own "active" is a prefix match: the
                                         Overview's path begins every other page in the ledger and
                                         /accounts begins every register, so each would be announced as
@@ -643,7 +649,7 @@ export function AuthedSidebar() {
                                     the last item — which reads as pinned
                                     reports being a settings thing. */}
                                 {isReports && reportsOpen ? (
-                                    <PinnedReportsGroup ledgerId={ledgerId} pathname={pathname} />
+                                    <PinnedReportsGroup ledgerId={ledgerId} pathname={pathname} homeRef={reportsLinkRef} />
                                 ) : null}
                                 </Fragment>
                             );

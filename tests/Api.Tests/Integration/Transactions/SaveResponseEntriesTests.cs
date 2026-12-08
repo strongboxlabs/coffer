@@ -151,7 +151,6 @@ public sealed class SaveResponseEntriesTests : DatabaseTest
             header.ProviderKey = "qif";
             header.Payee = "Payee Feed";
             header.PostedAt = on;
-            header.TransactedAt = on;
             header.NeedsReview = true;
             db.TxnHeaders.Add(header);
             db.TxnLegs.AddRange(

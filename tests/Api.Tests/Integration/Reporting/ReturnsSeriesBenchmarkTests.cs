@@ -60,7 +60,7 @@ public sealed class ReturnsSeriesBenchmarkTests : DatabaseTest
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
-            ledger.LedgerId, accountId, includeAccounts, from, to, ReportTimeBucket.Month, Later,
+            ledger.LedgerId, accountId is { } one ? [one] : null, includeAccounts, from, to, ReportTimeBucket.Month, Later,
             benchmark: benchmark);
     }
 
@@ -484,12 +484,12 @@ public sealed class ReturnsSeriesBenchmarkTests : DatabaseTest
         var june = Assert.Single(drawn.Series).Points.Single(p => p.PeriodEnd.Month == 6 && p.PeriodEnd.Year == 2024);
         Assert.Equal(100.0 * BenchmarkSeed.Growth(stored, FundedOn, D(2024, 6, 30)), june.Benchmark!.Value, 9);
 
-        var notInLedger = await Assert.ThrowsAsync<ArgumentException>(
+        var notInLedger = await Assert.ThrowsAsync<McpRefusalException>(
             () => InvestmentTools.ReturnsSeries(repo, ledger.LedgerId, benchmark: "VT"));
         Assert.StartsWith("benchmark-not-in-ledger: ", notInLedger.Message, StringComparison.Ordinal);
         Assert.Contains("BMK", notInLedger.Message, StringComparison.Ordinal);
 
-        var invalid = await Assert.ThrowsAsync<ArgumentException>(
+        var invalid = await Assert.ThrowsAsync<McpRefusalException>(
             () => InvestmentTools.ReturnsSeries(repo, ledger.LedgerId, benchmark: "bmk"));
         Assert.StartsWith("benchmark-symbol-invalid: ", invalid.Message, StringComparison.Ordinal);
     }

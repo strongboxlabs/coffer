@@ -63,6 +63,7 @@ internal sealed class TradePriceSeedStep
                        'trade'
                 FROM txn_legs l
                 JOIN live_txn_headers h ON h.id = l.header_id
+                JOIN securities s ON s.id = l.security_id
                 CROSS JOIN LATERAL fn_trade_currency(l.account_id) c
                 WHERE h.ledger_id = @ledgerId
                   AND l.security_id IS NOT NULL
@@ -71,8 +72,14 @@ internal sealed class TradePriceSeedStep
                   -- a header that is no template, not hidden and not merged into another.
                   AND h.is_hidden = FALSE
                   AND h.is_merged_into IS NULL
+                  -- An imported price is derived by division, so it must be precise at the
+                  -- resolutions its figures were recorded at (migration 314): the
+                  -- security's share_decimals and the minor units of the brokerage's
+                  -- currency (the importer scales the amount by the brokerage).
                   AND fn_leg_prices_a_day(l.quantity, l.unit_price, h.action,
-                                          h.provider_raw_payload->>'qif_invst_action')
+                                          h.provider_raw_payload->>'qif_invst_action',
+                                          h.import_source, s.share_decimals,
+                                          currency_minor_units(c.currency_code))
                 -- Without the last two columns a header carrying several security legs
                 -- ties on seq and Postgres picks arbitrarily, so the importer could seed
                 -- a price the checker would never derive.

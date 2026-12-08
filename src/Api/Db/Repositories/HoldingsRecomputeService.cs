@@ -49,6 +49,32 @@ public sealed class HoldingsRecomputeService
         IEnumerable<(Guid AccountId, Guid SecurityId)> affected,
         CancellationToken cancellationToken = default)
     {
+        // Inside a deferring scope the positions are collected and recomputed once at its end.
+        if (_db.DeferredRecompute is { } deferred)
+        {
+            deferred.AddHoldings(affected);
+            return;
+        }
+        await RecomputeNowAsync(affected, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Make sure the holdings row of a position exists, inside a deferring scope too: the
+    /// recompute creates a position's row on its first trade, and a write that binds lots to it
+    /// reads it. Recomputes the position now when the row is missing; nothing when it is there.
+    /// </summary>
+    internal async Task EnsureHoldingAsync(Guid accountId, Guid securityId, CancellationToken cancellationToken)
+    {
+        if (await _db.Holdings.AsNoTracking()
+                .AnyAsync(h => h.AccountId == accountId && h.SecurityId == securityId, cancellationToken)
+                .ConfigureAwait(false))
+            return;
+        await RecomputeNowAsync([(accountId, securityId)], cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async Task RecomputeNowAsync(
+        IEnumerable<(Guid AccountId, Guid SecurityId)> affected, CancellationToken cancellationToken)
+    {
         var deduped = affected.Distinct().ToList();
 
         foreach (var (accountId, securityId) in deduped)

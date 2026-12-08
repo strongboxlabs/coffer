@@ -1,7 +1,7 @@
 # 0083 — Multi-user: role enforcement, per-ledger sharing, invite links, ledger lifecycle
 
 * Status: Accepted — **fully shipped in 0.34.0**, including the members UI (`MembersPanel`) and invite links (`InvitesEndpoints`, `InvitesRepository`, the `invites` table, `InviteLinkModal`, `InvitePage`).
-* Amended by: [ADR-0105](0105-a-cookie-alone-is-not-enough.md) (disable revokes everything held; an invite needs its issuer's authority at redemption; setup completes once); [ADR-0108](0108-memo-and-tags-per-side.md) (a tag merge's saved-report repoint checks ledger access itself); [ADR-0006](0006-simplefin-over-plaid.md) (renaming a bank connection is the owner's, at the API only); [ADR-0114](0114-benchmarks-and-currency-conversion.md) (2026-11-14: binding a SimpleFIN account in another currency than the Coffer account's is refused)
+* Amended by: [ADR-0105](0105-a-cookie-alone-is-not-enough.md) (disable revokes everything held; an invite needs its issuer's authority at redemption; setup completes once); [ADR-0108](0108-memo-and-tags-per-side.md) (a tag merge's saved-report repoint checks ledger access itself); [ADR-0006](0006-simplefin-over-plaid.md) (renaming a bank connection is the owner's, at the API only); [ADR-0114](0114-benchmarks-and-currency-conversion.md) (2026-11-14: binding a SimpleFIN account in another currency than the Coffer account's is refused); [ADR-0104](0104-reports-are-a-place-you-go.md) (2026-11-25: a category merge's saved-report repoint is a second writing definer; a removed member's saved reports pass to an owner, as the Members tab says before the removal, and again after a snapshot restore brings them back); 2026-11-25, settled by Claude (an owner removing themselves is told what they lose, and the app then leaves the ledger as it leaves a deleted one, asking nothing more of it and keeping nothing of it)
 * Date: 2026-07-23
 * Related: ADR-0013 (WebAuthn auth + bootstrap ceremony — invites generalize its
   token), ADR-0020 (multi-ledger RLS + the owner/editor/viewer role matrix this
@@ -247,6 +247,53 @@ beside D2's policies, so it has to follow any change to the write-role predicate
 `RlsCatalogTests` lists it as the only writing definer, which must not be executable by
 PUBLIC, and `SavedReportsRepointTagTests` holds the grant check, including a caller with
 no owner or editor grant on the ledger, who is refused and changes nothing.
+
+*(Amended 2026-11-25, [ADR-0104](0104-reports-are-a-place-you-go.md) D3.)* There are two
+writing definers now. A category merge repoints saved reports' category filters through
+`saved_reports_repoint_category` (migration 306), the tag repoint's twin with the same grant
+and same-ledger checks, and `RlsCatalogTests` lists both. `CategoryMergeSavedReportsTests`
+holds its checks as the tag repoint's tests hold theirs.
+
+## Amendment, 2026-11-25 — a removed member's saved reports pass to an owner (ADR-0104)
+
+Only a saved report's owner may write it, so a member removed from a ledger left their
+shared reports readable by everyone and writable by no one. Removing a member now hands
+their reports over in the removal's own transaction (`saved_reports_hand_over`, migration
+306; [ADR-0104](0104-reports-are-a-place-you-go.md) D3, amended the same day): the shared
+ones pass to the owner who removed them, or, when an owner removes themselves, to the
+ledger's longest-standing other human owner, never the system identity; the private ones and
+the member's pins on the ledger are deleted. The function is not a definer: the removal runs
+on the service role, which owns it and bypasses RLS, and no role a request runs as may
+execute it. It refuses while the member still holds a grant, so it cannot move a current
+member's reports, and a removal whose hand-over fails leaves the member in place. A ledger
+snapshot carries the reports and pins but not the grants, so restoring one taken before a
+removal brings the member's reports and pins back under no grant; the restore's fix-up hands
+them over again, to the ledger's longest-standing human owner
+([ADR-0037](0037-snapshots-and-backups.md), amended the same day).
+
+The Members tab says what a removal does to the member's reports before it is done. Removing
+someone else, its confirmation adds to "They lose access to this ledger. You can invite them
+back later." the sentence "Their shared reports pass to you, renamed where you already have a
+report of that name, and their private reports and their pins are deleted." Removing oneself
+is the next amendment.
+
+## Amendment, 2026-11-25 — removing oneself (settled by Claude)
+
+An owner may remove themselves while another human owner remains (D4). The Members tab tells
+them what that does in the second person: "Remove yourself from this ledger?", then "You lose
+access to this ledger. Another owner can invite you back later. Your shared reports pass to
+the ledger’s longest-standing other owner, renamed where that owner already has a report of
+that name, and your private reports and your pins are deleted." Once the removal succeeds,
+the app leaves the ledger the way it leaves a deleted one (`useLeaveLedger`): it takes the
+ledger off the ledger list it holds, so nothing offers it at any moment, and lands on Manage
+ledgers. Nothing on screen reads the ledger on the way out, so the app sends no read of it,
+which the server would refuse. Once the list shows, the app clears its cache and mounts the
+signed-in shell afresh (`ShellRemount`), so nothing of the ledger is kept (going Back to one
+of its pages asks the server, which refuses, and draws nothing of it) and the rail and the
+list read anew what the ledger fed: the list, and which ledger needs attention, so no dot
+stays lit for a ledger the reader can no longer open. The sidebar uses the last ledger viewed
+only while the list still offers it, so it moves to a ledger the reader can still open
+([ADR-0090](0090-ledger-management-entry.md), amended the same day).
 
 ## Amendment, 2026-11-06 — renaming a bank connection is the owner's (ADR-0006)
 

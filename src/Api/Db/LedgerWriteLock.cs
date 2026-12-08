@@ -85,7 +85,7 @@ public static class LedgerWriteLock
             if (IsBusy(e)) throw new LedgerWriteBusyException(ledgerId, e);
             throw;
         }
-        return new LedgerWriteScope(owned);
+        return new LedgerWriteScope(db, owned);
     }
 
     /// <summary>
@@ -153,11 +153,13 @@ public static class LedgerWriteLock
 /// (<see cref="LedgerWriteLock.BeginLedgerWriteAsync"/>).</summary>
 public sealed class LedgerWriteScope : IAsyncDisposable
 {
+    private readonly AppDbContext _db;
     private IDbContextTransaction? _owned;
     private readonly bool _ownsTransaction;
 
-    internal LedgerWriteScope(IDbContextTransaction? owned)
+    internal LedgerWriteScope(AppDbContext db, IDbContextTransaction? owned)
     {
+        _db = db;
         _owned = owned;
         _ownsTransaction = owned is not null;
     }
@@ -167,15 +169,27 @@ public sealed class LedgerWriteScope : IAsyncDisposable
 
     /// <summary>Commit the transaction the lock opened, which releases the lock; inside a
     /// caller's transaction, nothing (the lock ends with that transaction).</summary>
-    public Task CommitAsync(CancellationToken cancellationToken = default) =>
-        _owned?.CommitAsync(cancellationToken) ?? Task.CompletedTask;
+    /// <exception cref="InvalidOperationException">A balance guard is open on the
+    /// transaction and has not verified the write (ADR-0119): nothing is committed.</exception>
+    public async Task CommitAsync(CancellationToken cancellationToken = default)
+    {
+        if (_owned is null) return;
+        if (_db.ActiveBalanceGuard is { Verified: false } guard)
+            throw new InvalidOperationException(
+                $"The {guard.Writer} writer's balance guard was not verified before its commit.");
+        await _owned.CommitAsync(cancellationToken).ConfigureAwait(false);
+        _db.ActiveBalanceGuard = null;
+    }
 
     /// <summary>Dispose the transaction the lock opened, rolling it back unless it was
-    /// committed; inside a caller's transaction, nothing.</summary>
+    /// committed, and end the balance guard open on it; inside a caller's transaction,
+    /// nothing.</summary>
     public async ValueTask DisposeAsync()
     {
         var owned = Interlocked.Exchange(ref _owned, null);
-        if (owned is not null) await owned.DisposeAsync().ConfigureAwait(false);
+        if (owned is null) return;
+        _db.ActiveBalanceGuard = null;
+        await owned.DisposeAsync().ConfigureAwait(false);
     }
 }
 

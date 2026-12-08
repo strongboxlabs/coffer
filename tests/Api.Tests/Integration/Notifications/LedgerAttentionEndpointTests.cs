@@ -76,34 +76,20 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
     /// resolves it, correctly, and the test is left asserting against an arrangement it
     /// did not make.</para>
     ///
-    /// <para>Clearing FIRST and racing it would only move the problem. Waiting for the
-    /// row the pass writes is the signal that it has finished; afterwards the ledger is
-    /// inside the 12h cadence window, so nothing publishes again for the rest of the
-    /// test.</para>
+    /// <para>Clearing FIRST and racing it would only move the problem. The wait is for the
+    /// tick itself to end (<see cref="ApiFactory.WaitForBootPassAsync"/>); afterwards the
+    /// next tick is 15 minutes away (<c>SchedulerService.TickInterval</c>), so nothing
+    /// publishes again for the rest of the test. The 12h cadence window does not protect
+    /// it: clearing the ledger's events removes its verdict events too, which makes the
+    /// ledger due again on the next tick.</para>
     ///
     /// <para>The alternative — dating fixtures in the future so the live event cannot
     /// outrank them — passes today and rots on a fixed date, silently, which is worse
     /// than a slow test.</para>
     /// </remarks>
-    private async Task ResetEventsAsync(params SyntheticLedger[] ledgers)
+    private async Task ResetEventsAsync(ApiFactory factory, params SyntheticLedger[] ledgers)
     {
-        foreach (var ledger in ledgers)
-        {
-            var settled = false;
-            for (var attempt = 0; attempt < 100 && !settled; attempt++)
-            {
-                await using (var svc = Db.NewServiceDbContext())
-                {
-                    settled = await svc.LedgerConsistencyStates.AsNoTracking()
-                        .AnyAsync(r => r.LedgerId == ledger.LedgerId
-                                       && r.LastCheckedAt != null);
-                }
-
-                if (!settled) await Task.Delay(100);
-            }
-
-            Assert.True(settled, "The consistency monitor never completed its boot pass.");
-        }
+        await factory.WaitForBootPassAsync();
 
         await using var db = Db.NewServiceDbContext();
         foreach (var ledger in ledgers)
@@ -135,7 +121,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         // An anchor: a ledger with a real problem, so "absent" below is a statement
         // about THIS ledger rather than about an endpoint that returns nothing at all.
@@ -154,7 +140,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Warning,
             "consistency.drift", At(3));
@@ -174,7 +160,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Warning,
             "consistency.drift", At(1));
@@ -196,7 +182,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         // The anchor: an unrelated standing warning, so the count below is this ledger's.
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Warning,
@@ -222,7 +208,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Warning,
             "consistency.drift", At(1));
@@ -266,7 +252,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         // The anchor: a subject that stays, so the absence below is this subject's.
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Critical,
@@ -289,7 +275,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Critical,
             "feed-sync.disabled", At(1));
@@ -310,7 +296,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Warning,
             "consistency.drift", At(1));
@@ -334,7 +320,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         for (var day = 1; day <= 10; day++)
         {
@@ -358,7 +344,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, ledger);
-        await ResetEventsAsync(ledger);
+        await ResetEventsAsync(factory, ledger);
 
         await AddEventAsync(ledger.LedgerId, NotificationSeverity.Critical,
             "backup.none", At(1));
@@ -382,7 +368,7 @@ public sealed class LedgerAttentionEndpointTests : DatabaseTest
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, mine);
-        await ResetEventsAsync(mine, theirs);
+        await ResetEventsAsync(factory, mine, theirs);
 
         await AddEventAsync(theirs.LedgerId, NotificationSeverity.Critical,
             "backup.none", At(1));

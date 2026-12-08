@@ -109,6 +109,14 @@ export function TaggedTransactionsPage() {
         // The home screen's recent and to-review rows draw each row's tags by name and colour.
         invalidateHomeReads(queryClient, ledgerId);
     };
+    // A merge also repoints every saved report filtered on the merged-away tag (ADR-0104
+    // D3, as amended by ADR-0108 D12), so the saved reports and the rail's pins, which
+    // carry each report's spec, are read again, as the Tags panel's merge does.
+    const onMergeSaved = () => {
+        onSaved();
+        void queryClient.invalidateQueries({ queryKey: ['saved-reports', ledgerId] });
+        void queryClient.invalidateQueries({ queryKey: ['report-pins', ledgerId] });
+    };
 
     const clearFilters = () => {
         setSearch('');
@@ -229,10 +237,14 @@ export function TaggedTransactionsPage() {
                                         aria-hidden
                                         className="pointer-events-none absolute left-2.5 top-1/2 size-icon-sm -translate-y-1/2 text-text-subtle"
                                     />
+                                    {/* The register's search box: the server matches what the
+                                        register's search does, the other side being the
+                                        Category column's. */}
                                     <Input
                                         type="search"
-                                        aria-label="Search payee or memo"
-                                        placeholder="Search payee or memo"
+                                        aria-label="Search transactions"
+                                        placeholder="Search…"
+                                        title="Search payee, memo, check #, category, or tag"
                                         value={search}
                                         onChange={(e) => setSearch(e.target.value)}
                                         className="h-control-36px pl-8"
@@ -353,7 +365,7 @@ export function TaggedTransactionsPage() {
                     allTags={tags}
                     presetTargetId={dialog.presetTargetId}
                     onClose={() => setDialog(null)}
-                    onSaved={onSaved}
+                    onSaved={onMergeSaved}
                     // This tag is gone after a merge. The page stays to say what happened, which is
                     // what a move to the list would lose: that page cannot know a merge was made here.
                     // Once the lists refresh it says the tag no longer exists, and leads back.

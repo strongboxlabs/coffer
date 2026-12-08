@@ -2,7 +2,9 @@
 
 * Status: Accepted; amended 2026-11-16 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) D15 (the sidecar keeps the
   transaction's amount and a rounded-at-import flag; an import that rounds an amount seeds
-  the row; `CaptureAsync`'s whole-row snapshot now includes the amount)
+  the row; `CaptureAsync`'s whole-row snapshot now includes the amount); amended 2026-11-24
+  by [ADR-0116](0116-tax-date-entered-vs-implied.md) (only `posted_at` refuses an explicit
+  null; a `null` tax date clears it)
 * Date: 2026-09-23 (amended 2026-10-21: the Moneydance importer seeds originals)
 * Supersedes: [ADR-0003](0003-immutable-feed-and-overrides.md)
 
@@ -54,7 +56,10 @@ Flip the layer.
 - Reads go straight to the header — no join, no `COALESCE`. NULL means NULL.
 - Request fields are decided by **presence, not nullness**: an omitted key
   leaves its column alone, an explicit `null` clears it. The two NOT NULL date
-  columns reject an explicit null rather than ignoring it.
+  columns reject an explicit null rather than ignoring it. *(Amended 2026-11-24,
+  [ADR-0116](0116-tax-date-entered-vs-implied.md) D7: `transacted_at` is nullable again
+  (migration 305), so only `posted_at` refuses an explicit null; a `null` tax date clears
+  it, as for the other fields.)*
 - `txn_leg_overrides` is dropped outright, not flipped.
 - `resolved_transactions.has_overrides` keeps its name and changes meaning: *this
   row has an original on file*, i.e. it has been edited. Same question, answered
@@ -221,3 +226,23 @@ carrier on `txn_headers`: a transaction's feed originals stay in one place.
   backfill rewrites a row's payee and memo, it writes them into the originals too when
   those still hold the values it replaces, so recall reads a seeded row as it reads one
   with no originals.
+
+## Amendment, 2026-11-24 — the tax date is nullable again ([ADR-0116](0116-tax-date-entered-vs-implied.md))
+
+`txn_headers.transacted_at` holds only an entered tax date, and NULL means not entered
+(ADR-0116 D1, migration 305). What that changes here:
+
+- **Only `posted_at` refuses an explicit null** on the bank PATCH (`transaction-date-null`,
+  whose message now names only that field). A `null` tax date clears the value, captured to
+  the originals first like any first edit. Clearing a tax date that is already NULL changes
+  nothing and captures nothing.
+- **`txn_header_originals.transacted_at` follows the same meaning.** NULL means the feed
+  supplied no distinct tax date. The Moneydance seed still reads the value off the header
+  just written, so it carries NULL wherever the importer stored NULL. Migration 305 clears
+  every originals row whose tax date is on the same UTC day as its own `posted_at`, so an
+  original reads the same way as the header, and the originals of every OFX investment row,
+  whose tax date there could only be the settlement date (ADR-0116 D6, Migration 305 step
+  6). Nothing reads this column today; a later
+  reader would otherwise find migration 189's stand-ins in it.
+- **The capture rule is unchanged.** A first edit snapshots every column, the NULL tax date
+  included.

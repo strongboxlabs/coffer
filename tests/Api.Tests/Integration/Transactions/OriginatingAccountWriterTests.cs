@@ -185,7 +185,9 @@ public sealed class OriginatingAccountWriterTests : DatabaseTest
         await ledger.SetSideMemoAsync(ownedByBank, source.Id, "Memo C", bank.Id);
         var before = await ShownOnEachSideAsync(ledger, bank.Id, source.Id, ownedBySource, ownedByBank);
 
-        await using (var db = Db.NewDbContext())
+        // As the owner's request runs it: a merge repoints saved reports, which checks the
+        // caller's grant.
+        await using (var db = Db.NewRequestDbContextAsUser(ledger.UserId))
         {
             var outcome = await new AccountsRepository(db, new LegDerivedRecomputeService(db), TimeProvider.System)
                 .MergeCategoryAsync(ledger.LedgerId, source.Id, target.Id, dryRun: false);
@@ -414,7 +416,6 @@ public sealed class OriginatingAccountWriterTests : DatabaseTest
             header.ProviderKey = "qif";
             header.Payee = "Payee A";
             header.PostedAt = Utc(4, 1);
-            header.TransactedAt = Utc(4, 1);
             db.TxnHeaders.Add(header);
             db.TxnLegs.AddRange(
                 Leg(headerId, ledger.LedgerId, bank.Id, -100m),
@@ -456,7 +457,6 @@ public sealed class OriginatingAccountWriterTests : DatabaseTest
             header.IngestActionHint = "transfer";
             header.Payee = "Payee A";
             header.PostedAt = Utc(4, 2);
-            header.TransactedAt = Utc(4, 2);
             db.TxnHeaders.Add(header);
             db.TxnLegs.AddRange(
                 Leg(headerId, ledger.LedgerId, brokerage.Id, 100m),
@@ -494,10 +494,10 @@ public sealed class OriginatingAccountWriterTests : DatabaseTest
             var postedAt = Utc(4, 3);
             await db.Database.ExecuteSqlInterpolatedAsync($$"""
                 INSERT INTO txn_headers (id, ledger_id, origin, provider_key, external_id, import_source,
-                                         provider_raw_payload, payee, posted_at, transacted_at,
+                                         provider_raw_payload, payee, posted_at,
                                          originating_account_id)
                 VALUES ({{headerId}}, {{ledger.LedgerId}}, 'online_import', 'ofx', {{externalId}},
-                        'moneydance_export', '{"acctid": "md-bank"}'::jsonb, 'Payee A', {{postedAt}}, {{postedAt}},
+                        'moneydance_export', '{"acctid": "md-bank"}'::jsonb, 'Payee A', {{postedAt}},
                         {{bank.Id}})
                 """);
             db.TxnLegs.AddRange(
@@ -525,11 +525,13 @@ public sealed class OriginatingAccountWriterTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var source = await ledger.AddInvestmentAccountAsync("Brokerage A");
         var dest = await ledger.AddInvestmentAccountAsync("Brokerage B");
+        var fees = await ledger.AddCategoryAsync("Category A");
         var security = await ledger.AddSecurityAsync("Fund A", "FNDA");
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, ledger);
 
-        // A transfer recorded as a sale in the source and a purchase in the destination.
+        // A transfer recorded as a sale in the source and a purchase, with a fee, in the
+        // destination.
         await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
         {
             BrokerageAccountId = source.Id, Action = "buy", SecurityId = security, Shares = 10m, Price = 10m,
@@ -543,15 +545,19 @@ public sealed class OriginatingAccountWriterTests : DatabaseTest
         var buy = await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
         {
             BrokerageAccountId = dest.Id, Action = "buy", SecurityId = security, Shares = 10m, Price = 15m,
-            PostedAt = Utc(6, 1),
+            FeeAccountId = fees.Id, FeeAmount = 1m, PostedAt = Utc(6, 1),
         });
 
-        var converted = await PostAsync<CreateInvestmentTransactionResponse>(client,
-            $"/api/ledgers/{ledger.LedgerId}/in-kind-transfers/convert",
-            new ConvertInKindTransferRequest { SellHeaderId = sell, BuyHeaderId = buy });
+        var converted = await InKindConvert.ConvertAsync(Db, ledger, sell, buy);
+        Assert.True(converted.Ok, converted.RefusalDetail);
 
-        Assert.Equal("transfer_shares", await ActionAsync(converted.HeaderId));
-        Assert.Equal(source.Id, await OwnerAsync(converted.HeaderId));
+        Assert.Equal("transfer_shares", await ActionAsync(converted.TransferHeaderId!.Value));
+        Assert.Equal(source.Id, await OwnerAsync(converted.TransferHeaderId!.Value));
+        // The source's correction carries the re-paired cash, owned by the source; the
+        // destination's carries the buy's fee, owned by the destination. Each owner has a
+        // line in every posting of its correction.
+        Assert.Equal(source.Id, await OwnerAsync(converted.SourceCorrectionHeaderId!.Value));
+        Assert.Equal(dest.Id, await OwnerAsync(converted.DestinationCorrectionHeaderId!.Value));
         await AssertInvariantsAsync(ledger.LedgerId);
     }
 

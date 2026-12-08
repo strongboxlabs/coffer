@@ -199,7 +199,7 @@ public sealed class StoredNotesSpikeStressTests : DatabaseTest
             calls.Add(Get($"register.{name}.counts", counts));
             calls.Add(Get($"register.{name}.counts.tag", $"{counts}&tag={Uri.EscapeDataString(tag)}"));
         }
-        var reports = $"/api/ledgers/{ledgerId}/reports/summary?measure=Net&bucket=Month";
+        var reports = $"/api/ledgers/{ledgerId}/reports/summary?measure=Net&bucket=Month&dateMode=Static";
         calls.Add(Get("report.summary", reports));
         calls.Add(Get("report.summary.tag", $"{reports}&tagId={StressLedger.TagId(ledgerId, 7)}"));
         calls.Add(Get("report.tag-cells", $"{reports}&groupBy=Tag"));

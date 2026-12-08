@@ -31,6 +31,15 @@ public static class ProblemDetailsExtensions
         // A write refused because another write to the same ledger held its write lock past
         // the wait is a 422 business refusal, not a 500 (migration 275).
         services.AddExceptionHandler<LedgerWriteBusyExceptionHandler>();
+        // A write the balance guard refused is a 500 with its own code and words, never the
+        // request's fault (ADR-0119).
+        services.AddExceptionHandler<BalanceGuardExceptionHandler>();
+        // A write aimed at a row an in-kind conversion locks is a 422 in its own words
+        // (InKindLinks).
+        services.AddExceptionHandler<InKindLockedExceptionHandler>();
+        // A write that must re-plan a later transfer which a missing rate cannot price is a
+        // 422 naming the rates (ADR-0119 D13).
+        services.AddExceptionHandler<LaterTransferRateUnavailableExceptionHandler>();
         services.AddProblemDetails(options =>
         {
             options.CustomizeProblemDetails = context =>

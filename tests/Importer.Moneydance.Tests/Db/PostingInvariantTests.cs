@@ -82,9 +82,9 @@ public sealed class PostingInvariantTests : DatabaseTest
     {
         var id = Guid.NewGuid();
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+            VALUES (@Id, @LedgerId, 'manual', NOW(),
                 false, false, NOW(), @Owner);",
             new { Id = id, LedgerId = ledgerId, Owner = ownerAccountId });
         // Legless until its caller adds the legs, which settles them in its turn.

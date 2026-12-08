@@ -48,7 +48,7 @@ const ACCOUNTS: AccountSummary[] = [
 const rowBase = {
     ...NO_NOTES,
     id: 'leg-1', payee: 'Payee One', amount: -12.75,
-    postedAt: '2026-03-10T00:00:00.000Z', transactedAt: '2026-03-10T00:00:00.000Z',
+    postedAt: '2026-03-10T00:00:00.000Z', transactedAt: null,
     status: 'uncleared' as const, isHidden: false, balanceAfter: 100, origin: 'simplefin',
     currencyCode: 'USD', balanceCurrencyCode: 'USD',
     isPending: false, externalId: null, checkNumber: null, counterpartyId: 'cp-1', txnGroupId: null,

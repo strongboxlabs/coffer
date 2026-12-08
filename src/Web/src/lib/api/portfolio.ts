@@ -1,4 +1,5 @@
-import type { AllocationDimension, AllocationResult, ReturnsResult } from '../types/portfolio';
+import type { ReportGrouping } from '../../types/report';
+import type { AllocationResult, ReturnsResult } from '../types/portfolio';
 import { request } from './_request';
 import { withToday } from './_today';
 
@@ -17,13 +18,16 @@ export function fetchReturns(ledgerId: string, from?: string): Promise<ReturnsRe
     );
 }
 
-/** GET /reports/allocation — the portfolio by `dimension`, valued at the same instant
- *  as {@link fetchReturns}. */
+/**
+ * GET /reports/allocation — the portfolio by `grouping` (the report's own name for
+ * it: AssetClass, Region, Vehicle, Security or Account), valued at the same instant as
+ * {@link fetchReturns}: no as-of is sent, so the server values today (ADR-0118).
+ */
 export function fetchAllocation(
     ledgerId: string,
-    dimension: AllocationDimension,
+    grouping: Extract<ReportGrouping, 'AssetClass' | 'Region' | 'Vehicle' | 'Security' | 'Account'>,
 ): Promise<AllocationResult> {
-    const params = withToday(new URLSearchParams({ dimension }));
+    const params = withToday(new URLSearchParams({ grouping }));
     return request<AllocationResult>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/reports/allocation?${params.toString()}`,
     );

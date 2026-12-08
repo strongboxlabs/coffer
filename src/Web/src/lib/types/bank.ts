@@ -84,7 +84,9 @@ export interface CreateTransactionRequest {
     payee?: string | null;
     /** Short free-text check number (MD's `txn.chk`). */
     checkNumber?: string | null;
-    /** ISO-8601 UTC timestamp string. */
+    /** ISO-8601 UTC timestamp string — the tax date AS ENTERED, stored as
+     *  sent, a value on the posted day included. Null or omitted = not
+     *  entered (stored NULL); the implied tax date is then the posted date. */
     transactedAt?: string | null;
     /** The register's account — every posting's source-side leg
      *  goes here. */
@@ -117,9 +119,8 @@ export interface PatchTransactionPostings {
  * optional full postings reshape — all in one atomic Postgres
  * transaction.
  *
- * `null` (or omitted) on a header field means "leave the override
- * column alone." `postings` omitted means "don't touch the
- * postings list."
+ * Header fields follow presence (see below). `postings` omitted means
+ * "don't touch the postings list."
  */
 export interface PatchTransactionRequest {
     /* Header fields: PRESENCE decides, not nullness (migration 230).
@@ -132,10 +133,11 @@ export interface PatchTransactionRequest {
     /** ISO-8601 UTC timestamp string — the bank-side posted date. The
      *  column is NOT NULL, so an explicit `null` is a 422, not a clear. */
     postedAt?: string;
-    /** ISO-8601 UTC timestamp string — the tax/transaction date. NOT NULL
-     *  since mig 189 ("no distinct tax date" is the posted date), so an
-     *  explicit `null` is a 422, not a clear. */
-    transactedAt?: string;
+    /** ISO-8601 UTC timestamp string — the tax date AS ENTERED. Presence
+     *  decides, like payee: omitted leaves it alone, a value is stored as
+     *  sent (a value on the posted day included), and `null` clears it to
+     *  "not entered", whose implied tax date is the posted date. */
+    transactedAt?: string | null;
     /** When supplied, replaces the postings list. */
     postings?: PatchTransactionPostings;
     /** Slice 2c.6a: when `true`, clears `needs_review` on this row

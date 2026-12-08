@@ -37,9 +37,14 @@ export interface RegisterFilterArgs {
     dateTo?: string;
     amountMin?: number;
     amountMax?: number;
-    securityId?: string;
-    tag?: string;
-    categoryId?: string;
+    /** Securities, any of which matches (ADR-0076). An empty list is read as
+     *  absent everywhere: {@link isRegisterFilterActive}, {@link sameRegisterFilter}
+     *  and the query string. */
+    securityIds?: string[];
+    /** Tag NAMES (the API matches by name), any of which matches. */
+    tags?: string[];
+    /** Counterparty account ids, any of which matches. */
+    categoryIds?: string[];
     status?: RegisterServerStatus;
     /** Caller's LOCAL calendar date (YYYY-MM-DD) so "scheduled" matches the
      *  user's date, not the server's UTC one. */
@@ -67,9 +72,9 @@ export function isRegisterFilterActive(f: RegisterFilterArgs): boolean {
         || f.dateTo
         || f.amountMin !== undefined
         || f.amountMax !== undefined
-        || f.categoryId
-        || f.tag
-        || f.securityId
+        || (f.categoryIds?.length ?? 0) > 0
+        || (f.tags?.length ?? 0) > 0
+        || (f.securityIds?.length ?? 0) > 0
         // `includeSubcategories` is deliberately NOT here. It is a SCOPE —
         // which register you are looking at — not a filter narrowing it, and
         // treating it as one put it in the chip row next to "food" and
@@ -81,15 +86,32 @@ export function isRegisterFilterActive(f: RegisterFilterArgs): boolean {
     );
 }
 
+/** The dimensions that hold a list of values. */
+const LIST_KEYS = ['securityIds', 'tags', 'categoryIds'] as const satisfies readonly (keyof RegisterFilterArgs)[];
+
+/** True when two lists hold the same values, whatever their order: a filter's
+ *  list is a set (any of its values matches), and an empty one is no list. */
+function sameValues(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+    const x = new Set(a ?? []);
+    const y = new Set(b ?? []);
+    if (x.size !== y.size) return false;
+    for (const v of x) if (!y.has(v)) return false;
+    return true;
+}
+
 /** True when two filters ask for the same rows: every dimension equal, and a
- *  dimension left out the same as one set to undefined. The register's readers
+ *  dimension left out the same as one set to undefined. A list dimension (security,
+ *  tag, category) is the same when it holds the same VALUES in any order, and an
+ *  empty list is the same as none. The register's readers
  *  key on the filter object (a new one re-reads the window and resets the
  *  selection, ADR-0024), so a control whose edit leaves every dimension as it
  *  was hands up no new object; this is the test it makes. */
 export function sameRegisterFilter(a: RegisterFilterArgs, b: RegisterFilterArgs): boolean {
     const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof RegisterFilterArgs>;
     for (const key of keys) {
-        if (a[key] !== b[key]) return false;
+        if ((LIST_KEYS as readonly string[]).includes(key)) {
+            if (!sameValues(a[key as (typeof LIST_KEYS)[number]], b[key as (typeof LIST_KEYS)[number]])) return false;
+        } else if (a[key] !== b[key]) return false;
     }
     return true;
 }
@@ -117,9 +139,10 @@ function appendFilterParams(params: URLSearchParams, filter?: RegisterFilterArgs
     if (filter.dateTo) params.set('date_to', filter.dateTo);
     if (filter.amountMin !== undefined) params.set('amount_min', String(filter.amountMin));
     if (filter.amountMax !== undefined) params.set('amount_max', String(filter.amountMax));
-    if (filter.securityId) params.set('security_id', filter.securityId);
-    if (filter.tag) params.set('tag', filter.tag);
-    if (filter.categoryId) params.set('category_id', filter.categoryId);
+    // A list dimension repeats its parameter, one per value (ADR-0076 amendment).
+    for (const id of filter.securityIds ?? []) params.append('security_id', id);
+    for (const name of filter.tags ?? []) params.append('tag', name);
+    for (const id of filter.categoryIds ?? []) params.append('category_id', id);
     if (filter.status) params.set('status', filter.status);
     if (filter.today) params.set('today', filter.today);
     // Omitted when false, so an ordinary account register keeps the URL and

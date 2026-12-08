@@ -58,6 +58,7 @@ public sealed class PostUpgradeBackupRestoreTests : DatabaseTest
 
     private const string Mig300 = "300_securities_quote_currency_confirmed_at.sql";
     private const string Mig301 = "301_each_currency_keeps_its_minor_units.sql";
+    private const string Mig305 = "305_tax_date_null_means_not_entered.sql";
 
     private static readonly Guid FundUnitBank = new("30100000-0000-4000-8000-000000000014");
     private static readonly Guid NonIsoBank = new("30100000-0000-4000-8000-000000000015");
@@ -75,18 +76,27 @@ public sealed class PostUpgradeBackupRestoreTests : DatabaseTest
                realized_gain, realized_gain_lt, created_at
           FROM realized_gains ORDER BY id
         """,
-        """
-        SELECT header_id, ledger_id, payee, memo, posted_at, transacted_at, check_number, captured_at
-          FROM txn_header_originals ORDER BY header_id
-        """,
         "SELECT id, currency_code, opening_balance FROM accounts ORDER BY id",
         "SELECT id, currency_code FROM ledgers ORDER BY id",
     ];
 
+    /// <summary>The originals rows, which 301 keeps as they are and 305 changes in one
+    /// column only: a tax date on its own posted UTC day is cleared, as it stood for "not
+    /// entered".</summary>
+    private const string OriginalsSql = """
+        SELECT header_id, ledger_id, payee, memo, posted_at, transacted_at, check_number, captured_at
+          FROM txn_header_originals ORDER BY header_id
+        """;
+
+    private const int OriginalsPostedAt = 4;
+    private const int OriginalsTransactedAt = 5;
+
     /// <summary>
     /// A full backup taken before 301 by the code of its day, with accounts in a 0-, a 2-
     /// and a 3-place currency and in codes an account can no longer take, is brought
-    /// through 301 by the restore's own step and keeps every figure it holds.
+    /// through 301 by the restore's own step and keeps every figure it holds. It is
+    /// brought through 305 by the same step, which clears each originals tax date that
+    /// falls on its own posted day and changes nothing else this compares.
     /// </summary>
     /// <remarks>The ADR-0114 D15 upgrade says an old full backup migrates forward at
     /// restore, so 301 must apply to any historic backup. A validated per-currency CHECK on
@@ -111,25 +121,43 @@ public sealed class PostUpgradeBackupRestoreTests : DatabaseTest
         var before = new List<List<object?[]>>();
         foreach (var sql in SeededValues) before.Add(await RowsAsync(cs, sql));
         Assert.All(before, rows => Assert.NotEmpty(rows));
+        // Every original in the backup has its tax date on its own posted UTC day, the
+        // shape 305 clears.
+        var originalsBefore = await RowsAsync(cs, OriginalsSql);
+        Assert.NotEmpty(originalsBefore);
+        Assert.All(originalsBefore, r => Assert.Equal(
+            ((DateTime)r[OriginalsPostedAt]!).Date, ((DateTime)r[OriginalsTransactedAt]!).Date));
 
         // ---- The restore's step ----------------------------------------------
         UpgradeRehearsal.StageAll(work);
         BackupService.BringRestoredDatabaseUpToDate(
             journal, TestDatabaseCluster.ForMigrationRunner(cs), work, NullLogger.Instance);
 
-        Assert.Contains(await JournalAsync(cs), n => n.EndsWith(Mig301, StringComparison.Ordinal));
+        var journalAfter = await JournalAsync(cs);
+        Assert.Contains(journalAfter, n => n.EndsWith(Mig301, StringComparison.Ordinal));
+        Assert.Contains(journalAfter, n => n.EndsWith(Mig305, StringComparison.Ordinal));
         for (var i = 0; i < SeededValues.Length; i++)
             Assert.Equal(before[i], await RowsAsync(cs, SeededValues[i]));
+        var originalsExpected = originalsBefore.Select(r =>
+        {
+            var row = (object?[])r.Clone();
+            row[OriginalsTransactedAt] = null;
+            return row;
+        }).ToList();
+        Assert.Equal(originalsExpected, await RowsAsync(cs, OriginalsSql));
     }
 
     /// <summary>
     /// The same old backup restored forward twice, at two moments, comes out the same:
-    /// 301 reads no clock, so nothing it writes depends on when the restore ran.
+    /// neither 301 nor 305 reads a clock, so nothing they write depends on when the
+    /// restore ran.
     /// </summary>
     /// <remarks>Each digest is over whole rows, so a column 301 added with a clock
     /// default counts as well as a stamp written into an existing one. A realized_gains
     /// row is compared without its key and stamp, which the recompute gave it when the
-    /// backup was seeded; the fact above compares them within one database.</remarks>
+    /// backup was seeded; the fact above compares them within one database. A header is
+    /// compared by its key and dates only, since its other stamps come from column
+    /// defaults when the backup was seeded.</remarks>
     [Fact]
     public async Task An_old_backup_restored_forward_twice_at_two_moments_comes_out_the_same()
     {
@@ -141,6 +169,7 @@ public sealed class PostUpgradeBackupRestoreTests : DatabaseTest
             "SELECT to_jsonb(t)::text FROM budget_targets t ORDER BY id",
             "SELECT (to_jsonb(t) - 'id' - 'created_at')::text FROM realized_gains t ORDER BY sell_leg_id",
             "SELECT to_jsonb(t)::text FROM txn_header_originals t ORDER BY header_id",
+            "SELECT jsonb_build_array(id, posted_at, transacted_at)::text FROM txn_headers ORDER BY id",
         ];
         foreach (var sql in digests)
         {

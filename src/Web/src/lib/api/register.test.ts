@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchRegister, fetchTransactionEntries, isRegisterFilterActive, type FetchRegisterArgs } from './register';
+import {
+    fetchIndexBuckets, fetchRegister, fetchStatusCounts, fetchTransactionEntries, isRegisterFilterActive,
+    sameRegisterFilter, type FetchRegisterArgs,
+} from './register';
 import { stubFetch } from '@/lib/annotations/fetchStub';
 
 // A register page is always one account's (or one category with its
@@ -73,9 +76,9 @@ describe('isRegisterFilterActive', () => {
 
     it('is true when any user dimension is set', () => {
         expect(isRegisterFilterActive({ search: 'grocer' })).toBe(true);
-        expect(isRegisterFilterActive({ categoryId: 'cat-1' })).toBe(true);
-        expect(isRegisterFilterActive({ securityId: 'sec-1' })).toBe(true);
-        expect(isRegisterFilterActive({ tag: 'Project A' })).toBe(true);
+        expect(isRegisterFilterActive({ categoryIds: ['cat-1'] })).toBe(true);
+        expect(isRegisterFilterActive({ securityIds: ['sec-1', 'sec-2'] })).toBe(true);
+        expect(isRegisterFilterActive({ tags: ['Project A'] })).toBe(true);
         expect(isRegisterFilterActive({ dateFrom: '2026-01-01' })).toBe(true);
         expect(isRegisterFilterActive({ dateTo: '2026-12-31' })).toBe(true);
         expect(isRegisterFilterActive({ amountMax: 100 })).toBe(true);
@@ -83,5 +86,91 @@ describe('isRegisterFilterActive', () => {
 
     it('treats an amount bound of 0 as active (0 is a real bound, not "unset")', () => {
         expect(isRegisterFilterActive({ amountMin: 0 })).toBe(true);
+    });
+
+    it('reads an empty list as no filter', () => {
+        expect(isRegisterFilterActive({ categoryIds: [], securityIds: [], tags: [] })).toBe(false);
+    });
+});
+
+// The list dimensions are sets: the same values in another order, or an empty list
+// where none is set, ask for the same rows, so a control re-reporting them hands up
+// no new filter (the register re-reads its rows and clears its selection on one).
+describe('sameRegisterFilter', () => {
+    it('is order-insensitive for each list dimension', () => {
+        expect(sameRegisterFilter({ securityIds: ['a', 'b'] }, { securityIds: ['b', 'a'] })).toBe(true);
+        expect(sameRegisterFilter({ tags: ['x', 'y', 'z'] }, { tags: ['z', 'x', 'y'] })).toBe(true);
+        expect(sameRegisterFilter({ categoryIds: ['c1', 'c2'] }, { categoryIds: ['c2', 'c1'] })).toBe(true);
+    });
+
+    it('tells different sets apart, a subset and a superset included', () => {
+        expect(sameRegisterFilter({ securityIds: ['a', 'b'] }, { securityIds: ['a'] })).toBe(false);
+        expect(sameRegisterFilter({ securityIds: ['a'] }, { securityIds: ['a', 'b'] })).toBe(false);
+        expect(sameRegisterFilter({ tags: ['x'] }, { tags: ['y'] })).toBe(false);
+        expect(sameRegisterFilter({ categoryIds: ['c1'] }, {})).toBe(false);
+    });
+
+    it('treats an empty list as an absent one', () => {
+        expect(sameRegisterFilter({ tags: [] }, {})).toBe(true);
+        expect(sameRegisterFilter({}, { categoryIds: [], securityIds: undefined })).toBe(true);
+    });
+
+    it('still compares the scalar dimensions', () => {
+        expect(sameRegisterFilter({ search: 'a', amountMin: 0 }, { search: 'a', amountMin: 0 })).toBe(true);
+        expect(sameRegisterFilter({ search: 'a' }, { search: 'b' })).toBe(false);
+        expect(sameRegisterFilter({ amountMin: 0 }, {})).toBe(false);
+    });
+});
+
+// A list dimension goes out as its parameter repeated, one per value, under the
+// names the server binds (ADR-0076 amendment); a single value and none are as before.
+describe('the register read\'s filter query', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it('repeats security_id, tag and category_id for several values, in the order given', async () => {
+        const stub = stubFetch().on('GET', /\/transactions$/, { entries: [], cursorForOlder: null, cursorForNewer: null });
+        await fetchRegister({
+            ledgerId: 'ledger-1',
+            accountId: 'acct-1',
+            filter: {
+                securityIds: ['sec-1', 'sec-2'],
+                tags: ['Project A', 'Trip & Fun'],
+                categoryIds: ['cat-1', 'cat-2'],
+            },
+        });
+        const search = stub.callsTo('GET', /\/transactions$/)[0]!.search;
+        expect(search.getAll('security_id')).toEqual(['sec-1', 'sec-2']);
+        expect(search.getAll('tag')).toEqual(['Project A', 'Trip & Fun']);
+        expect(search.getAll('category_id')).toEqual(['cat-1', 'cat-2']);
+    });
+
+    it('repeats them on the scroll rail and the status counts too', async () => {
+        const stub = stubFetch()
+            .on('GET', /\/transactions\/index-buckets$/, [])
+            .on('GET', /\/transactions\/status-counts$/, {});
+        const filter = { securityIds: ['sec-1', 'sec-2'], tags: ['a', 'b'], categoryIds: ['c1', 'c2'] };
+        await fetchIndexBuckets('ledger-1', 'acct-1', { filter });
+        await fetchStatusCounts('ledger-1', 'acct-1', { filter });
+        for (const path of [/\/transactions\/index-buckets$/, /\/transactions\/status-counts$/]) {
+            const search = stub.callsTo('GET', path)[0]!.search;
+            expect(search.getAll('security_id')).toEqual(['sec-1', 'sec-2']);
+            expect(search.getAll('tag')).toEqual(['a', 'b']);
+            expect(search.getAll('category_id')).toEqual(['c1', 'c2']);
+        }
+    });
+
+    it('sends one value as a single parameter, and an empty list as none', async () => {
+        const stub = stubFetch().on('GET', /\/transactions$/, { entries: [], cursorForOlder: null, cursorForNewer: null });
+        await fetchRegister({
+            ledgerId: 'ledger-1',
+            accountId: 'acct-1',
+            filter: { securityIds: ['sec-1'], tags: [], categoryIds: [] },
+        });
+        const search = stub.callsTo('GET', /\/transactions$/)[0]!.search;
+        expect(search.getAll('security_id')).toEqual(['sec-1']);
+        expect(search.has('tag')).toBe(false);
+        expect(search.has('category_id')).toBe(false);
     });
 });

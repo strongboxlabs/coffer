@@ -1,6 +1,7 @@
 import type { LedgerInvestmentAction } from '@/lib/types';
 import { TRANSFER_AMOUNT_ACTIONS } from '@/lib/types/investment';
 import { toDateInputValue } from '@/lib/dates';
+import { add, fromNumber, sign, toNumber, ZERO } from '@/lib/decimal';
 import { seedTransactedAt, type InvestmentTxnDraft } from './validation';
 
 /** The minimal leg shape `legsToDraft` actually reads. The register's
@@ -49,7 +50,7 @@ export function legsToDraft(
     brokerageAccountId: string,
     header: {
         postedAt: string;
-        /** Tax date from the row; blanked below when it is the posted day. */
+        /** The row's entered tax date; null when none was entered. */
         transactedAt?: string | null;
         payee: string | null;
         memo: string | null;
@@ -154,7 +155,7 @@ function transferSharesToDraft(
     viewingBrokerageId: string,
     header: {
         postedAt: string;
-        /** Tax date from the row; blanked below when it is the posted day. */
+        /** The row's entered tax date; null when none was entered. */
         transactedAt?: string | null;
         payee: string | null;
         memo: string | null;
@@ -179,7 +180,10 @@ function transferSharesToDraft(
     let sourceBrokerage: string | null = null;
     let destBrokerage: string | null = null;
     let securityId: string | null = null;
-    let sharesMoved = 0;
+    // Summed exactly (lib/decimal): a transfer that takes 99 lots of three-place
+    // quantities sums, as doubles, to a hair off the count stored, which the Shares field
+    // then shows and the save sends, and which the lot preview walks into a further lot.
+    let sharesMoved = ZERO;
 
     for (const pair of byIndex.values()) {
         const holdings = pair.find((l) => l.quantity !== null);
@@ -190,7 +194,7 @@ function transferSharesToDraft(
             sourceBrokerage = cash.accountId;
         } else if (holdings.quantity > 0) {
             destBrokerage = cash.accountId;
-            sharesMoved += holdings.quantity;
+            sharesMoved = add(sharesMoved, fromNumber(holdings.quantity));
         }
     }
 
@@ -203,7 +207,7 @@ function transferSharesToDraft(
         memo: header.memo ?? '',
         checkNumber: header.checkNumber ?? '',
         securityId,
-        shares: sharesMoved > 0 ? sharesMoved : null,
+        shares: sign(sharesMoved) > 0 ? toNumber(sharesMoved) : null,
         price: null,
         amount: null,
         categoryAccountId: null,

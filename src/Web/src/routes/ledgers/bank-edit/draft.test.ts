@@ -17,13 +17,9 @@ import type { TxnRowMode } from '../TxnRowEdit';
  * Unit tests for the seeding logic, reachable here without rendering the whole
  * editor.
  *
- * `seedTransactedAt` is the one that earns this file. An edit-mode caller that
- * fails to seed the field would silently WIPE a tax date the transaction already
- * had — and its noise filter
- * has a subtlety the component-level gate cannot see: the existing same-day
- * test feeds BYTE-IDENTICAL ISO strings, so a naive `mode.transactedAt ===
- * mode.postedAt` passes it while being wrong for every realistic pair. The
- * cases below feed strings that differ.
+ * `seedTransactedAt` is the one that earns this file. The save sends a blank
+ * tax date as null, so a seed that left out an entered value, a same-day one
+ * included, would silently WIPE it on an untouched save.
  */
 
 const BANK = '00000000-0000-0000-0000-000000000100';
@@ -118,37 +114,32 @@ describe('seedPostedAt', () => {
     });
 });
 
-describe('seedTransactedAt — the noise filter', () => {
+describe('seedTransactedAt — the entered tax date', () => {
     it('is empty in new mode', () => {
         expect(seedTransactedAt(newMode())).toBe('');
     });
 
-    it('is empty when the row has no tax date', () => {
+    it('is empty when none was entered', () => {
         expect(seedTransactedAt(editMode({ transactedAt: null }))).toBe('');
     });
 
-    it('seeds a genuinely different day', () => {
+    it('seeds a different day', () => {
         expect(seedTransactedAt(editMode({
             postedAt: '2026-01-02T12:00:00.000Z',
             transactedAt: '2026-03-15T12:00:00.000Z',
         }))).toBe('2026-03-15');
     });
 
-    it('treats a same-day tax date as unset even when the STRINGS DIFFER', () => {
-        // The case the component gate cannot catch: it feeds byte-identical
-        // stamps, so a raw `===` passes it. These differ as strings and must
-        // still normalise to the same calendar day.
-        //
-        // Both midday UTC so the local day is stable across any offset in
-        // [-11, +10] — wide enough for CI without pinning TZ.
+    it('seeds an entered tax date on the posted day, even when the STRINGS DIFFER', () => {
+        // Stored values are entered values. A save sends a blank field as null,
+        // so blanking this one would make an untouched save clear it.
         expect(seedTransactedAt(editMode({
             postedAt: '2026-01-02T12:00:00.000Z',
             transactedAt: '2026-01-02T13:30:00.000Z',
-        }))).toBe('');
+        }))).toBe('2026-01-02');
     });
 
     it('is empty for an empty-string tax date, not just null', () => {
-        // The guard is `!mode.transactedAt`, which deliberately catches both.
         expect(seedTransactedAt(editMode({ transactedAt: '' }))).toBe('');
     });
 });

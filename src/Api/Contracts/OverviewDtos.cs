@@ -6,9 +6,13 @@ namespace Coffer.Api.Contracts;
 /// re-derives money totals client-side.
 /// </summary>
 /// <remarks>
-/// <para>Net worth is a straight sum of every account balance: liabilities
-/// (credit_card / liability / loan) are stored as negative balances, so no
-/// assets-minus-liabilities subtraction is needed.</para>
+/// <para>Net worth is a straight sum of the balance of every account that counts in it:
+/// liabilities (credit_card / liability / loan) are stored as negative balances, so no
+/// assets-minus-liabilities subtraction is needed. An account left out of net worth
+/// (FU-113, ADR-0118) is left out of <see cref="NetWorth"/>, <see cref="TotalAssets"/>
+/// and <see cref="TotalLiabilities"/>; it stays in its group, in its type's subtotal (the
+/// sidebar's), and, a brokerage, in <see cref="InvestmentsValue"/> and the portfolio
+/// roll-up, which are not net worth figures.</para>
 /// <para>Every figure here that combines accounts is in the ledger's reporting
 /// currency, <see cref="CurrencyCode"/> (ADR-0114 D7): each account's balance converted
 /// at the latest rate, summed, rounded once. A figure that needs a missing rate is null,
@@ -64,6 +68,9 @@ public sealed record OverviewAccountGroupDto(
 /// priced in another currency converts into it at the latest rate (ADR-0114 D7); when
 /// that rate is missing the balance is null, and <see cref="RateUnavailable"/> says
 /// why.</remarks>
+/// <param name="CountsInNetWorth">Whether the account counts in net worth (FU-113,
+/// ADR-0118). An account left out still has its balance here and in its type's subtotal;
+/// the overview's net worth, assets and liabilities leave it out. For display.</param>
 public sealed record OverviewAccountDto(
     Guid Id,
     string Name,
@@ -71,7 +78,8 @@ public sealed record OverviewAccountDto(
     string CurrencyCode,
     decimal? Balance,
     bool IsActive,
-    IReadOnlyList<RateUnavailable> RateUnavailable);
+    IReadOnlyList<RateUnavailable> RateUnavailable,
+    bool CountsInNetWorth = true);
 
 /// <summary>
 /// Ledger-wide investment roll-up. <see cref="Value"/> is holdings only;

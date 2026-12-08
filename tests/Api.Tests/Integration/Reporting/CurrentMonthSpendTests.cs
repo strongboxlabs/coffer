@@ -148,7 +148,7 @@ public sealed class CurrentMonthSpendTests : DatabaseTest
 
         var response = await client.GetAsync(
             $"/api/ledgers/{ledger.LedgerId}/reports/summary?measure=Spending&groupBy=Category&bucket=Month"
-            + "&from=2026-01-01T00:00:00Z&to=2026-04-01T00:00:00Z&topN=1");
+            + "&dateMode=Static&from=2026-01-01T00:00:00Z&to=2026-04-01T00:00:00Z&topN=1");
         var summary = (await response.Content.ReadFromJsonAsync<ReportSummaryDto>())!;
 
         Assert.All(summary.Rows, r => Assert.Equal("Category B", r.GroupName));

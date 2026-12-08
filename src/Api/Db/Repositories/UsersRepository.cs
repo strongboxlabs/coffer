@@ -48,8 +48,10 @@ public sealed class UsersRepository
 
     /// <summary>
     /// Display names of these users, keyed by id; an id with no user is absent. Like
-    /// <see cref="ExistsAsync"/> it spans users, so it uses the service role and callers
-    /// are admin-gated.
+    /// <see cref="ExistsAsync"/> it spans users, so it uses the service role, and callers
+    /// either are admin-gated or name only users the caller may already see named: the
+    /// saved-report repository asks for the owners of the reports RLS let the caller read,
+    /// who are members of the ledger, whose names its members list shows any member.
     /// </summary>
     public async Task<IReadOnlyDictionary<Guid, string>> DisplayNamesAsync(
         IReadOnlyCollection<Guid> ids, CancellationToken cancellationToken = default)

@@ -24,11 +24,13 @@
 // The digits are always passed to `Intl` explicitly. Its own defaults come
 // from the browser's CLDR data, which disagrees with ISO 4217 for several
 // currencies (ADR-0114 D15).
-//   - SHARES / QUANTITY → decimal style, minimumFractionDigits 0,
-//     maximumFractionDigits 4 (grouped digits, at most four decimals). The database holds the
-//     full precision; the display rounds. `formatShares` is canonical;
-//     `formatQuantity` is an alias kept to minimize call-site churn
-//     (both names appeared across the codebase).
+//   - SHARES / QUANTITY → the exact count stored, grouped digits, every decimal
+//     it carries and none it does not (trailing zeros trimmed), so the count a
+//     row shows is the count the editor opens and a lot table adds up to
+//     (ADR-0119 D14). `formatShares` is canonical for a count the API sent;
+//     `formatQuantity` is an alias kept to minimize call-site churn (both
+//     names appeared across the codebase). `formatExactShares` prints an exact
+//     count (lib/decimal) the SPA worked out itself (the lot preview).
 //
 // Every currency formatter lives here (ADR-0114 D14): an ad-hoc
 // `new Intl.NumberFormat(…, { style: 'currency'… })` elsewhere is refused by
@@ -48,9 +50,14 @@
 // code; the share formatter is currency-independent so it's a singleton.
 
 import { minorUnits } from './minorUnits';
+import {
+    divide, fromNumber, fromString, mul, placesOf as decimalPlaces, roundAwayFromZero, toNumber, toPlainString,
+    type Decimal,
+} from './decimal';
 
 const currencyFormatters = new Map<string, Intl.NumberFormat>();
 const signedCurrencyFormatters = new Map<string, Intl.NumberFormat>();
+const changeFormatters = new Map<string, Intl.NumberFormat>();
 const priceFormatters = new Map<string, Intl.NumberFormat>();
 
 /** The most places a price prints at, unless its currency has more. */
@@ -95,6 +102,24 @@ function signedCurrencyFormatter(currency: string): Intl.NumberFormat {
     return fmt;
 }
 
+function changeFormatter(currency: string): Intl.NumberFormat {
+    let fmt = changeFormatters.get(currency);
+    if (fmt === undefined) {
+        // signDisplay 'exceptZero': a plus on a rise, a minus on a fall, and
+        // no sign on a figure that did not move.
+        const places = minorUnits(currency);
+        fmt = new Intl.NumberFormat(undefined, {
+            style: 'currency',
+            currency,
+            minimumFractionDigits: places,
+            maximumFractionDigits: places,
+            signDisplay: 'exceptZero',
+        });
+        changeFormatters.set(currency, fmt);
+    }
+    return fmt;
+}
+
 function priceFormatter(currency: string): Intl.NumberFormat {
     let fmt = priceFormatters.get(currency);
     if (fmt === undefined) {
@@ -109,11 +134,6 @@ function priceFormatter(currency: string): Intl.NumberFormat {
     }
     return fmt;
 }
-
-const SHARES_FORMAT = new Intl.NumberFormat(undefined, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 4,
-});
 
 // JS has a signed zero: negating a zero (e.g. flipping an income total's
 // sign, -(0)) yields -0, which Intl renders as a zero with a minus sign,
@@ -169,6 +189,18 @@ export function formatSignedAmount(amount: number | null | undefined, currency: 
 }
 
 /**
+ * A change between two figures, at the currency's places, signed both ways: a plus
+ * before a rise, a minus before a fall, and no sign for no change. Where a figure and its change
+ * sit side by side (a report's comparison), the plus is what says the change is a
+ * difference rather than an amount. Colour is the caller's, and a report gives it
+ * none (a rise is bad for spending and good for income).
+ */
+export function formatSignedChange(amount: number | null | undefined, currency: string): string {
+    if (amount === null || amount === undefined || Number.isNaN(amount)) return '';
+    return changeFormatter(currency).format(noNegZero(amount));
+}
+
+/**
  * Canonical per-unit price formatter — currency style, at least the
  * currency's minor units and at most the larger of 6 and those places
  * (ADR-0114 D15). A price is not money, so it may carry more places than its
@@ -179,14 +211,74 @@ export function formatPrice(price: number | null | undefined, currency: string):
     return priceFormatter(currency).format(noNegZero(price));
 }
 
+const pricesAtPlaces = new Map<string, Intl.NumberFormat>();
+
+/** The most places {@link formatPriceAt} prints a price at, unless its currency has more. */
+export function pricePlacesCap(currency: string): number {
+    return pricePlaces(currency).max;
+}
+
 /**
- * Canonical share / quantity formatter — decimal style, min 0 / max 4
- * fraction digits (grouped digits, at most four decimals). The database holds full precision;
- * the display rounds.
+ * An exact price (lib/decimal) at exactly `places` decimals, rounded half away from zero,
+ * and never fewer than the currency's own places nor more than {@link formatPrice}'s cap:
+ * for a column of prices that reads as one, every row at the places the most precise needs
+ * (ADR-0119 D14).
+ */
+export function formatPriceAt(price: Decimal, currency: string, places: number): string {
+    const { min, max } = pricePlaces(currency);
+    const shown = Math.min(Math.max(places, min), max);
+    const key = `${currency}|${shown}`;
+    let fmt = pricesAtPlaces.get(key);
+    if (fmt === undefined) {
+        fmt = new Intl.NumberFormat(undefined, {
+            style: 'currency',
+            currency,
+            minimumFractionDigits: shown,
+            maximumFractionDigits: shown,
+        });
+        pricesAtPlaces.set(key, fmt);
+    }
+    // Intl takes a decimal string as an exact value (see formatExactShares).
+    return (fmt as unknown as { format(value: string): string }).format(toPlainString(roundAwayFromZero(price, shown)));
+}
+
+/** The significant digits a JSON number carries exactly (ADR-0119 D14). */
+const JSON_DIGITS = 15;
+
+/**
+ * Canonical share / quantity formatter for a count the API sent: the count exactly as
+ * stored, grouped for the locale, trailing zeros trimmed, so a six-place count and a
+ * three-place count each print with every place they carry, not rounded to four places
+ * (ADR-0119 D14).
+ * A JSON number carries any decimal of up to 15 significant digits exactly; a count of
+ * more prints at its first 15, never the binary tail its double adds. Returns `''` for
+ * null, undefined and a figure that is not finite.
  */
 export function formatShares(qty: number | null | undefined): string {
-    if (qty === null || qty === undefined || Number.isNaN(qty)) return '';
-    return SHARES_FORMAT.format(noNegZero(qty));
+    if (qty === null || qty === undefined || !Number.isFinite(qty)) return '';
+    return formatExactShares(fromString(qty.toPrecision(JSON_DIGITS)));
+}
+
+const exactSharesFormatters = new Map<number, Intl.NumberFormat>();
+
+/**
+ * A share count exactly as stored, grouped for the locale: every decimal it carries and
+ * none it does not, trailing zeros trimmed, so a three-place count prints with its three
+ * places and a whole count as a whole number (ADR-0119 D14). `minPlaces` pads it to at least that many decimals, so two counts
+ * read side by side ("120.5 of 300.0") line up. {@link formatShares} prints a count the
+ * API sent through this.
+ */
+export function formatExactShares(qty: Decimal, minPlaces = 0): string {
+    const text = toPlainString(qty);
+    const places = Math.max(decimalPlaces(qty), minPlaces);
+    let fmt = exactSharesFormatters.get(places);
+    if (fmt === undefined) {
+        fmt = new Intl.NumberFormat(undefined, { minimumFractionDigits: places, maximumFractionDigits: places });
+        exactSharesFormatters.set(places, fmt);
+    }
+    // Intl takes a decimal string as an exact value; the ES2022 lib types format() as
+    // number | bigint only, so the string is passed through a widened signature.
+    return (fmt as unknown as { format(value: string): string }).format(text);
 }
 
 /**
@@ -210,6 +302,21 @@ const FX_RATE_FORMAT = new Intl.NumberFormat(undefined, {
 export function formatFxRate(rate: number | null | undefined, from: string, to: string): string {
     if (rate === null || rate === undefined || Number.isNaN(rate)) return '';
     return `1 ${from} = ${FX_RATE_FORMAT.format(rate)} ${to}`;
+}
+
+/**
+ * A money figure as a file a spreadsheet reads holds it: plain digits, a leading
+ * minus, a full stop for the decimal point whatever the reader's locale, no
+ * grouping and no symbol, at the currency's own places (ADR-0114 D15), so a dollar
+ * figure has two decimals and a yen figure none. The currency goes in a column or
+ * header of its own. Rounds half away from zero, as every money figure here does.
+ */
+export function formatInvariantAmount(amount: number, currency: string): string {
+    const places = minorUnits(currency);
+    const rounded = roundToMinorUnits(amount, currency);
+    const [whole, fraction] = decimalDigits(rounded);
+    const digits = places === 0 ? whole : `${whole}.${fraction.padEnd(places, '0').slice(0, places)}`;
+    return rounded < 0 ? `-${digits}` : digits;
 }
 
 const wholeCurrencyFormatters = new Map<string, Intl.NumberFormat>();
@@ -285,6 +392,44 @@ export function roundToMinorUnits(value: number, currency: string | null | undef
     const kept = (BigInt(whole + fraction.slice(0, places)) + up).toString().padStart(places + 1, '0');
     const magnitude = Number(places === 0 ? kept : `${kept.slice(0, -places)}.${kept.slice(-places)}`);
     return noNegZero(value < 0 ? -magnitude : magnitude);
+}
+
+/**
+ * An exact figure (lib/decimal) rounded to its currency's minor units, half away from
+ * zero, as the server's `CurrencyMinorUnits.RoundAwayFromZero` rounds it (ADR-0114 D15).
+ * A null currency rounds nothing, as {@link roundToMinorUnits} does.
+ */
+export function roundDecimalToMinorUnits(value: Decimal, currency: string | null | undefined): Decimal {
+    const places = placesOf(currency);
+    return places === null ? value : roundAwayFromZero(value, places);
+}
+
+/** `n` when it is a finite number, else null: what a derived figure falls back to, so an
+ *  infinity or a NaN never reaches a field. */
+function finiteOrNull(n: number): number | null {
+    return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * `a` × `b` computed exactly and rounded once to the currency's minor units, half away
+ * from zero: the amount a share count at a price comes to, as the server rounds it. A
+ * null currency leaves the exact product unrounded. Null, and nothing derived, when an
+ * input is not finite or the product is past the largest number (it would read as
+ * Infinity).
+ */
+export function productAtMinorUnits(a: number, b: number, currency: string | null | undefined): number | null {
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    return finiteOrNull(toNumber(roundDecimalToMinorUnits(mul(fromNumber(a), fromNumber(b)), currency)));
+}
+
+/**
+ * `a` ÷ `b` computed exactly and rounded once to `places`, half away from zero. Null,
+ * and nothing derived, when an input is not finite, `b` is zero, or the quotient is past
+ * the largest number.
+ */
+export function quotientAtPlaces(a: number, b: number, places: number): number | null {
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return null;
+    return finiteOrNull(toNumber(divide(fromNumber(a), fromNumber(b), places)));
 }
 
 /** A money input's `step`: one minor unit of the currency, or any step while it is null. */

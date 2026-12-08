@@ -186,7 +186,12 @@ public static class TransactionsEndpoints
     private static async Task<IResult?> RefuseReadOnlyRowsAsync(
         BulkTransactionsRepository bulk, Guid ledgerId, SelectionRequest selection,
         CancellationToken cancellationToken) =>
-        await bulk.HasReadOnlyRowAsync(ledgerId, selection, cancellationToken).ConfigureAwait(false)
+        await bulk.HasInKindLinkedRowAsync(selection, cancellationToken).ConfigureAwait(false)
+            ? BusinessError.Problem(
+                BusinessError.Codes.InKindRowLocked,
+                "The selection includes a transaction an in-kind transfer of shares holds, so nothing was "
+                + "changed. Leave it out of the selection, or delete that transfer first.")
+            : await bulk.HasReadOnlyRowAsync(ledgerId, selection, cancellationToken).ConfigureAwait(false)
             ? BusinessError.Problem(
                 BusinessError.Codes.SelectionIncludesReadOnly,
                 "The selection includes a row this register shows read-only, so nothing was changed. "
@@ -230,9 +235,9 @@ public static class TransactionsEndpoints
         DateOnly? date_to,
         decimal? amount_min,
         decimal? amount_max,
-        Guid? security_id,
-        string? tag,
-        Guid? category_id,
+        Guid[]? security_id,
+        string[]? tag,
+        Guid[]? category_id,
         string? status,
         DateOnly? today,
         // Mig 226. A parent CATEGORY holds no postings of its own — they are all
@@ -401,8 +406,8 @@ public static class TransactionsEndpoints
     /// trimming/nulling blank text.</summary>
     private static RegisterFilter BuildFilter(
         string? search, DateOnly? dateFrom, DateOnly? dateTo,
-        decimal? amountMin, decimal? amountMax, Guid? securityId,
-        string? tag, Guid? categoryId, string? status, DateOnly? today,
+        decimal? amountMin, decimal? amountMax, Guid[]? securityIds,
+        string[]? tags, Guid[]? categoryIds, string? status, DateOnly? today,
         bool includeSubcategories = false) =>
         new(
             Search: string.IsNullOrWhiteSpace(search) ? null : search.Trim(),
@@ -410,9 +415,9 @@ public static class TransactionsEndpoints
             DateTo: dateTo,
             AmountMin: amountMin,
             AmountMax: amountMax,
-            SecurityId: securityId,
-            Tag: string.IsNullOrWhiteSpace(tag) ? null : tag.Trim(),
-            CategoryId: categoryId,
+            SecurityIds: RegisterFilter.CleanIds(securityIds),
+            Tags: RegisterFilter.CleanTags(tags),
+            CategoryIds: RegisterFilter.CleanIds(categoryIds),
             Status: string.IsNullOrWhiteSpace(status) ? null : status,
             Today: today,
             IncludeSubcategories: includeSubcategories);
@@ -447,9 +452,9 @@ public static class TransactionsEndpoints
         DateOnly? date_to,
         decimal? amount_min,
         decimal? amount_max,
-        Guid? security_id,
-        string? tag,
-        Guid? category_id,
+        Guid[]? security_id,
+        string[]? tag,
+        Guid[]? category_id,
         string? status,
         DateOnly? today,
         // Mig 226. A parent CATEGORY holds no postings of its own — they are all
@@ -508,9 +513,9 @@ public static class TransactionsEndpoints
         DateOnly? date_to,
         decimal? amount_min,
         decimal? amount_max,
-        Guid? security_id,
-        string? tag,
-        Guid? category_id,
+        Guid[]? security_id,
+        string[]? tag,
+        Guid[]? category_id,
         DateOnly? today,
         // Must match the list's scope or the badges would count a different set
         // of entries than the rows beneath them.
@@ -749,6 +754,10 @@ public static class TransactionsEndpoints
     ///     <c>transaction-posting-leg-not-in-header</c>; nothing is written.
     ///   - A posting across currencies the reshape refuses → 422 with its
     ///     code (above); nothing is written.
+    ///   - <c>postedAt: null</c> → 422 <c>transaction-date-null</c>; the
+    ///     column is NOT NULL. <c>transactedAt: null</c> is not refused: it
+    ///     clears the entered tax date (mig 305), and is a no-op on a row
+    ///     that has none.
     /// </summary>
     private static async Task<IResult> PatchAsync(
         Guid ledgerId,
@@ -1015,6 +1024,9 @@ public static class TransactionsEndpoints
             TransactionsRepository.SetReconStatusResult.HeaderNotFound =>
                 BusinessError.Problem(BusinessError.Codes.TransactionNotInLedger,
                     "Transaction does not belong to this ledger."),
+            TransactionsRepository.SetReconStatusResult.AccountNotReconcilable =>
+                BusinessError.Problem(BusinessError.Codes.TransactionReconAccountInvalid,
+                    "Only a bank, card or brokerage account is reconciled, not a category or a holdings account."),
             _ => Results.Problem("Unknown recon-status result.", statusCode: 500),
         };
     }
@@ -1112,7 +1124,7 @@ public static class TransactionsEndpoints
                         "Header is an investment transaction; use /api/ledgers/{ledgerId}/investment-transactions/{headerId}."),
                 TransactionsRepository.PatchResult.HeaderDateNull =>
                     BusinessError.Problem(BusinessError.Codes.TransactionDateNull,
-                        "postedAt and transactedAt cannot be null. Omit the field to leave the date unchanged."),
+                        "postedAt cannot be null. Omit the field to leave the date unchanged."),
                 _ => Results.Problem("Unknown patch result.", statusCode: 500),
             };
 
@@ -1268,10 +1280,18 @@ public static class TransactionsEndpoints
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
                 "Ledger not found or not visible to this user.");
 
-        var updated = await bulk.BulkSetReconStatusAsync(
-            ledgerId, request.Selection, request.AccountId, request.Status,
-            currentUser.UserId, cancellationToken).ConfigureAwait(false);
-        return Results.Ok(new BulkReconStatusResponse(updated));
+        try
+        {
+            var updated = await bulk.BulkSetReconStatusAsync(
+                ledgerId, request.Selection, request.AccountId, request.Status,
+                currentUser.UserId, cancellationToken).ConfigureAwait(false);
+            return Results.Ok(new BulkReconStatusResponse(updated));
+        }
+        catch (ReconAccountNotReconcilableException)
+        {
+            return BusinessError.Problem(BusinessError.Codes.TransactionReconAccountInvalid,
+                "Only a bank, card or brokerage account is reconciled, not a category or a holdings account.");
+        }
     }
 
     /// <summary>

@@ -48,6 +48,18 @@ internal sealed class TxnLegRow
     public decimal? Quantity { get; set; }
     public decimal? UnitPrice { get; set; }
     /// <summary>
+    /// On the arriving leg of a transfer of shares (migration 309, ADR-0065 D2): the
+    /// purchase instant of the lot it moves, which the FIFO walk dates the lot at. Null
+    /// on every other leg, and set with <see cref="CarriedUnitCost"/>, never alone.
+    /// </summary>
+    public DateTime? CarriedAcquiredAt { get; set; }
+    /// <summary>
+    /// On the arriving leg of a transfer of shares (migration 309, ADR-0065 D2): the
+    /// moved lot's unit cost, which the FIFO walk opens the lot at, so the basis the
+    /// source gives up is the basis the destination takes. Null on every other leg.
+    /// </summary>
+    public decimal? CarriedUnitCost { get; set; }
+    /// <summary>
     /// Investment posting role marker (migration 056): one of
     /// <c>'security'</c>, <c>'income'</c>, <c>'transfer'</c>, <c>'fee'</c>;
     /// <c>NULL</c> on non-investment legs. Stamped by the importer from

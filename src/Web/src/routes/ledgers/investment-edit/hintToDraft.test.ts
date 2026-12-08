@@ -112,6 +112,29 @@ describe('hintToDraft', () => {
         expect(draft.shares).toBe(12.345);
     });
 
+    it('drops a stated fee that equals the whole total (money-market reinvest)', () => {
+        // The file states FEES equal to TOTAL. A fee is part of the total, so this one
+        // cannot be real: Amount keeps the total, price follows it, Fee stays empty.
+        const legs = [mkLeg({ accountId: BROKERAGE, amount: 0 })];
+        const draft = hintToDraft(
+            'dividend_reinvest', BROKERAGE, 'USD', header, legs,
+            null, 1583.19, 1.0, /* ingestFee */ 1583.19, /* ingestAmount */ 1583.19,
+        );
+        expect(draft.amount).toBe(1583.19);
+        expect(draft.price).toBe(1);
+        expect(draft.feeAmount).toBeNull();
+    });
+
+    it('keeps a real fee that is smaller than the total', () => {
+        const legs = [mkLeg({ accountId: BROKERAGE, amount: 0 })];
+        const draft = hintToDraft(
+            'dividend_reinvest', BROKERAGE, 'USD', header, legs,
+            null, 10, 10, /* ingestFee */ 5, /* ingestAmount */ 105,
+        );
+        expect(draft.amount).toBe(100);
+        expect(draft.feeAmount).toBe(5);
+    });
+
     it('still falls back to shares × price when the file stated no total', () => {
         // Every row imported before mig 228, and every provider that states
         // none. The reconstruction is a last resort, not the norm — but it must
@@ -275,5 +298,27 @@ describe('hintToDraft at the brokerage currency\'s places', () => {
 
     it('keeps the fee as sent while the currency is not known', () => {
         expect(buyWithFee(null, -251, 1.00495).feeAmount).toBe(1.00495);
+    });
+});
+
+// ADR-0116 D8: an imported row opens through this function, and the investment PATCH
+// sends a blank tax date as null. A tax date entered on the posted day must seed the
+// field, or an untouched Accept would clear it.
+describe('hintToDraft — the tax date', () => {
+    const open = (transactedAt: string | null) => hintToDraft(
+        'buy', BROKERAGE, 'USD', { ...header, transactedAt },
+        [mkLeg({ accountId: BROKERAGE, amount: -100 })], /* ingestSecurityId */ SECURITY,
+    );
+
+    it('seeds a tax date entered on the posted day', () => {
+        expect(open(header.postedAt).transactedAt).toBe('2026-05-29');
+    });
+
+    it('seeds a tax date on another day', () => {
+        expect(open('2026-05-27T00:00:00Z').transactedAt).toBe('2026-05-27');
+    });
+
+    it('leaves the field blank when none was entered', () => {
+        expect(open(null).transactedAt).toBe('');
     });
 });

@@ -414,10 +414,23 @@ public sealed class LedgersRepository
         }, cancellationToken);
     }
 
-    /// <summary>Remove a member's grant. Rejects removing the ledger's last owner.</summary>
-    /// <remarks>One SERIALIZABLE transaction, like <see cref="SetMemberRoleAsync"/>.</remarks>
+    /// <summary>Remove a member's grant, and hand over their saved reports on the ledger.
+    /// Rejects removing the ledger's last owner.</summary>
+    /// <param name="removedBy">The owner removing them, who inherits their shared reports;
+    /// when that is the member themselves, the ledger's longest-standing other human owner
+    /// does.</param>
+    /// <remarks>
+    /// <para>One SERIALIZABLE transaction, like <see cref="SetMemberRoleAsync"/>.</para>
+    /// <para>The saved reports (ADR-0104 D3): only an owner may write a saved report, so a
+    /// removed member's shared reports would stay visible to everyone with nobody able to
+    /// rename or delete them. <c>saved_reports_hand_over</c> (migration 306) passes them to
+    /// the heir, renamed where the heir already uses the name, and deletes the member's
+    /// private reports and their pins on the ledger. In the same transaction, after the
+    /// grant goes (it refuses while the member still holds one), so a removal never
+    /// commits without it.</para>
+    /// </remarks>
     public Task<MemberChangeResult> RemoveMemberAsync(
-        Guid ledgerId, Guid userId, CancellationToken cancellationToken = default)
+        Guid ledgerId, Guid userId, Guid removedBy, CancellationToken cancellationToken = default)
     {
         if (userId == UserRow.SystemUserId) return Task.FromResult(MemberChangeResult.SystemUser);
 
@@ -434,6 +447,9 @@ public sealed class LedgersRepository
 
             db.UserLedgerGrants.Remove(grant);
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+            _ = await db.SavedReportsHandOver(ledgerId, userId, removedBy)
+                .SingleAsync(ct).ConfigureAwait(false);
             return MemberChangeResult.Ok;
         }, cancellationToken);
     }

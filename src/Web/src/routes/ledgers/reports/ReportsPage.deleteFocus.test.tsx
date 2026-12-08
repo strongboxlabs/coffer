@@ -14,8 +14,8 @@ import { ReportsPage } from './ReportsPage';
 import { stubFetch, type FetchStub } from '@/lib/annotations/fetchStub';
 
 /**
- * A saved report deleted from its card takes the card's Delete with it (ADR-0023
- * §L). The saved reports have no add control (a report is saved from its own
+ * A saved report deleted from its card's ⋯ menu takes the card's ⋯ with it
+ * (ADR-0023 §L). The saved reports have no add control (a report is saved from its own
  * view), so with no card left focus goes to the saved reports' own region,
  * which stays on the page: named, and no Tab stop of its own. Mocked at `fetch`.
  */
@@ -38,6 +38,8 @@ beforeEach(() => {
     stub = stubFetch();
     stub
         .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Personal', role: 'owner' }])
+        // The report's owner: only an owner's card has a Delete.
+        .on('GET', /^\/api\/auth\/me$/, { id: 'user-1', username: 'reader', displayName: 'Reader', isAdmin: false })
         .on('GET', /\/reports\/saved$/, () => (deleted ? [] : [SAVED]))
         .on('DELETE', /\/reports\/saved\/rep-1$/, () => { deleted = true; return undefined; })
         .on('GET', /\/reports\/pins$/, []);
@@ -70,7 +72,8 @@ describe('deleting the last saved report', () => {
         renderPage();
         const user = userEvent.setup();
 
-        await user.click(await screen.findByRole('button', { name: 'Delete Monthly spending' }));
+        await user.click(await screen.findByRole('button', { name: 'More actions for Monthly spending' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
         await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete' }));
 
         expect(await screen.findByText('Open a report, adjust it, and save it to keep it.')).toBeInTheDocument();

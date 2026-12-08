@@ -280,6 +280,10 @@ public sealed class LegDerivedRecomputeInterceptor : SaveChangesInterceptor
         nameof(TxnLegRow.Quantity),
         nameof(TxnLegRow.UnitPrice),
         nameof(TxnLegRow.PostingRole),
+        // The lot an arriving transfer-of-shares leg carries (mig 309): read by the
+        // holdings walk only, which its own interceptor recomputes on any leg change.
+        nameof(TxnLegRow.CarriedAcquiredAt),
+        nameof(TxnLegRow.CarriedUnitCost),
         // Row bookkeeping.
         nameof(TxnLegRow.CreatedAt),
         // The stored memo-and-tags presentation (mig 264).

@@ -80,9 +80,9 @@ public sealed class ImportValidatorTests : DatabaseTest
         await conn.ExecuteAsync("ALTER TABLE txn_headers DROP CONSTRAINT txn_headers_action_check;");
         // Legless, so no originating account (mig 263).
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, action, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+            VALUES (@Id, @LedgerId, 'manual', NOW(),
                 false, false, 'misc_income', NOW(), NULL);",
             new { Id = Guid.NewGuid(), LedgerId = ledgerId });
 
@@ -102,9 +102,9 @@ public sealed class ImportValidatorTests : DatabaseTest
 
         // Header with no legs — and so, correctly, no originating account (mig 263).
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+            VALUES (@Id, @LedgerId, 'manual', NOW(),
                 false, false, NOW(), NULL);",
             new { Id = Guid.NewGuid(), LedgerId = ledgerId });
 
@@ -126,9 +126,9 @@ public sealed class ImportValidatorTests : DatabaseTest
 
         // Legless with NULL: the one state the column allows NULL for.
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(), NOW(), false, false, NOW(), NULL);",
+            VALUES (@Id, @LedgerId, 'manual', NOW(), false, false, NOW(), NULL);",
             new { Id = Guid.NewGuid(), LedgerId = ledgerId });
         var legless = await new ImportValidator(conn).ValidateAsync(ledgerId);
         Assert.True(legless.Checks.Single(c => c.Name == "originating-account").Passed);
@@ -136,9 +136,9 @@ public sealed class ImportValidatorTests : DatabaseTest
         // With legs and still NULL: no account owns it.
         var headerId = Guid.NewGuid();
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(), NOW(), false, false, NOW(), NULL);
+            VALUES (@Id, @LedgerId, 'manual', NOW(), false, false, NOW(), NULL);
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount)
             SELECT gen_random_uuid(), @Id, @LedgerId, id, 0,
                    CASE name WHEN 'Acct A' THEN -5 ELSE 5 END
@@ -285,9 +285,9 @@ public sealed class ImportValidatorTests : DatabaseTest
     {
         var id = Guid.NewGuid();
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, action, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(), NOW(), false, false, @Action, NOW(), @Owner);",
+            VALUES (@Id, @LedgerId, 'manual', NOW(), false, false, @Action, NOW(), @Owner);",
             new { Id = id, LedgerId = ledgerId, Action = action, Owner = owner });
         await StoredNotesSeed.BackfillNotesAsync(conn, ledgerId);
         return id;
@@ -343,9 +343,9 @@ public sealed class ImportValidatorTests : DatabaseTest
         {
             // Legless, so no originating account (mig 263).
             await conn.ExecuteAsync(@"
-                INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+                INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                     is_pending, is_hidden, action, created_at, originating_account_id)
-                VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+                VALUES (@Id, @LedgerId, 'manual', NOW(),
                     false, false, @Action, NOW(), NULL);",
                 new { Id = Guid.NewGuid(), LedgerId = ledgerId, Action = action });
         }
@@ -374,9 +374,9 @@ public sealed class ImportValidatorTests : DatabaseTest
 
         var headerId = Guid.NewGuid();
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(),NOW(),
+            VALUES (@Id, @LedgerId, 'manual', NOW(),
                 false, false, NOW(),
                 (SELECT id FROM accounts WHERE ledger_id = @LedgerId AND name = 'Acct A'));",
             new { Id = headerId, LedgerId = ledgerId });
@@ -467,9 +467,9 @@ public sealed class ImportValidatorTests : DatabaseTest
     {
         var headerId = Guid.NewGuid();
         await conn.ExecuteAsync(@"
-            INSERT INTO txn_headers (id, ledger_id, origin, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, posted_at,
                 is_pending, is_hidden, created_at, originating_account_id)
-            VALUES (@Id, @LedgerId, 'manual', NOW(), NOW(), false, false, NOW(), @Home);",
+            VALUES (@Id, @LedgerId, 'manual', NOW(), false, false, NOW(), @Home);",
             new { Id = headerId, LedgerId = ledgerId, Home = home });
         for (var i = 0; i < postings.Count; i++)
         {

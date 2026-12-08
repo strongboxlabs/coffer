@@ -358,8 +358,10 @@ than the 49 MB default.
 A restore upload must leave `COFFER_RESTORE_FREE_SPACE_RESERVE_MB` (1024 by default)
 free on the data volume, which also holds the stored backups; one
 that would not is refused before anything is written. Backups made from 0.121.0 on are
-format v3, which an earlier Coffer cannot read — restore them with this version or later
-(every earlier backup still restores here).
+format v3, which an earlier Coffer cannot read — restore them with this version or later.
+A backup taken on 0.128.0 or later restores here. One taken on an earlier version is refused
+from 0.146.0 on ([ADR-0119](decisions/0119-the-balance-guard-and-the-in-kind-convert.md) D9):
+restore it on 0.145.0, start that once so it finishes its own upgrade, then upgrade.
 
 **On the source install — export an artifact:**
 
@@ -595,20 +597,28 @@ receives it.
 resolved itself, newer than what is installed, asked for within the last 15 minutes, and not
 asked for before. The API cannot make it do anything else: it names a version and nothing more.
 While the upgrade runs the app is unavailable. The tab reconnects by itself and shows the result.
+When it succeeds, that page and any other Coffer tab left open are still the old version: the
+result card offers **Reload** for the page and says to reload the other tabs too, which are not
+told.
 
 **Commands, on the host, as the install user:**
 
 | Command | What it does |
 |---|---|
-| `bash ~/coffer/app-upgrades.sh status` | The updater's state, the last run and its exit status, and the last ticks. The authoritative word on what happened. |
+| `bash ~/coffer/app-upgrades.sh status` | The updater's state, the last run and its exit status, and the last ticks. When the last run failed, the end of its `run-<id>.log` too: the line it stopped on and what led up to it. The authoritative word on what happened. |
 | `bash ~/coffer/app-upgrades.sh probe` | A read-only self-check: docker, the cron line, the mailbox volume. |
 | `bash ~/coffer/app-upgrades.sh disable` / `enable` | Stop or resume acting on requests. Disabled, the tick keeps reporting `disabled`, so the tab can tell it from broken. `enable` also writes a missing cron line. |
 | `bash ~/coffer/app-upgrades.sh ack` | After a run failed **after it began changing the install** (exit 12 or 14), allow new upgrades again once you have looked. |
-| `bash ~/coffer/app-upgrades.sh set-token` | For a private fork, store the repository token and the registry token in `~/coffer/upgrades/secrets/` (0600). Prompts without echo. |
+| `bash ~/coffer/app-upgrades.sh set-token` | For a private fork, store the repository token and the registry token in `~/coffer/upgrades/secrets/` (0600). Prompts without echo. `set-token repo` or `set-token registry` replaces only that one. |
 
 State is in `~/coffer/upgrades/` (0700): `tick.log` (capped), one `run-<id>.log` per run, the
 list of consumed request ids, and the flags. If the tab says the updater is not responding,
 check `crontab -l` for the line ending `# coffer-upgrades <install dir>`, and run `probe`.
+
+Each tick starts one short-lived `coffer-mbx-*` container, so a container monitor sees one every
+minute. From 0.145.1 it exits 0. Before that it was killed at the end of the tick and reported
+exit code 137, which is not a crash and not an out-of-memory kill; a monitor that alerts on
+non-zero exits will keep showing it until the host is upgraded.
 
 **When a run fails.** The exit status says where: 10 the preflight failed, 11 it failed before
 the first change, 13 the release predates this feature, so the host did not run it (all three:
@@ -626,7 +636,11 @@ the end of its `run-<id>.log`: nothing says how far it got. Rollback is the rest
 it came from, and it loses changes made after it ([upgrading.md](upgrading.md#rollback)).
 
 **A private fork** needs two tokens on the host (`set-token`), and the repository token in
-the tab too, under Settings, for the release check. The tab's copy is sealed under the master
+the tab too, under Settings, for the release check. A host token that has expired or been revoked
+stops the run in its preflight (exit 10, nothing changed), and `status` shows which one:
+`ghcr login failed` is the registry token, and a release or file that could not be read is the
+repository token. Replace only that one with `set-token registry` or `set-token repo`, then start
+the upgrade again. The tab's copy is sealed under the master
 key like the Drive token: backups carry it, rotation re-wraps it, and a restore onto another
 install discards it, after which the tab says it is not stored.
 
@@ -1542,6 +1556,18 @@ An install upgraded from then has its volumes handed over once; see
 
 The root filesystem stays writable. A read-only root would need a tmpfs large enough for
 a restore, which decrypts the whole backup to temp, and that is the worse trade.
+
+A report's Transactions CSV writes nothing to temp or anywhere else on disk. The API holds
+each export in memory, at most 64 MB of it, from the first line it reads until the download
+ends, and refuses a larger one, before sending anything, with a message to narrow the range
+or the filters ([ADR-0117](decisions/0117-a-figure-opens-its-transactions.md) D7). The cap
+is fixed in the code, a sixteenth of the API's default `mem_limit` above, and no setting
+changes it. The API holds as many exports at once, across every user and ledger, as half
+its managed heap takes at an export's 96 MiB peak, counted once at startup. That is four
+under the default 1g `COFFER_API_MEM_LIMIT` (a 768 MiB heap), three from 768m, two from
+512m and one below that, and never more than four, so a limit above 1g does not raise it. One
+more is refused at once, before any line is read, with a message that names that count and
+asks to try again in a moment.
 
 If you need to debug inside either container with a tool that wants a capability
 (`strace` and `gdb` need `SYS_PTRACE`), add it to that service's `cap_add`

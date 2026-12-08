@@ -250,6 +250,7 @@ describe('the merge dialog', () => {
     it('sends the merge to the destination chosen', async () => {
         const merge = vi.spyOn(apiModule, 'mergeCategory').mockResolvedValue({
             transactionsMoved: 4, childrenReparented: 0, dryRun: false, budgetTargetsMoved: 2, budgetTargetsDropped: 0,
+            savedReportsRepointed: 0,
         });
         const { queryClient } = renderPanel([
             node({ id: 'c1', name: 'Groceries', transactionCount: 4 }),

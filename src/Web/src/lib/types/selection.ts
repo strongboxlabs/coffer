@@ -76,9 +76,9 @@ export type SelectionRequest =
           dateTo?: string;
           amountMin?: number;
           amountMax?: number;
-          securityId?: string;
-          tag?: string;
-          categoryId?: string;
+          securityIds?: string[];
+          tags?: string[];
+          categoryIds?: string[];
           /**
            * The register is widened to the category's DESCENDANTS (mig 226).
            *

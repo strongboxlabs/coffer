@@ -6,7 +6,8 @@
   each estimate rounds once at its account's currency's places, half away from zero;
   D10: a fixed-amount series between currencies seeds both amounts from the template);
   D10 amended 2026-11-17 (an estimating series' occurrence opens on its estimate, in one
-  currency too)
+  currency too); D9 amended 2026-11-24 by [ADR-0116](0116-tax-date-entered-vs-implied.md)
+  (`/fire/bank` carries an optional tax date, and a series carries none)
 * Date: 2026-06-15
 * Related: ADR-0047 (reminders backend + mutation API), ADR-0048 (live/template
   view layer), ADR-0023 (modern-web UX conventions), ADR-0043 (account/category
@@ -214,6 +215,14 @@ account as a live create does: `/fire/bank` with `account-inactive`,
 `FireBankReminderRequest` carries the memo and tags in a `notes` member, the
 live create's (ADR-0025, amendment of this date), written from its source
 account.
+
+*Amended 2026-11-24 ([ADR-0116](0116-tax-date-entered-vs-implied.md) D11, D12): the tax
+date.* `FireBankReminderRequest` gains an optional `transactedAt`, with the live bank
+create's meaning: null or omitted is not entered, and any value is stored as sent. The
+bank Post or skip dialog showed a Tax date field whose value the route dropped. The
+investment fire embeds the investment create body and already kept it. A series carries
+no tax date: its template stores NULL, the series editors have no Tax date field, and an
+occurrence the auto-post job posts has none.
 
 Both live `CreateAsync` methods gained an occurrence-stamp parameter + an
 ambient-transaction check, so each fire path runs the live create + catch-up

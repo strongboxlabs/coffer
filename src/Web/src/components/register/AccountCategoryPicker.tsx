@@ -14,6 +14,7 @@ import { SegmentedControl, type SegmentedOption } from '@/components/ui/Segmente
 import { useFieldSizeClass } from '@/components/ui/fieldSize';
 import { pendingTextProps, refuseKey } from '@/components/ui/pending';
 import { happenedInside } from '@/components/ui/popoverDismissal';
+import { ACCOUNT_TYPE_ORDER, accountTypeLabel } from './accountTypeOrder';
 import {
     buildCategoryTreeRows,
     categoryPathMatches,
@@ -99,22 +100,6 @@ const DOMAIN_OPTIONS: readonly SegmentedOption<Domain>[] = [
     { value: 'accounts', label: 'Accounts', hint: '⌥2' },
     { value: 'categories', label: 'Categories', hint: '⌥3' },
 ];
-
-// Display order + label for account-type groups.
-const ACCOUNT_TYPE_ORDER: ReadonlyArray<[type: string, label: string]> = [
-    ['bank', 'Bank'],
-    ['cash', 'Cash'],
-    ['credit_card', 'Credit card'],
-    ['investment', 'Investment'],
-    ['asset', 'Asset'],
-    ['liability', 'Liability'],
-    ['loan', 'Loan'],
-];
-
-function accountTypeLabel(type: string): string {
-    return ACCOUNT_TYPE_ORDER.find(([t]) => t === type)?.[1]
-        ?? type.replace('_', ' ');
-}
 
 type Row =
     | { kind: 'header'; key: string; label: string }
@@ -508,6 +493,20 @@ export function AccountCategoryPicker({
         openPanel();
     }
 
+    // A press on the field opens the list when it is closed, as focus arriving does:
+    // a pick closes the list and leaves focus here, so focus cannot open it again,
+    // and choosing the next value is a press away. On the press, not the
+    // click: a click on an option or a heading reaches the input too, through the
+    // label it is in, and would reopen the list a pick has just closed. A press
+    // that brings focus here is focus's to open. One on the field that has it would
+    // drop the caret where it landed, undoing the path selected on open so the
+    // first keystroke replaces it; it is the open's alone.
+    function onPressInput(e: ReactMouseEvent<HTMLInputElement>) {
+        if (open || disabled || pending || document.activeElement !== inputRef.current) return;
+        e.preventDefault();
+        openPanel();
+    }
+
     // Escape with the list open closes the list and nothing else, the rule
     // every list in the editors follows (ADR-0023 §F): marked handled with
     // preventDefault and stopped, so the edit or the dialog stays open and
@@ -593,6 +592,7 @@ export function AccountCategoryPicker({
                 placeholder={placeholder}
                 disabled={disabled}
                 onFocus={onFocusInput}
+                onMouseDown={onPressInput}
                 onChange={(e) => {
                     if (!open) setOpen(true);
                     setQuery(e.target.value);
@@ -729,9 +729,12 @@ function PickerLabel({
         return <span className="min-w-0 truncate" title={path}>{account.name}</span>;
     }
 
-    const cut = path.lastIndexOf('/');
-    const ancestors = cut >= 0 ? path.slice(0, cut + 1) : '';
-    const leaf = cut >= 0 ? path.slice(cut + 1) : path;
+    // The leaf is the category's own name, which may hold the separator itself, so the
+    // path is cut where that name begins, never at its last "/".
+    const leaf = account.name;
+    const ancestors = path.length > leaf.length && path.endsWith(`/${leaf}`)
+        ? path.slice(0, path.length - leaf.length)
+        : '';
 
     return (
         <span className="flex min-w-0 items-baseline" title={path}>

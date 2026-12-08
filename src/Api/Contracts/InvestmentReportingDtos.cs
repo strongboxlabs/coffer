@@ -57,6 +57,9 @@ public sealed record HeldInSlice(Guid AccountId, string AccountName, decimal Qua
 /// <see cref="RateUnavailable"/> names each missing pair and day (ADR-0114 D9).
 /// </para>
 /// </summary>
+/// <param name="PricedFrom">Where the valuation's price came from: <c>close</c> (a
+/// quote-feed close), <c>trade</c> (a price derived from a trade) or <c>cost</c> (no price,
+/// carried at cost basis); a row across accounts takes the weakest (ADR-0118).</param>
 public sealed record HoldingSnapshotRow(
     Guid SecurityId,
     string? Ticker,
@@ -69,7 +72,8 @@ public sealed record HoldingSnapshotRow(
     decimal? UnrealizedGain,
     decimal? UnrealizedGainPct,
     IReadOnlyList<HeldInSlice> HeldIn,
-    IReadOnlyList<RateUnavailable> RateUnavailable);
+    IReadOnlyList<RateUnavailable> RateUnavailable,
+    string? PricedFrom = null);
 
 /// <summary>
 /// Holdings as of an instant, valued through the SAME feeder <c>returns</c> and
@@ -120,12 +124,15 @@ public enum AllocationDimension { AssetClass, Region, VehicleType, Security, Acc
 /// share of the converted total. Either is null when it needs a missing rate, named in
 /// <see cref="RateUnavailable"/> (ADR-0114 D9).
 /// </remarks>
+/// <param name="BucketId">The security's id for a <c>security</c> bucket, the brokerage's
+/// for an <c>account</c> bucket; null for the other dimensions (ADR-0118).</param>
 public sealed record AllocationRow(
     string Bucket,
     decimal? MarketValue,
     decimal? Percent,
     string CurrencyCode,
-    IReadOnlyList<RateUnavailable> RateUnavailable);
+    IReadOnlyList<RateUnavailable> RateUnavailable,
+    Guid? BucketId = null);
 
 /// <summary>
 /// A security classified <c>multi_asset</c> that has no component weights
@@ -159,7 +166,13 @@ public sealed record UndecomposedMultiAsset(
 /// for no visible reason. <see cref="ExcludedBrokerageCash"/> states it, and the
 /// identity <c>TotalMarketValue + ExcludedBrokerageCash == returns.endValue</c>
 /// holds exactly when both value the same instant. With no instant given, both
-/// value the end of the caller's today. A returns window with an explicit end is
+/// value the end of the caller's today. It has one exception, at that now and at a
+/// later instant before the balance arrives: a brokerage with a funded opening balance
+/// whose start date is after today, and no posting by today that brought it in, holds
+/// that balance here but not in <c>returns.endValue</c>, which counts it only from its
+/// arrival, as a contribution (<c>OpeningBalanceArrival</c>; ADR-0085, 2026-11-24
+/// amendment). At an instant before now such a brokerage holds no cash here either, so
+/// the identity holds there. A returns window with an explicit end is
 /// exclusive of it and valued at the instant before it, one microsecond earlier,
 /// so it matches an allocation at that instant; an allocation AT the end also counts
 /// whatever is dated there.
@@ -243,6 +256,9 @@ public sealed record SecurityInfo(
     string? TaxCharacter,
     bool IsActive);
 
+/// <param name="Id">The price point's id — what <c>update_price</c> and <c>delete_price</c>
+/// take as priceId.</param>
+/// <param name="CurrencyCode">The ISO 4217 currency of <c>Price</c>.</param>
 /// <param name="Source">Where the price came from (ADR-0054 D2 / ADR-0070):
 /// <c>import</c>, <c>fetch</c>, <c>manual</c>, <c>simplefin</c> or
 /// <c>trade</c>. Without it a reader cannot tell a figure someone typed from a
@@ -253,16 +269,19 @@ public sealed record SecurityInfo(
 /// the price a deleted trade left behind, and nothing records WHICH transaction
 /// wrote a price, so this is inferred.</param>
 public sealed record PricePoint(
-    DateOnly PriceDate, decimal Price, decimal? High, decimal? Low, long? Volume,
-    string Source, bool Unbacked);
+    Guid Id, DateOnly PriceDate, decimal Price, string CurrencyCode, decimal? High, decimal? Low,
+    long? Volume, string Source, bool Unbacked);
 
-/// <summary>Group dimension for investment income.</summary>
-public enum InvestmentIncomeGroupBy { Security, Account }
+/// <summary>Group dimension for investment income: the security, the brokerage, or the
+/// income category the payment was booked to (ADR-0118).</summary>
+public enum InvestmentIncomeGroupBy { Security, Account, Category }
 
 /// <summary>One income bucket (ADR-0063 v2 <c>investment_income</c>): dividend /
 /// interest / misc income from <c>posting_role='income'</c> legs, normalized to a
-/// positive magnitude. <see cref="GroupId"/> is the security or brokerage id (null
-/// for misc income with no security); <see cref="Period"/> is set when bucketed.</summary>
+/// positive magnitude. <see cref="GroupId"/> is the security, brokerage or income
+/// category id, null for the "(no security)" group (a payment with no security) and the
+/// "(no account)" group (one facing no brokerage) (ADR-0118 D9); <see cref="Period"/> is
+/// set when bucketed.</summary>
 /// <remarks>
 /// <see cref="Amount"/> is in <see cref="CurrencyCode"/>. A row grouped by account is that
 /// brokerage's own figure and stays in its currency; a row grouped by security combines
@@ -309,11 +328,15 @@ public sealed record InvestmentIncomeResult(
 /// rate is null, with every figure derived from it, and <see cref="RateUnavailable"/> names
 /// each missing pair and day (ADR-0114 D9).
 /// </remarks>
+/// <param name="TaxTreatments">The tax treatments among the row's sales, each sale under
+/// its brokerage's (<c>Taxable</c>, <c>TaxDeferred</c>, <c>TaxFree</c>, <c>Other</c>,
+/// <c>NotSet</c>; ADR-0066, ADR-0118).</param>
 public sealed record RealizedGainSummaryRow(
     Guid SecurityId, string? Ticker, string Name,
     decimal? Proceeds, decimal? CostBasisSold, decimal? RealizedGain,
     decimal? RealizedGainShortTerm, decimal? RealizedGainLongTerm,
-    IReadOnlyList<RateUnavailable> RateUnavailable);
+    IReadOnlyList<RateUnavailable> RateUnavailable,
+    IReadOnlyList<string>? TaxTreatments = null);
 
 /// <summary>Realized gains per security and their totals.</summary>
 /// <remarks>
@@ -322,6 +345,8 @@ public sealed record RealizedGainSummaryRow(
 /// totals are the rows' sums, so a row that needs a missing rate makes each total it feeds
 /// null, and <see cref="RateUnavailable"/> names every missing pair and day.
 /// </remarks>
+/// <param name="Sales">Each sale with the lots it consumed and its tax treatment, when
+/// asked for; null otherwise (ADR-0118).</param>
 public sealed record RealizedGainsResult(
     IReadOnlyList<RealizedGainSummaryRow> Rows,
     decimal? TotalProceeds,
@@ -332,7 +357,8 @@ public sealed record RealizedGainsResult(
     string CurrencyCode,
     IReadOnlyList<RateUnavailable> RateUnavailable,
     DateTime ComputedAt,
-    string EngineVersion) : IReportProvenance;
+    string EngineVersion,
+    IReadOnlyList<GainSale>? Sales = null) : IReportProvenance;
 
 /// <summary>
 /// One brokerage's contribution to a LEDGER-scope returns report: what it was
@@ -679,23 +705,35 @@ public sealed record ReturnsSeriesPoint(
 /// its own currency. <see cref="Points"/> has one entry per period end, the same period ends
 /// for every series of a result.
 /// </summary>
+/// <param name="AccountIds">The accounts of an <c>accounts</c> line, several brokerages
+/// together; null on any other line (ADR-0118).</param>
 public sealed record ReturnsSeries(
     string Scope,
     Guid? AccountId,
     string? AccountName,
     string CurrencyCode,
-    IReadOnlyList<ReturnsSeriesPoint> Points);
+    IReadOnlyList<ReturnsSeriesPoint> Points,
+    IReadOnlyList<Guid>? AccountIds = null);
 
 /// <summary>
 /// Returns over time (ADR-0104 D6): the time-weighted index, the cumulative gain and
 /// the money-weighted return of the 12 months ending there, at the end of each period of
 /// <see cref="Interval"/> (<c>month</c>, <c>quarter</c> or <c>year</c>) in
 /// [<see cref="From"/>, <see cref="To"/>], the last clamped to the caller's today.
+/// <see cref="To"/> is the last instant the series counts, its last period end: the instant
+/// before the exclusive end the request named, or the end of the caller's today when no end
+/// was named or that is earlier. It is never earlier than <see cref="From"/>, so a window
+/// whose end is its start has its start as its only period end. A window that opens after
+/// the end of the caller's today, with an end named or none, has no period end (ADR-0118
+/// D2): the combined line alone, with no point, <see cref="Summary"/> null, and
+/// <see cref="From"/> and <see cref="To"/> both its start.
 /// <para>
 /// Every series is the same time-weighted chain <c>returns</c> reports, run once over
 /// the instants money crossed the scope's edge; a period end only READS it. Sampling
-/// by month or by year therefore cannot change a figure, and the last point's index
-/// is the window's time-weighted growth that <c>returns</c> reports annualized.
+/// by month or by year therefore cannot change a figure. For a window whose last day is no
+/// later than the caller's today, the last point's index is the window's time-weighted
+/// growth that <c>returns</c> reports annualized; a window that ends later stops at the
+/// caller's now, while <c>returns</c> values the end itself.
 /// Money is in each series' <see cref="ReturnsSeries.CurrencyCode"/>.
 /// </para>
 /// <para>
@@ -703,6 +741,9 @@ public sealed record ReturnsSeries(
 /// each point of every series then carries its value (<see cref="ReturnsSeriesPoint.Benchmark"/>).
 /// </para>
 /// </summary>
+/// <param name="Summary">The whole range for the combined line (the ledger, the one
+/// account, or the group), as <c>returns</c> computes it for the same scope and window;
+/// null when the combined line has no point, a window that opens after today (ADR-0118 D2).</param>
 public sealed record ReturnsSeriesResult(
     DateTime From,
     DateTime To,
@@ -710,21 +751,35 @@ public sealed record ReturnsSeriesResult(
     IReadOnlyList<ReturnsSeries> Series,
     ReturnsBenchmark? Benchmark,
     DateTime ComputedAt,
-    string EngineVersion) : IReportProvenance;
+    string EngineVersion,
+    ReturnsResult? Summary = null) : IReportProvenance;
 
 /// <summary>
-/// A detected in-kind-transfer candidate (ADR-0065 D4): a disposal (sell/sellx)
-/// in one investment account paired with an acquisition (buy/buyx) in another, of
-/// the SAME security, SAME calendar date, and EQUAL share quantity — the shape an
-/// in-kind rollover/ACATS takes when it was (mis-)recorded as sell+buy. The user
-/// reviews each against a brokerage statement, then converts it to a single
-/// <c>transfer_shares</c> (zero realized gain, basis carried).
-/// <see cref="SourceHadFee"/>/<see cref="DestHadFee"/> warn that the original pair
-/// carried a fee leg the in-kind transfer will drop.
+/// A detected in-kind-transfer unit (ADR-0065 D4 amended): a disposal (sell/sellx) in one
+/// brokerage and the acquisition or acquisitions (buy/buyx) in another, of the SAME
+/// security on the SAME UTC day, in ONE currency, that are the shape an in-kind rollover
+/// takes when it was recorded as a sale and a purchase. Either one sale whose buys add up
+/// to it exactly, or a sale and a buy whose share counts match each other and no other.
+/// Every other sale and buy of the day and security between the two is listed as not
+/// convertible, with the reason. The user reviews each against a statement, runs the
+/// convert as a dry run, then converts.
 /// </summary>
+/// <param name="SellHeaderId">The sale; null on a row that lists buys no sale on the source
+/// is left to match.</param>
+/// <param name="BuyHeaderIds">The buys, one or several; empty on a row that lists a sale
+/// no buy on the destination is left to match.</param>
+/// <param name="Quantity">The sale's shares, positive; null when the row has no sale.</param>
+/// <param name="BuyQuantity">The buys' shares together.</param>
+/// <param name="SaleCash">What the sale brought into the source brokerage, its cash line.</param>
+/// <param name="BuyCash">What the buys took out of the destination brokerage, together.</param>
+/// <param name="HasFee">Whether any member carries a fee line, which the correction copies.</param>
+/// <param name="Convertible">Whether the convert would take it as it is.</param>
+/// <param name="Reason">Why not, when it is not.</param>
+/// <param name="CashTransfers">The day's cash transfers between the two brokerages, as
+/// context: never members, never changed by a conversion.</param>
 public sealed record InKindTransferCandidate(
-    Guid SellHeaderId,
-    Guid BuyHeaderId,
+    Guid? SellHeaderId,
+    IReadOnlyList<Guid> BuyHeaderIds,
     Guid SourceAccountId,
     string SourceAccountName,
     Guid DestAccountId,
@@ -732,7 +787,16 @@ public sealed record InKindTransferCandidate(
     Guid SecurityId,
     string? SecurityTicker,
     string? SecurityName,
-    decimal Quantity,
+    decimal? Quantity,
+    decimal BuyQuantity,
+    decimal SaleCash,
+    decimal BuyCash,
     DateTime Date,
-    bool SourceHadFee,
-    bool DestHadFee);
+    bool HasFee,
+    bool Convertible,
+    string? Reason,
+    IReadOnlyList<Guid> CashTransfers)
+{
+    /// <summary>The first buy, for a 1:1 unit; null on a row with no buy.</summary>
+    public Guid? BuyHeaderId => BuyHeaderIds.Count > 0 ? BuyHeaderIds[0] : null;
+}

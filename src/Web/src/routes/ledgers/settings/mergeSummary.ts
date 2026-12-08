@@ -8,12 +8,34 @@ export interface MergeSummary {
     savedReportsRepointed: number;
 }
 
+/** What a category merge reported back, named for the confirmation the Categories panel shows. */
+export interface CategoryMergeSummary {
+    /** The merged-away category's path, and the destination's. */
+    from: string;
+    into: string;
+    transactionsMoved: number;
+    childrenReparented: number;
+    /** As {@link MergeSummary.savedReportsRepointed}. */
+    savedReportsRepointed: number;
+}
+
 /** The confirmation line after a merge: what moved, and which saved reports followed. */
 export function mergeSummaryText(s: MergeSummary): string {
     const moved = `${s.assignmentsMoved} tag assignment${s.assignmentsMoved === 1 ? '' : 's'} moved`;
-    const n = s.savedReportsRepointed;
-    const reports = n > 0
-        ? `; ${n} saved report${n === 1 ? ' now filters' : 's now filter'} on “${s.into}”`
+    return `Merged “${s.from}” into “${s.into}”: ${moved}${savedReportsClause(s.savedReportsRepointed, s.into)}.`;
+}
+
+/** The confirmation line after a category merge, in the tag merge's words. */
+export function categoryMergeSummaryText(s: CategoryMergeSummary): string {
+    const transactions = `${s.transactionsMoved} transaction${s.transactionsMoved === 1 ? '' : 's'}`;
+    const children = s.childrenReparented > 0
+        ? ` and ${s.childrenReparented} sub-categor${s.childrenReparented === 1 ? 'y' : 'ies'}`
         : '';
-    return `Merged “${s.from}” into “${s.into}”: ${moved}${reports}.`;
+    return `Merged “${s.from}” into “${s.into}”: ${transactions}${children} moved`
+        + `${savedReportsClause(s.savedReportsRepointed, s.into)}.`;
+}
+
+/** The saved reports that followed a merge, as a clause; nothing when none did. */
+function savedReportsClause(n: number, into: string): string {
+    return n > 0 ? `; ${n} saved report${n === 1 ? ' now filters' : 's now filter'} on “${into}”` : '';
 }

@@ -50,7 +50,9 @@ internal sealed class ReportPinsRepository
                 on pin.SavedReportId equals report.Id into joined
             from report in joined.DefaultIfEmpty()
             where pin.LedgerId == ledgerId
-            orderby pin.SortOrder
+            // Then by when and which, so two pins that share a place (a reorder racing a
+            // new pin's append) still list the same way every time.
+            orderby pin.SortOrder, pin.CreatedAt, pin.Id
             select new
             {
                 pin.SavedReportId,
@@ -141,6 +143,78 @@ internal sealed class ReportPinsRepository
                         && p.LedgerId == ledgerId
                         && p.CatalogKey == catalogKey)
             .ExecuteDeleteAsync(cancellationToken);
+
+    /// <summary>
+    /// Put the acting user's rail for this ledger in the order given (ADR-0104 D2 and D3:
+    /// drag, or Move up / Move down). Returns false, changing nothing, unless
+    /// <paramref name="order"/> names each pin of the rail exactly once and nothing else.
+    /// </summary>
+    /// <remarks>
+    /// <para>The whole list rather than one move, so the server never has to guess where a
+    /// pin lands among pins the client did not mention, and a client working from a stale
+    /// rail is refused rather than half applied.</para>
+    /// <para>"The rail" is what <see cref="ListAsync"/> shows: a saved pin whose report
+    /// the user can no longer see (its owner stopped sharing it) is not in it and is not
+    /// named. Such pins go after the ones named, in the order they had, so one that comes
+    /// back when the report is shared again lands at the end rather than at a place the
+    /// user arranged around without seeing it.</para>
+    /// <para>A pin can go between the read and the save: unpinned in another tab, or its
+    /// report deleted by its owner or handed over on a removal, which takes the pin with it.
+    /// Every pin read is written, whether or not its place changed, so such a pin fails the
+    /// save (no row to update) rather than drop out of an order the caller never saw
+    /// without it; the save's batch is rolled back whole, and the answer is the same false a
+    /// stale list gets.</para>
+    /// </remarks>
+    public async Task<bool> ReorderAsync(
+        Guid ledgerId,
+        Guid userId,
+        IReadOnlyList<PinOrderEntry> order,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+
+        var pins = await _db.ReportPins
+            .Where(p => p.LedgerId == ledgerId && p.UserId == userId)
+            .OrderBy(p => p.SortOrder).ThenBy(p => p.CreatedAt).ThenBy(p => p.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var savedIds = pins.Where(p => p.SavedReportId is not null).Select(p => p.SavedReportId!.Value).ToList();
+        var visible = (await _db.SavedReports.AsNoTracking()
+                .Where(r => r.LedgerId == ledgerId && savedIds.Contains(r.Id))
+                .Select(r => r.Id)
+                .ToListAsync(cancellationToken).ConfigureAwait(false))
+            .ToHashSet();
+        var rail = pins.Where(p => p.CatalogKey is not null || visible.Contains(p.SavedReportId!.Value)).ToList();
+
+        if (order.Count != rail.Count) return false;
+        var placed = new List<ReportPinRow>(rail.Count);
+        foreach (var entry in order)
+        {
+            var pin = rail.FirstOrDefault(p => entry.SavedReportId is { } id
+                ? p.SavedReportId == id
+                : p.CatalogKey is not null && string.Equals(p.CatalogKey, entry.CatalogKey, StringComparison.Ordinal));
+            if (pin is null || placed.Contains(pin)) return false;
+            placed.Add(pin);
+        }
+
+        var position = 0;
+        foreach (var pin in placed.Concat(pins.Except(rail)))
+        {
+            pin.SortOrder = position++;
+            _db.Entry(pin).Property(p => p.SortOrder).IsModified = true;
+        }
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // A pin read above was deleted since. Nothing was written; the context forgets
+            // the pins it changed, so nothing else this request saves writes them.
+            _db.ChangeTracker.Clear();
+            return false;
+        }
+        return true;
+    }
 
     /// <summary>
     /// Append, so pinning something does not reorder what is already there.

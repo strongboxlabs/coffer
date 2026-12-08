@@ -870,11 +870,11 @@ public sealed class BrokerageTransferAndOriginalsBackfillTests : DatabaseTest
         var postedAt = new DateTime(occurrenceDate, TimeOnly.MinValue, DateTimeKind.Utc);
         await conn.ExecuteAsync("""
             INSERT INTO txn_headers
-                (id, ledger_id, origin, external_id, payee, memo, posted_at, transacted_at,
+                (id, ledger_id, origin, external_id, payee, memo, posted_at,
                  check_number, is_pending, is_hidden, is_merged_into, action,
                  is_recurring_template, recurring_transaction_id, occurrence_date,
                  originating_account_id)
-            SELECT @Id, rt.ledger_id, 'manual', NULL, t.payee, t.memo, @PostedAt, @PostedAt,
+            SELECT @Id, rt.ledger_id, 'manual', NULL, t.payee, t.memo, @PostedAt,
                    t.check_number, FALSE, FALSE, NULL, t.action,
                    FALSE, rt.id, @OccurrenceDate,
                    t.originating_account_id

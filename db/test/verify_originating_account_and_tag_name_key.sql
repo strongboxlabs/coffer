@@ -1,6 +1,7 @@
 -- Verify the permanent objects of migration 263: tag_name_key / tag_name_keys,
--- saved_report_spec_tag_id, saved_reports_repoint_tag,
 -- transfer_shares_source_brokerages, and the originating-account reference.
+-- 263's saved-report tag parser and repoint were replaced by migration 306, which
+-- reads tag filters as lists; verify_saved_report_lists_and_hand_over.sql checks them.
 --
 -- 263's backfill runs once over existing data, and its end assertion fails the
 -- upgrade on a broken result; the C# migration tests drive it over fixtures. What
@@ -9,10 +10,6 @@
 --
 --   * tag_name_key is the one definition of "the same tag name": lower() of the
 --     name with leading and trailing .NET white space removed, and nothing else.
---   * saved_report_spec_tag_id never casts a malformed tagId; it answers NULL.
---   * saved_reports_repoint_tag runs as its owner, past RLS, so its own grant
---     check is the only access control it has. Both refusals are exercised, and
---     the one UPDATE it makes is pinned to one ledger, one tag and one field.
 --   * transfer_shares_source_brokerages names exactly one source brokerage, by
 --     posting where a posting pairs it, else by the holdings link.
 --   * originating_account_id references an account of the header's own ledger,
@@ -73,136 +70,6 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
--- saved_report_spec_tag_id
--- ---------------------------------------------------------------------------
-DO $$
-DECLARE
-    v_tag uuid := '6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b';
-BEGIN
-    IF public.saved_report_spec_tag_id(jsonb_build_object('tagId', v_tag::text)) IS DISTINCT FROM v_tag THEN
-        RAISE EXCEPTION 'saved_report_spec_tag_id did not read a hyphenated uuid string';
-    END IF;
-    IF public.saved_report_spec_tag_id(jsonb_build_object('tagId', upper(v_tag::text))) IS DISTINCT FROM v_tag THEN
-        RAISE EXCEPTION 'saved_report_spec_tag_id did not read an upper-case uuid string';
-    END IF;
-
-    -- Anything else is no tag, and never an error.
-    IF public.saved_report_spec_tag_id('{"tagId": 5}'::jsonb) IS NOT NULL
-       OR public.saved_report_spec_tag_id('{"tagId": null}'::jsonb) IS NOT NULL
-       OR public.saved_report_spec_tag_id('{"tagId": "not-a-uuid"}'::jsonb) IS NOT NULL
-       OR public.saved_report_spec_tag_id(jsonb_build_object('tagId', replace(v_tag::text, '-', ''))) IS NOT NULL
-       OR public.saved_report_spec_tag_id(jsonb_build_object('tagId', jsonb_build_array(v_tag::text))) IS NOT NULL
-       OR public.saved_report_spec_tag_id('{}'::jsonb) IS NOT NULL THEN
-        RAISE EXCEPTION 'saved_report_spec_tag_id read a tag from a spec that names none';
-    END IF;
-
-    RAISE NOTICE 'OK: saved_report_spec_tag_id';
-END $$;
-
--- ---------------------------------------------------------------------------
--- saved_reports_repoint_tag
--- ---------------------------------------------------------------------------
-DO $$
-DECLARE
-    v_ledger      uuid := gen_random_uuid();
-    v_other       uuid := gen_random_uuid();
-    v_editor      uuid := gen_random_uuid();
-    v_viewer      uuid := gen_random_uuid();
-    v_member      uuid := gen_random_uuid();
-    v_from        uuid := gen_random_uuid();
-    v_to          uuid := gen_random_uuid();
-    v_unrelated   uuid := gen_random_uuid();
-    v_foreign_tag uuid := gen_random_uuid();
-    v_stamp       timestamptz := TIMESTAMPTZ '2026-01-02 03:04:05+00';
-    v_repointed   integer;
-    v_visible     integer;
-BEGIN
-    INSERT INTO ledgers (id, name) VALUES (v_ledger, 'Repoint Test'), (v_other, 'Repoint Other');
-    INSERT INTO users (id, display_name)
-         VALUES (v_editor, 'editor'), (v_viewer, 'viewer'), (v_member, 'member');
-    INSERT INTO user_ledger_grants (user_id, ledger_id, role)
-         VALUES (v_member, v_ledger, 'owner'), (v_editor, v_ledger, 'editor'),
-                (v_viewer, v_ledger, 'viewer'), (v_member, v_other, 'owner');
-    INSERT INTO tags (id, ledger_id, name)
-         VALUES (v_from, v_ledger, 'from'), (v_to, v_ledger, 'to'),
-                (v_unrelated, v_ledger, 'unrelated'), (v_foreign_tag, v_other, 'foreign');
-
-    INSERT INTO saved_reports (ledger_id, owner_user_id, name, spec, visibility, updated_at) VALUES
-        (v_ledger, v_editor, 'editor own',      jsonb_build_object('tagId', v_from::text, 'kind', 'spending'), 'private', v_stamp),
-        (v_ledger, v_member, 'member private',  jsonb_build_object('tagId', v_from::text), 'private', v_stamp),
-        (v_ledger, v_member, 'member shared',   jsonb_build_object('tagId', v_from::text), 'ledger',  v_stamp),
-        (v_ledger, v_member, 'other tag',       jsonb_build_object('tagId', v_unrelated::text), 'ledger', v_stamp),
-        -- Another ledger's report naming this ledger's tag: never this ledger's.
-        (v_other,  v_member, 'cross ledger',    jsonb_build_object('tagId', v_from::text), 'ledger',  v_stamp);
-
-    -- No caller: refused.
-    PERFORM set_config('app.user_id', '', true);
-    BEGIN
-        PERFORM public.saved_reports_repoint_tag(v_ledger, v_from, v_to);
-        RAISE EXCEPTION 'FAIL: saved_reports_repoint_tag ran with no caller';
-    EXCEPTION WHEN insufficient_privilege THEN NULL;
-    END;
-
-    -- A viewer: refused, as every role-gated write refuses one.
-    PERFORM set_config('app.user_id', v_viewer::text, true);
-    BEGIN
-        PERFORM public.saved_reports_repoint_tag(v_ledger, v_from, v_to);
-        RAISE EXCEPTION 'FAIL: saved_reports_repoint_tag ran for a viewer';
-    EXCEPTION WHEN insufficient_privilege THEN NULL;
-    END;
-
-    PERFORM set_config('app.user_id', v_editor::text, true);
-
-    -- The same tag twice, or a tag of another ledger: refused.
-    BEGIN
-        PERFORM public.saved_reports_repoint_tag(v_ledger, v_from, v_from);
-        RAISE EXCEPTION 'FAIL: saved_reports_repoint_tag repointed a tag onto itself';
-    EXCEPTION WHEN invalid_parameter_value THEN NULL;
-    END;
-    BEGIN
-        PERFORM public.saved_reports_repoint_tag(v_ledger, v_from, v_foreign_tag);
-        RAISE EXCEPTION 'FAIL: saved_reports_repoint_tag repointed onto another ledger''s tag';
-    EXCEPTION WHEN invalid_parameter_value THEN NULL;
-    END;
-
-    IF EXISTS (SELECT 1 FROM saved_reports
-                WHERE public.saved_report_spec_tag_id(spec) = v_to) THEN
-        RAISE EXCEPTION 'FAIL: a refused repoint changed a report';
-    END IF;
-
-    SELECT r.repointed, r.repointed_visible INTO v_repointed, v_visible
-      FROM public.saved_reports_repoint_tag(v_ledger, v_from, v_to) r;
-
-    -- Three reports of this ledger named the tag; the editor sees its own and
-    -- the shared one, never the other member's private one.
-    IF v_repointed <> 3 OR v_visible <> 2 THEN
-        RAISE EXCEPTION 'FAIL: repoint reported % changed, % visible (expected 3, 2)', v_repointed, v_visible;
-    END IF;
-
-    IF EXISTS (SELECT 1 FROM saved_reports
-                WHERE ledger_id = v_ledger AND public.saved_report_spec_tag_id(spec) = v_from) THEN
-        RAISE EXCEPTION 'FAIL: a report of the ledger still names the merged tag';
-    END IF;
-    IF (SELECT public.saved_report_spec_tag_id(spec) FROM saved_reports WHERE name = 'cross ledger') IS DISTINCT FROM v_from THEN
-        RAISE EXCEPTION 'FAIL: the repoint reached a report of another ledger';
-    END IF;
-    IF (SELECT public.saved_report_spec_tag_id(spec) FROM saved_reports WHERE name = 'other tag') IS DISTINCT FROM v_unrelated THEN
-        RAISE EXCEPTION 'FAIL: the repoint changed a report on another tag';
-    END IF;
-
-    -- spec.tagId is the one field it writes: the rest of the spec and the
-    -- report's updated_at stay, since its owner did not edit it.
-    IF (SELECT spec ->> 'kind' FROM saved_reports WHERE name = 'editor own') IS DISTINCT FROM 'spending' THEN
-        RAISE EXCEPTION 'FAIL: the repoint changed another field of the spec';
-    END IF;
-    IF EXISTS (SELECT 1 FROM saved_reports WHERE ledger_id IN (v_ledger, v_other) AND updated_at <> v_stamp) THEN
-        RAISE EXCEPTION 'FAIL: the repoint moved a report''s updated_at';
-    END IF;
-
-    RAISE NOTICE 'OK: saved_reports_repoint_tag';
-END $$;
-
--- ---------------------------------------------------------------------------
 -- transfer_shares_source_brokerages, and the originating-account reference
 -- ---------------------------------------------------------------------------
 DO $$
@@ -245,9 +112,9 @@ BEGIN
 
     -- Strict form: the shares leave the source holdings in the posting that
     -- pairs them with the source brokerage.
-    INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at, created_at,
+    INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, created_at,
                              originating_account_id)
-         VALUES (v_strict, v_ledger, 'manual', 'transfer_shares', 'in-kind', v_day, v_day, v_day, v_src);
+         VALUES (v_strict, v_ledger, 'manual', 'transfer_shares', 'in-kind', v_day, v_day, v_src);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount, security_id, quantity) VALUES
         (gen_random_uuid(), v_strict, v_ledger, v_src_h, 0, -500, v_sec, -5),
         (gen_random_uuid(), v_strict, v_ledger, v_src,   0,  500, NULL,  NULL),
@@ -257,9 +124,9 @@ BEGIN
     -- Fallback form: no posting pairs the source holdings leg with a brokerage
     -- (it faces a category); the source brokerage has a leg elsewhere on the
     -- header.
-    INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at, created_at,
+    INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, created_at,
                              originating_account_id)
-         VALUES (v_fallback, v_ledger, 'manual', 'transfer_shares', 'in-kind', v_day, v_day, v_day, v_src);
+         VALUES (v_fallback, v_ledger, 'manual', 'transfer_shares', 'in-kind', v_day, v_day, v_src);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount, security_id, quantity) VALUES
         (gen_random_uuid(), v_fallback, v_ledger, v_src_h, 0, -300, v_sec, -3),
         (gen_random_uuid(), v_fallback, v_ledger, v_cat,   0,  300, NULL,  NULL),
@@ -267,9 +134,9 @@ BEGIN
         (gen_random_uuid(), v_fallback, v_ledger, v_dst,   1,    0, NULL,  NULL);
 
     -- Not an in-kind transfer: never listed, whatever its shape.
-    INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at, created_at,
+    INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, created_at,
                              originating_account_id)
-         VALUES (v_sell, v_ledger, 'manual', 'sell', 'sell', v_day, v_day, v_day, v_src);
+         VALUES (v_sell, v_ledger, 'manual', 'sell', 'sell', v_day, v_day, v_src);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount, security_id, quantity) VALUES
         (gen_random_uuid(), v_sell, v_ledger, v_src_h, 0, -200, v_sec, -2),
         (gen_random_uuid(), v_sell, v_ledger, v_src,   0,  200, NULL,  NULL);
@@ -304,9 +171,9 @@ BEGIN
     -- A header with no legs is the only way to see this constraint act alone
     -- (with legs, their own reference refuses first); no writer leaves a legless
     -- header naming an account, so this row exists only in this script.
-    INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, transacted_at, created_at,
+    INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, created_at,
                              originating_account_id)
-         VALUES (v_legless, v_ledger, 'manual', 'legless', v_day, v_day, v_day, v_unused);
+         VALUES (v_legless, v_ledger, 'manual', 'legless', v_day, v_day, v_unused);
     BEGIN
         DELETE FROM accounts WHERE id = v_unused;
         RAISE EXCEPTION 'FAIL: a header''s originating account was deleted';

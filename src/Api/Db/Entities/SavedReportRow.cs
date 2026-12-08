@@ -41,6 +41,16 @@ internal sealed class SavedReportRow
     /// makes, not one they discover they made.</summary>
     public string Visibility { get; set; } = SavedReportVisibility.Private;
 
+    /// <summary>What the report is for, in its owner's words (migration 306): up to
+    /// <see cref="MaxDescriptionLength"/> characters, or null for none. Never empty: the
+    /// API stores an empty description as null, so there is one way to say "none".</summary>
+    public string? Description { get; set; }
+
+    /// <summary>The longest description the API accepts, in UTF-16 code units as the
+    /// browser's <c>maxlength</c> counts them. The column's CHECK counts code points, so it
+    /// never refuses what this admits.</summary>
+    public const int MaxDescriptionLength = 500;
+
     public DateTime CreatedAt { get; init; }
 
     public DateTime UpdatedAt { get; set; }

@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Modal } from '@/components/ui/Modal';
 
 import { InvestmentTxnRowEdit } from './InvestmentTxnRowEdit';
-import type { InvestmentTxnDraft } from './validation';
+import { seedTransactedAt, type InvestmentTxnDraft } from './validation';
 import * as apiModule from '@/lib/api';
 import type { AccountSummary } from '@/lib/types';
 
@@ -294,6 +294,7 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
             id: '00000000-0000-0000-0000-0000000004ec', ticker: 'TSTA', cusip: null,
             name: 'Test Fund A', assetClass: null, exchange: null, isActive: true,
             totalQuantity: 0, latestPrice: null, latestPriceAsOf: null, priceCurrencyCode: 'USD',
+            shareDecimals: 4,
         };
 
         it('closes the open list and keeps the edit, with the typed text', async () => {
@@ -716,6 +717,77 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
 
         const post = await screen.findByRole('button', { name: /^post$/i });
         await waitFor(() => expect((post as HTMLButtonElement).disabled).toBe(!enabled));
+    });
+
+    // The tax date is stored as entered; the PATCH replaces the whole record,
+    // so the seed must carry an entered value into the draft and the save must
+    // resend it, and a blank field goes as null.
+    describe('tax date', () => {
+        /** The draft the register opens with for a header, seeded as the register seeds it. */
+        function editDraft(header: { postedAt: string; transactedAt: string | null }): InvestmentTxnDraft {
+            return { ...miscDraft(-75), transactedAt: seedTransactedAt(header) };
+        }
+        function editMode(draft: InvestmentTxnDraft) {
+            return { kind: 'edit' as const, headerId: HEADER_ID, initialDraft: draft, onSaved: vi.fn() };
+        }
+
+        it('keeps an entered same-day tax date through an untouched save', async () => {
+            const patchSpy = vi.spyOn(apiModule, 'patchInvestmentTransaction').mockResolvedValue([]);
+            // On the draft's posted day, 2026-05-01.
+            renderEditor({
+                mode: editMode(editDraft({ postedAt: '2026-05-01T00:00:00Z', transactedAt: '2026-05-01T00:00:00Z' })),
+            });
+
+            expect(await screen.findByLabelText('Tax date (optional)')).toHaveValue('2026-05-01');
+            fireEvent.keyDown(screen.getByLabelText('Memo'), { key: 'Enter' });
+
+            await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+            expect(patchSpy.mock.calls[0]![2].transactedAt).toBe('2026-05-01T00:00:00.000Z');
+        });
+
+        it('sends null for a blank tax date, not the posted date', async () => {
+            const patchSpy = vi.spyOn(apiModule, 'patchInvestmentTransaction').mockResolvedValue([]);
+            renderEditor({ mode: editMode(editDraft({ postedAt: '2026-05-01T00:00:00Z', transactedAt: null })) });
+
+            expect(await screen.findByLabelText('Tax date (optional)')).toHaveValue('');
+            fireEvent.keyDown(screen.getByLabelText('Memo'), { key: 'Enter' });
+
+            await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+            const body = patchSpy.mock.calls[0]![2];
+            expect('transactedAt' in body).toBe(true);
+            expect(body.transactedAt).toBeNull();
+        });
+
+        it('clears an entered tax date by sending null', async () => {
+            const patchSpy = vi.spyOn(apiModule, 'patchInvestmentTransaction').mockResolvedValue([]);
+            renderEditor({
+                mode: editMode(editDraft({ postedAt: '2026-05-01T00:00:00Z', transactedAt: '2026-04-28T00:00:00Z' })),
+            });
+
+            fireEvent.change(await screen.findByLabelText('Tax date (optional)'), { target: { value: '' } });
+            fireEvent.keyDown(screen.getByLabelText('Memo'), { key: 'Enter' });
+
+            await waitFor(() => expect(patchSpy).toHaveBeenCalledTimes(1));
+            expect(patchSpy.mock.calls[0]![2].transactedAt).toBeNull();
+        });
+
+        it('hides the field and sends no tax date when the host turns it off', async () => {
+            // The reminder series editor: a template carries no tax date, even
+            // when the draft it was handed holds one.
+            const onSubmit = vi.fn();
+            renderEditor({
+                taxDate: false,
+                mode: { kind: 'fire', initialDraft: { ...miscDraft(-75), transactedAt: '2026-04-28' }, onSubmit },
+            });
+
+            // Anchored: the Date field is there, so the form has rendered.
+            expect(await screen.findByLabelText('Date')).toBeInTheDocument();
+            expect(screen.queryByLabelText('Tax date (optional)')).toBeNull();
+            fireEvent.keyDown(screen.getByLabelText('Memo'), { key: 'Enter' });
+
+            await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+            expect(onSubmit.mock.calls[0]![0].transactedAt).toBeNull();
+        });
     });
 });
 

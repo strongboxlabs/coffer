@@ -234,8 +234,9 @@ public sealed class BulkDeleteBalanceTests : DatabaseTest
     /// there, the selection would take the moved row, which none of those reads saw.</para>
     /// <para>The delete holds the ledger write lock (migration 275), so a write that
     /// recomputes, a re-dating PATCH among them, waits for it and cannot move a row in
-    /// meanwhile. The move here is one that takes no lock: marking the row cleared, under a
-    /// filter on the cleared rows.</para>
+    /// meanwhile, and so does a status mark (ADR-0119 D6). The move here writes no
+    /// transaction and takes no lock: renaming a tag, under a search that matches tag
+    /// names.</para>
     /// </remarks>
     [Fact]
     public async Task A_filtered_select_all_deletes_only_the_rows_it_read()
@@ -247,7 +248,7 @@ public sealed class BulkDeleteBalanceTests : DatabaseTest
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, ledger);
 
-        async Task<Guid> CreateAsync(int day, decimal amount)
+        async Task<Guid> CreateAsync(int day, decimal amount, string? tag = null)
         {
             var resp = await client.PostAsJsonAsync(
                 $"/api/ledgers/{ledger.LedgerId}/transactions",
@@ -259,29 +260,33 @@ public sealed class BulkDeleteBalanceTests : DatabaseTest
                     {
                         new TransactionPosting { CounterpartyAccountId = category.Id, Amount = amount },
                     },
+                    Notes = tag is null ? null : new TransactionNotesRequest { Side = bank.Id, Tags = [tag] },
                 });
             Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
             return (await resp.Content.ReadFromJsonAsync<JsonElement>())
                 .GetProperty("headerId").GetGuid();
         }
 
-        async Task ClearAsync(Guid headerId)
+        // In the filter, the bank's rows with a tag named keep-...: one, on May 12. Outside
+        // it: one on May 2 tagged otherwise, and one on May 25 after both, untagged.
+        var inside = await CreateAsync(12, -10m, "keep-1");
+        var moved = await CreateAsync(2, -20m, "other");
+        var later = await CreateAsync(25, -5m);
+
+        var tags = await client.GetFromJsonAsync<List<TagDto>>($"/api/ledgers/{ledger.LedgerId}/tags");
+        var otherTag = Assert.Single(tags!, t => t.Name == "other").Id;
+
+        // The move: the moved row's tag is renamed into the filter. A new name, as a rename
+        // onto keep-1 would be refused as a name that exists.
+        async Task RenameAsync()
         {
-            var put = await client.PutAsJsonAsync(
-                $"/api/ledgers/{ledger.LedgerId}/transactions/{headerId}/recon-status",
-                new SetReconStatusRequest { Status = "cleared", AccountId = bank.Id });
-            Assert.True(put.StatusCode == HttpStatusCode.NoContent,
-                $"expected 204, got {(int)put.StatusCode}: {await put.Content.ReadAsStringAsync()}");
+            var patch = await client.PatchAsJsonAsync(
+                $"/api/ledgers/{ledger.LedgerId}/tags/{otherTag}", new PatchTagRequest("keep-2", null));
+            Assert.True(patch.StatusCode == HttpStatusCode.NoContent,
+                $"expected 204, got {(int)patch.StatusCode}: {await patch.Content.ReadAsStringAsync()}");
         }
 
-        // In the filter, the bank's cleared rows: one, on May 12. Outside it: one on May 2,
-        // and one on May 25 after both.
-        var inside = await CreateAsync(12, -10m);
-        var moved = await CreateAsync(2, -20m);
-        var later = await CreateAsync(25, -5m);
-        await ClearAsync(inside);
-
-        var atDelete = new BeforeHeaderDelete(() => ClearAsync(moved));
+        var atDelete = new BeforeHeaderDelete(RenameAsync);
         await using (var db = Db.NewServiceFactoryWith(atDelete).Create())
         {
             var bulk = new Coffer.Api.Db.Repositories.BulkTransactionsRepository(
@@ -291,7 +296,8 @@ public sealed class BulkDeleteBalanceTests : DatabaseTest
             {
                 Kind = "all",
                 AccountId = bank.Id,
-                StatusFilter = "cleared",
+                StatusFilter = "all",
+                Search = "keep-",
                 SelectedAt = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc),
             });
             Assert.Equal((1, 0), (hard, soft));

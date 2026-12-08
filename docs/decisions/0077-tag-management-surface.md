@@ -51,7 +51,9 @@ carried it.
 name per ledger ignoring case, an optional `#rrggbb` colour), and
 `GET …/tags/{id}/transactions` lists the lines the tag is in play for, across
 every account, each read from its own side as its register shows it, through the
-reporting query the budget's drill-down already uses. The list read carries
+reporting query the budget's drill-down already uses *(since 2026-11-25 the budget's
+drill-down reads the report's line engine instead,
+[ADR-0117](0117-a-figure-opens-its-transactions.md) D3; this list stays on the query)*. The list read carries
 `transactionCount` (the distinct transactions the tag is in play on a line of,
 which is what that page lists; hidden, merged-away and template rows, and a tag
 the line's own tags hide, are left out) beside `usageCount`; the panel and the

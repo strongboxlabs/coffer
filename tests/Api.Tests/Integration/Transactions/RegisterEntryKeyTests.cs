@@ -72,7 +72,7 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         // EF writes the SQL it would run into the command log; capture the page's
         // statement through ToQueryString on the same building blocks.
         var filtered = RegisterQuery.Filtered(db, [u.BankA], u.Ledger.LedgerId, hidden: false,
-            new RegisterFilter(Tag: "tag-h", Search: "Payee"), Today);
+            new RegisterFilter(Tags: ["tag-h"], Search: "Payee"), Today);
         var sql = filtered.Select(l => new { l.EntryKey, l.Shown.Memo }).ToQueryString();
         _output.WriteLine(sql);
         // The stored presentation composes into SQL, not into client evaluation.
@@ -385,12 +385,12 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         if (f.DateTo is { } to && date > to) return false;
         if (f.AmountMin is { } min && amount < min) return false;
         if (f.AmountMax is { } max && amount > max) return false;
-        if (f.SecurityId is { } security && r.SecurityId != security) return false;
-        if (f.CategoryId is { } category && r.CounterpartyAccountId != category) return false;
+        if (f.SecurityIds is { Count: > 0 } securities && (r.SecurityId is null || !securities.Contains(r.SecurityId.Value))) return false;
+        if (f.CategoryIds is { Count: > 0 } categories && (r.CounterpartyAccountId is null || !categories.Contains(r.CounterpartyAccountId.Value))) return false;
 
         var notes = oracle.ByLeg[r.LegId].Notes;
         var inPlay = oracle.Names(r.LegId, t => t.InPlay);
-        if (f.Tag is { } tag && !inPlay.Contains(tag, StringComparer.Ordinal)) return false;
+        if (f.Tags is { Count: > 0 } tags && !tags.Any(tag => inPlay.Contains(tag, StringComparer.Ordinal))) return false;
         if (f.Search is { } search)
         {
             var like = Like("%" + search + "%");
@@ -554,11 +554,11 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         Assert.Equal(lines.Order(), fromCategory.Select(k => k.EntryKey).Order());
 
         // The category side finds the line by the tag it shows, and not by the transaction's.
-        Assert.Equal([lines[1]], (await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tag: "tag-line"))).Select(k => k.EntryKey));
-        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tag: "tag-whole")));
+        Assert.Equal([lines[1]], (await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tags: ["tag-line"]))).Select(k => k.EntryKey));
+        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tags: ["tag-whole"])));
         Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Search: "whole")));
         // The split side counts the transaction's tags for every line.
-        Assert.Equal([header], (await KeysAsync(db, ledger.LedgerId, [bank.Id], new RegisterFilter(Tag: "tag-whole"))).Select(k => k.EntryKey));
+        Assert.Equal([header], (await KeysAsync(db, ledger.LedgerId, [bank.Id], new RegisterFilter(Tags: ["tag-whole"]))).Select(k => k.EntryKey));
 
         // Through the page: one group on the bank, one row per line on the category.
         var bankPage = await PageAsync(client, ledger, bank.Id);
@@ -587,17 +587,17 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
 
         await using var db = Db.NewDbContext();
         // The line's own values on the split side are what its opposite side shows.
-        Assert.Equal([c1Line], (await KeysAsync(db, ledger.LedgerId, [c1.Id], new RegisterFilter(Tag: "tag-line"))).Select(k => k.EntryKey));
+        Assert.Equal([c1Line], (await KeysAsync(db, ledger.LedgerId, [c1.Id], new RegisterFilter(Tags: ["tag-line"]))).Select(k => k.EntryKey));
         Assert.Equal([c1Line], (await KeysAsync(db, ledger.LedgerId, [c1.Id], new RegisterFilter(Search: "first line"))).Select(k => k.EntryKey));
         // Nothing of the transaction level, on either line's opposite side.
         foreach (var category in new[] { c1.Id, c2.Id })
         {
-            Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category], new RegisterFilter(Tag: "tag-whole")));
+            Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category], new RegisterFilter(Tags: ["tag-whole"])));
             Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category], new RegisterFilter(Search: "transaction memo")));
         }
-        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [c2.Id], new RegisterFilter(Tag: "tag-line")));
+        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [c2.Id], new RegisterFilter(Tags: ["tag-line"])));
         // The split side matches both levels: the header's memo and tags, and the line's.
-        foreach (var f in new[] { new RegisterFilter(Tag: "tag-whole"), new RegisterFilter(Tag: "tag-line"),
+        foreach (var f in new[] { new RegisterFilter(Tags: ["tag-whole"]), new RegisterFilter(Tags: ["tag-line"]),
                      new RegisterFilter(Search: "transaction memo"), new RegisterFilter(Search: "first line") })
             Assert.Equal([header], (await KeysAsync(db, ledger.LedgerId, [bank.Id], f)).Select(k => k.EntryKey));
     }
@@ -618,7 +618,7 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         // The side it was entered from keys it by the header; the other side by its leg.
         var categoryLeg = Assert.Single(await LegIdsAsync(header, category.Id));
         await using var db = Db.NewDbContext();
-        foreach (var f in new[] { new RegisterFilter(Tag: "tag-own"), new RegisterFilter(Search: "entered memo"), new RegisterFilter(Search: "tag-o") })
+        foreach (var f in new[] { new RegisterFilter(Tags: ["tag-own"]), new RegisterFilter(Search: "entered memo"), new RegisterFilter(Search: "tag-o") })
         {
             Assert.Equal([categoryLeg], (await KeysAsync(db, ledger.LedgerId, [category.Id], f)).Select(k => k.EntryKey));
             Assert.Equal([header], (await KeysAsync(db, ledger.LedgerId, [bank.Id], f)).Select(k => k.EntryKey));
@@ -626,9 +626,9 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         // The category side overrides: it now shows, and is found by, its own value only.
         await ledger.WriteNotesAsync(header, new AnnotationIntent<string>(category.Id, FieldEdit<string>.Leave,
             FieldEdit<IReadOnlyList<string>>.Set(["tag-category"])), bank.Id);
-        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tag: "tag-own")));
-        Assert.Equal([categoryLeg], (await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tag: "tag-category"))).Select(k => k.EntryKey));
-        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [bank.Id], new RegisterFilter(Tag: "tag-category")));
+        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tags: ["tag-own"])));
+        Assert.Equal([categoryLeg], (await KeysAsync(db, ledger.LedgerId, [category.Id], new RegisterFilter(Tags: ["tag-category"]))).Select(k => k.EntryKey));
+        Assert.Empty(await KeysAsync(db, ledger.LedgerId, [bank.Id], new RegisterFilter(Tags: ["tag-category"])));
     }
 
     [Fact]
@@ -675,12 +675,12 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         foreach (var brokerage in new[] { source.Id, dest.Id })
         {
             Assert.Contains(transfer, (await KeysAsync(db, ledger.LedgerId, [brokerage], RegisterFilter.None)).Select(k => k.EntryKey));
-            Assert.Equal([transfer], (await KeysAsync(db, ledger.LedgerId, [brokerage], new RegisterFilter(Tag: "tag-moved"))).Select(k => k.EntryKey));
+            Assert.Equal([transfer], (await KeysAsync(db, ledger.LedgerId, [brokerage], new RegisterFilter(Tags: ["tag-moved"]))).Select(k => k.EntryKey));
         }
         // The funding brokerage and the fee category are opposite rows that inherit the event.
         foreach (var counterpart in new[] { funding.Id, fee.Id })
         {
-            var rows = await KeysAsync(db, ledger.LedgerId, [counterpart], new RegisterFilter(Tag: "tag-event"));
+            var rows = await KeysAsync(db, ledger.LedgerId, [counterpart], new RegisterFilter(Tags: ["tag-event"]));
             var row = Assert.Single(rows);
             Assert.NotEqual(buy, row.EntryKey);
             Assert.Single(await KeysAsync(db, ledger.LedgerId, [counterpart], new RegisterFilter(Search: "event memo")));
@@ -688,9 +688,9 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         // A one-posting Xfr seen from the bank inherits the brokerage leg's value; the
         // header is the brokerage's, so the bank's row is keyed by its leg.
         var bankLeg = Assert.Single(await LegIdsAsync(xfr, bank.Id));
-        Assert.Equal([bankLeg], (await KeysAsync(db, ledger.LedgerId, [bank.Id], new RegisterFilter(Tag: "tag-cash"))).Select(k => k.EntryKey));
+        Assert.Equal([bankLeg], (await KeysAsync(db, ledger.LedgerId, [bank.Id], new RegisterFilter(Tags: ["tag-cash"]))).Select(k => k.EntryKey));
         Assert.Equal([bankLeg], (await KeysAsync(db, ledger.LedgerId, [bank.Id], new RegisterFilter(Search: "cash memo"))).Select(k => k.EntryKey));
-        Assert.Equal([xfr], (await KeysAsync(db, ledger.LedgerId, [source.Id], new RegisterFilter(Tag: "tag-cash"))).Select(k => k.EntryKey));
+        Assert.Equal([xfr], (await KeysAsync(db, ledger.LedgerId, [source.Id], new RegisterFilter(Tags: ["tag-cash"]))).Select(k => k.EntryKey));
     }
 
     [Fact]
@@ -814,7 +814,7 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         await OneSplit(bankA.Id, catA.Id, 30m, Day(3, 8), "Payee North", "alpha three");
         await OneSplit(bankA.Id, catC.Id, -12m, Day(3, 9), "Payee Central");
         // Transfers, entered from either side.
-        await OneSplit(bankA.Id, bankB.Id, -100m, Day(3, 10), "Payee Move");
+        var transfer = await OneSplit(bankA.Id, bankB.Id, -100m, Day(3, 10), "Payee Move");
         await OneSplit(bankB.Id, bankA.Id, -50m, Day(3, 12), "Payee Move", "alpha four");
         // Future-dated (Scheduled), hidden.
         await OneSplit(bankA.Id, catA.Id, -8m, Day(7, 1), "Payee Later");
@@ -845,7 +845,6 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
             header.ProviderKey = "qif";
             header.Payee = "Payee Split";
             header.PostedAt = Day(4, 5).AddHours(10);
-            header.TransactedAt = Day(4, 5).AddHours(10);
             db.TxnHeaders.Add(header);
             db.TxnLegs.AddRange(
                 Leg(split4, ledger.LedgerId, brokerA.Id, -6m), Leg(split4, ledger.LedgerId, catA.Id, 6m),
@@ -863,11 +862,14 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
             await ledger.WriteNotesAsync(split, new AnnotationIntent<string>(from, FieldEdit<string>.Set(memo),
                 FieldEdit<IReadOnlyList<string>>.Set(["tag-h"])), from);
 
-        // Reconciliation per account.
+        // Reconciliation per account, and only on a real account (ADR-0119 D6). A status is
+        // its account's own: the transfer's line on bank B and the split's two lines there
+        // are cleared on bank B, and their bank A side is not.
         await SetReconAsync(client, ledger, cleared, bankA.Id, "cleared");
         await SetReconAsync(client, ledger, reconciling, bankA.Id, "reconciling");
         await SetReconAsync(client, ledger, split1, bankA.Id, "cleared");
-        await SetReconAsync(client, ledger, cleared, catA.Id, "cleared");
+        await SetReconAsync(client, ledger, transfer, bankB.Id, "cleared");
+        await SetReconAsync(client, ledger, split3, bankB.Id, "cleared");
 
         // Feed rows: one waiting for review, one still pending at the bank, and one
         // merged into the row it duplicates, which leaves every register.
@@ -883,7 +885,6 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
                 header.ProviderKey = "qif";
                 header.Payee = payee;
                 header.PostedAt = on;
-                header.TransactedAt = on;
                 header.NeedsReview = needsReview;
                 header.IsPending = pending;
                 db.TxnHeaders.Add(header);
@@ -915,6 +916,8 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
         foreach (var (evt, memo) in new[] { (buy, "gamma buy"), (buyx, "gamma funded") })
             await ledger.WriteNotesAsync(evt, new AnnotationIntent<string>(brokerA.Id, FieldEdit<string>.Set(memo),
                 FieldEdit<IReadOnlyList<string>>.Set(["tag-e"])), brokerA.Id);
+        // A brokerage is reconciled on its own legs too: an event grouped by its header.
+        await SetReconAsync(client, ledger, buy, brokerA.Id, "cleared");
         // One-posting events carry nothing here: their counterpart inherits the
         // brokerage leg, a change asserted on its own.
         await CreateInvestmentAsync(client, ledger, new CreateInvestmentTransactionRequest
@@ -944,17 +947,17 @@ public sealed class RegisterEntryKeyTests : DatabaseTest
             ("amount min", new RegisterFilter(AmountMin: 10m), false),
             ("amount max", new RegisterFilter(AmountMax: 20m), false),
             ("amount range", new RegisterFilter(AmountMin: 5m, AmountMax: 30m), false),
-            ("security", new RegisterFilter(SecurityId: security), false),
-            ("category A", new RegisterFilter(CategoryId: catA.Id), false),
-            ("category bank A", new RegisterFilter(CategoryId: bankA.Id), false),
-            ("category brokerage A", new RegisterFilter(CategoryId: brokerA.Id), false),
+            ("security", new RegisterFilter(SecurityIds: [security]), false),
+            ("category A", new RegisterFilter(CategoryIds: [catA.Id]), false),
+            ("category bank A", new RegisterFilter(CategoryIds: [bankA.Id]), false),
+            ("category brokerage A", new RegisterFilter(CategoryIds: [brokerA.Id]), false),
             ("cleared", new RegisterFilter(Status: "cleared", Today: Today), false),
             ("uncleared", new RegisterFilter(Status: "uncleared", Today: Today), false),
             ("reconciling", new RegisterFilter(Status: "reconciling", Today: Today), false),
             ("scheduled", new RegisterFilter(Status: "scheduled", Today: Today), false),
             ("needs review", new RegisterFilter(Status: "needs_review", Today: Today), false),
-            ("tag h", new RegisterFilter(Tag: "tag-h"), false),
-            ("tag e", new RegisterFilter(Tag: "tag-e"), false),
+            ("tag h", new RegisterFilter(Tags: ["tag-h"]), false),
+            ("tag e", new RegisterFilter(Tags: ["tag-e"]), false),
             ("search alpha", new RegisterFilter(Search: "alpha"), false),
             ("search beta", new RegisterFilter(Search: "beta"), false),
             ("search gamma", new RegisterFilter(Search: "GAMMA"), false),

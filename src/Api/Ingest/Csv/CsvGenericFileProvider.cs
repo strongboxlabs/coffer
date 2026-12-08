@@ -253,10 +253,10 @@ public sealed class CsvGenericFileProvider : IFileProvider
         return new IngestedTransaction(
             ExternalId: ExternalIdFor(),
             PostedAt: posted,
-            // A delimited export carries ONE date. Passing it as the transacted date too
-            // matches what the OFX path does when a feed omits one, and beats inventing
-            // a distinction the file does not make.
-            TransactedAt: posted,
+            // A delimited export carries ONE date, and the mapping has no tax-date
+            // column: no tax date is entered, so none is sent (ADR-0116). Sending the
+            // posted date would store it as an entered tax date on every row.
+            TransactedAt: null,
             Amount: amount,
             Payee: string.IsNullOrWhiteSpace(payee) ? null : payee,
             Description: string.IsNullOrWhiteSpace(memo) ? payee : memo,

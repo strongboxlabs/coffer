@@ -72,4 +72,8 @@ export interface MergeCategoryResponse {
      *  the destination's, and what arrived against the destination's ancestors'. Zero on a
      *  dry run. */
     budgetTargetsDropped: number;
+    /** Saved reports the merging user can see whose category filter now names the
+     *  destination (ADR-0104 D3). Another member's private report is repointed too, and
+     *  never counted here. Zero on a dry run, which does not preview them. */
+    savedReportsRepointed: number;
 }

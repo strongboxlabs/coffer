@@ -188,12 +188,12 @@ public sealed class PatchTransactionTests : DatabaseTest
     }
 
     [Fact]
-    public async Task Patch_with_an_explicit_null_date_is_rejected()
+    public async Task Patch_with_an_explicit_null_posted_date_is_rejected()
     {
-        // posted_at and transacted_at are NOT NULL, so there is no cleared state
-        // to move to. Saying so beats ignoring the field: a PATCH that reports
-        // success and changes nothing is the failure 230 set out to remove, and
-        // silently honouring four fields out of five would reinstate it.
+        // posted_at is NOT NULL, so there is no cleared state to move to. Saying
+        // so beats ignoring the field: a PATCH that reports success and changes
+        // nothing is the failure 230 set out to remove, and silently honouring
+        // four fields out of five would reinstate it.
         var seed = await SeedSingleAsync();
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, seed.Ledger);
@@ -203,6 +203,46 @@ public sealed class PatchTransactionTests : DatabaseTest
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("transaction-date-null", problem.GetProperty("code").GetString());
+        Assert.DoesNotContain("transactedAt", problem.GetProperty("detail").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Patch_with_an_explicit_null_tax_date_clears_it()
+    {
+        // transacted_at is nullable since migration 305 (NULL = not entered), so an
+        // explicit null is a clear like any other header field's, not a 422.
+        var seed = await SeedSingleAsync();
+        var entered = new DateTime(2025, 12, 29, 0, 0, 0, DateTimeKind.Utc);
+        await seed.Ledger.EditHeaderAsync(seed.BankLegId, transactedAt: entered);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, seed.Ledger);
+
+        var response = await client.SendAsync(PatchJson(seed.Ledger.LedgerId, seed.HeaderId,
+            "{\"transactedAt\": null}"));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        await using var db = Db.NewDbContext();
+        var header = await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == seed.HeaderId);
+        Assert.Null(header.TransactedAt);
+        Assert.Equal(new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc), header.PostedAt);
+    }
+
+    [Fact]
+    public async Task Patch_clearing_a_tax_date_that_was_never_entered_changes_nothing()
+    {
+        // A clear onto NULL is not an edit: it is accepted (the body names a field),
+        // writes nothing, and on a row never edited captures no originals.
+        var seed = await SeedSingleAsync();
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, seed.Ledger);
+
+        var response = await client.SendAsync(PatchJson(seed.Ledger.LedgerId, seed.HeaderId,
+            "{\"transactedAt\": null}"));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        await using var db = Db.NewDbContext();
+        Assert.Null((await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == seed.HeaderId)).TransactedAt);
+        Assert.False(await db.TxnHeaderOriginals.AsNoTracking().AnyAsync(o => o.HeaderId == seed.HeaderId));
     }
 
     [Fact]

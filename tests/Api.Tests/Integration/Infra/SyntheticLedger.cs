@@ -356,10 +356,10 @@ public sealed partial class SyntheticLedger
         await using var transaction = await db.BeginLedgerWriteAsync(LedgerId, cancellationToken)
                                               .ConfigureAwait(false);
         await db.Database.ExecuteSqlInterpolatedAsync($@"
-            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at, created_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, created_at,
                                      originating_account_id)
             VALUES ({headerId}, {LedgerId}, 'manual', 'transfer_shares', 'in-kind transfer',
-                    {postedAt}, {postedAt}, {postedAt}, {sourceBrokerageId});
+                    {postedAt}, {postedAt}, {sourceBrokerageId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount,
                                   security_id, quantity, unit_price, posting_role)
             VALUES
@@ -430,7 +430,9 @@ public sealed partial class SyntheticLedger
         decimal quantity,
         decimal unitPrice,
         DateTime postedAt,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? importSource = null,
+        string? externalId = null)
     {
         var headerId = Guid.NewGuid();
         var holdingsLegId = Guid.NewGuid();
@@ -444,10 +446,10 @@ public sealed partial class SyntheticLedger
         await using var transaction = await db.BeginLedgerWriteAsync(LedgerId, cancellationToken)
                                               .ConfigureAwait(false);
         await db.Database.ExecuteSqlInterpolatedAsync($@"
-            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at, created_at,
-                                     originating_account_id)
-            VALUES ({headerId}, {LedgerId}, 'manual', 'buy', 'buy', {postedAt}, {postedAt}, {postedAt},
-                    {brokerageAccountId});
+            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, created_at,
+                                     originating_account_id, import_source, external_id)
+            VALUES ({headerId}, {LedgerId}, 'manual', 'buy', 'buy', {postedAt}, {postedAt},
+                    {brokerageAccountId}, {importSource}, {externalId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount,
                                   security_id, quantity, unit_price, posting_role)
             VALUES
@@ -486,7 +488,9 @@ public sealed partial class SyntheticLedger
         decimal quantity,
         decimal unitPrice,
         DateTime postedAt,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? importSource = null,
+        string? externalId = null)
     {
         var headerId = Guid.NewGuid();
         var holdingsLegId = Guid.NewGuid();
@@ -499,10 +503,10 @@ public sealed partial class SyntheticLedger
         await using var transaction = await db.BeginLedgerWriteAsync(LedgerId, cancellationToken)
                                               .ConfigureAwait(false);
         await db.Database.ExecuteSqlInterpolatedAsync($@"
-            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at, created_at,
-                                     originating_account_id)
-            VALUES ({headerId}, {LedgerId}, 'manual', 'sell', 'sell', {postedAt}, {postedAt}, {postedAt},
-                    {brokerageAccountId});
+            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, created_at,
+                                     originating_account_id, import_source, external_id)
+            VALUES ({headerId}, {LedgerId}, 'manual', 'sell', 'sell', {postedAt}, {postedAt},
+                    {brokerageAccountId}, {importSource}, {externalId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount,
                                   security_id, quantity, unit_price, posting_role)
             VALUES
@@ -580,9 +584,9 @@ public sealed partial class SyntheticLedger
         await using var transaction = await db.BeginLedgerWriteAsync(LedgerId, cancellationToken)
                                               .ConfigureAwait(false);
         await db.Database.ExecuteSqlInterpolatedAsync($@"
-            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at,
                                      created_at, provider_raw_payload, originating_account_id)
-            VALUES ({headerId}, {LedgerId}, 'manual', 'buyx', 'shares in', {postedAt}, {postedAt},
+            VALUES ({headerId}, {LedgerId}, 'manual', 'buyx', 'shares in', {postedAt},
                     {postedAt}, '{{""qif_invst_action"": ""ShrsIn""}}'::jsonb, {brokerageAccountId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount,
                                   security_id, quantity, unit_price, posting_role)
@@ -610,26 +614,29 @@ public sealed partial class SyntheticLedger
     }
 
     /// <summary>
-    /// A dividend: an income leg facing a CATEGORY, cash into the brokerage,
-    /// and a zero-amount security leg naming which holding paid it.
+    /// A cash dividend as the investment entry form writes one (<c>dividend_cash</c>,
+    /// <c>InvestmentTransactionsRepository.BuildPostings</c>): one category pair, cash into
+    /// the brokerage and the income out of the category, both legs
+    /// <c>posting_role='income'</c>, the security on the brokerage's leg. Returns the
+    /// header id.
     /// </summary>
     /// <remarks>
-    /// Shaped like <see cref="AddInvestmentBuyAsync"/> and like the real
-    /// thing: `action` on the header, `posting_role` on each leg, and the
-    /// security leg on the HOLDINGS sibling where every holding derives from
-    /// (migration 068). The category leg carries no security_id, which is the
-    /// whole point of the moves that use this — it is an ordinary posting that
-    /// happens to hang off an investment header.
+    /// No leg on the holdings sibling: a cash dividend moves no shares, and no writer adds
+    /// one (an accepted import goes through the entry form, a reminder's template through
+    /// the same posting builder, and the Moneydance import drops the zero security split).
+    /// A zero security leg at the pair's posting index made that posting three legs, so
+    /// every reader that pairs a leg with the others of its posting counted the category
+    /// leg twice (<see cref="DividendSeedShapeTests"/>). The category leg carries no
+    /// security_id: an ordinary posting that hangs off an investment header.
     /// <para>
-    /// Raw-SQL seed, so it recomputes what an EF save would: the three accounts'
-    /// running balances, which <c>account_balance_as_of</c> reads, and the header's
-    /// posting counts. Without the balances the cash it pays is invisible to every
-    /// as-of valuation until some later helper happens to recompute the brokerage.
+    /// Raw-SQL seed, so it recomputes what an EF save would: the two accounts' running
+    /// balances, which <c>account_balance_as_of</c> reads, and the header's posting counts.
+    /// Without the balances the cash it pays is invisible to every as-of valuation until
+    /// some later helper happens to recompute the brokerage.
     /// </para>
     /// </remarks>
     public async Task<Guid> AddInvestmentDividendAsync(
         Guid brokerageAccountId,
-        Guid holdingsAccountId,
         Guid securityId,
         Guid incomeCategoryId,
         decimal amount,
@@ -637,7 +644,6 @@ public sealed partial class SyntheticLedger
         CancellationToken cancellationToken = default)
     {
         var headerId = Guid.NewGuid();
-        var securityLegId = Guid.NewGuid();
         var cashLegId = Guid.NewGuid();
         var incomeLegId = Guid.NewGuid();
 
@@ -647,24 +653,21 @@ public sealed partial class SyntheticLedger
         await using var transaction = await db.BeginLedgerWriteAsync(LedgerId, cancellationToken)
                                               .ConfigureAwait(false);
         await db.Database.ExecuteSqlInterpolatedAsync($@"
-            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, transacted_at, created_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, action, payee, posted_at, created_at,
                                      originating_account_id)
-            VALUES ({headerId}, {LedgerId}, 'manual', 'dividend_cash', 'dividend', {postedAt}, {postedAt}, {postedAt},
+            VALUES ({headerId}, {LedgerId}, 'manual', 'dividend_cash', 'dividend', {postedAt}, {postedAt},
                     {brokerageAccountId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount,
                                   security_id, quantity, unit_price, posting_role)
             VALUES
-                ({securityLegId}, {headerId}, {LedgerId}, {holdingsAccountId}, 0, 0,
-                 {securityId}, NULL, NULL, 'security'),
                 ({cashLegId},     {headerId}, {LedgerId}, {brokerageAccountId}, 0, {amount},
-                 NULL, NULL, NULL, 'income'),
+                 {securityId}, NULL, NULL, 'income'),
                 ({incomeLegId},   {headerId}, {LedgerId}, {incomeCategoryId}, 0, {-amount},
                  NULL, NULL, NULL, 'income');",
             cancellationToken).ConfigureAwait(false);
 
         await db.Database.ExecuteSqlInterpolatedAsync(
-            $@"SELECT fn_recompute_balances_for_account({holdingsAccountId},  '0001-01-01'::timestamptz);
-               SELECT fn_recompute_balances_for_account({brokerageAccountId}, '0001-01-01'::timestamptz);
+            $@"SELECT fn_recompute_balances_for_account({brokerageAccountId}, '0001-01-01'::timestamptz);
                SELECT fn_recompute_balances_for_account({incomeCategoryId},   '0001-01-01'::timestamptz);
                SELECT fn_recompute_posting_counts_for_header({headerId});",
             cancellationToken).ConfigureAwait(false);
@@ -805,7 +808,11 @@ public sealed partial class SyntheticLedger
     /// Insert a security in the global catalog and return its id. Optional
     /// <paramref name="ticker"/> is what the Portfolio View renders as the
     /// chip label; <paramref name="assetClass"/> matches the
-    /// <c>securities.asset_class</c> CHECK list.
+    /// <c>securities.asset_class</c> CHECK list. <paramref name="shareDecimals"/> is the
+    /// most decimal places a typed share count may carry (ADR-0120); the fixture's default is
+    /// the column's ceiling, twelve, so a test that types a fractional count (the boundary
+    /// matrix's six places) is not refused by a rule it is not about. A test of the rule, or
+    /// of a rule that reads the setting, passes the places it means.
     /// </summary>
     public async Task<Guid> AddSecurityAsync(
         string name,
@@ -814,7 +821,8 @@ public sealed partial class SyntheticLedger
         string? quoteSymbol = null,
         bool autoPrice = true,
         bool quoteSymbolPublic = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int shareDecimals = 12)
     {
         var row = new SecurityRow
         {
@@ -827,7 +835,7 @@ public sealed partial class SyntheticLedger
             QuoteSymbol = quoteSymbol,
             AutoPrice = autoPrice,
             QuoteSymbolPublic = quoteSymbolPublic,
-            ShareDecimals = 4,
+            ShareDecimals = shareDecimals,
         };
         await using var db = NewDbContext();
         db.Securities.Add(row);
@@ -925,18 +933,21 @@ public sealed partial class SyntheticLedger
     /// (<c>income</c> or <c>expense</c>); the cross-column CHECK pairs
     /// it with <c>account_type='category'</c>. Optional
     /// <paramref name="parentId"/> nests this category under another
-    /// category to exercise the <c>account_path()</c> recursive walk.
+    /// category to exercise the <c>account_path()</c> recursive walk. An
+    /// optional <paramref name="id"/> fixes the row's id, for a test whose
+    /// subject is the order ids sort in.
     /// </summary>
     public async Task<AccountRow> AddCategoryAsync(
         string name,
         string kind = "expense",
         Guid? parentId = null,
         CancellationToken cancellationToken = default,
-        string currencyCode = "USD")
+        string currencyCode = "USD",
+        Guid? id = null)
     {
         var row = new AccountRow
         {
-            Id = Guid.NewGuid(),
+            Id = id ?? Guid.NewGuid(),
             LedgerId = LedgerId,
             Name = name,
             AccountType = "category",
@@ -1004,9 +1015,9 @@ public sealed partial class SyntheticLedger
         // /transactions POST writes origin='manual' as the equivalent
         // signal.
         await db.Database.ExecuteSqlInterpolatedAsync($@"
-            INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, transacted_at, created_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, created_at,
                                      originating_account_id)
-            VALUES ({headerId}, {LedgerId}, 'manual', {payee}, {postedAt}, {postedAt}, {postedAt},
+            VALUES ({headerId}, {LedgerId}, 'manual', {payee}, {postedAt}, {postedAt},
                     {fromAccountId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount, posting_role)
             VALUES
@@ -1071,9 +1082,9 @@ public sealed partial class SyntheticLedger
         // origin='manual' + external_id NULL satisfies the mig-109
         // CHECK (external_id IS NOT NULL OR origin = 'manual').
         await db.Database.ExecuteSqlInterpolatedAsync($@"
-            INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, transacted_at, created_at,
+            INSERT INTO txn_headers (id, ledger_id, origin, payee, posted_at, created_at,
                                      originating_account_id)
-            VALUES ({headerId}, {LedgerId}, 'manual', {payee}, {postedAt}, {postedAt}, {postedAt},
+            VALUES ({headerId}, {LedgerId}, 'manual', {payee}, {postedAt}, {postedAt},
                     {primaryAccountId});",
             cancellationToken).ConfigureAwait(false);
 

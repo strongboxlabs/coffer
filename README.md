@@ -75,7 +75,12 @@ override/categorization, merge review, dashboard, investments, and single-contai
 ops/packaging — plus **multi-user access**: per-ledger owner/editor/viewer roles,
 member + admin management, and invite links (ADR-0083). Since then: **budgets** as a
 mark per category, your target or your usual spending (ADR-0099); **Reports**, saved
-and pinned, as a chart or a table (ADR-0104); a generic **CSV import** with saved
+and pinned, as a chart or a table, filtered and compared, every figure opening the
+transactions behind it, with a Transactions report and CSV export (ADR-0104, ADR-0117), and
+reports of net worth, account balances, portfolio, asset allocation, capital gains by tax
+treatment, investment income and a loan's remaining payments, each figure opening what it
+is made of, with a setting that leaves an account out of net worth (ADR-0118);
+a generic **CSV import** with saved
 column layouts; and an **attention-first Overview** that lists what needs you, with
 rows to review accepted in place, report tiles and a projection of each account's cash
 over the weeks ahead (ADR-0109); and **benchmarks and currency conversion**: a ledger's
@@ -579,20 +584,26 @@ explains.
    Coffer (RLS-scoped to you), never the model. Read tools can't change anything;
    the write tools (below) stay off unless you deliberately enable them.
 
-**Read tools (24).** Discovery: `list_ledgers`, `list_accounts`, `list_securities`,
+**Read tools (27).** Discovery: `list_ledgers`, `list_accounts`, `list_securities`,
 `list_tags`. Transactions: `transaction_summary` (income/expense/net by
-category·account·payee, over time, with category-tree rollup), `list_transactions`
-(line drill — filter by account/category/payee/amount/text, sort, page; each line's
-memo and tags as that register shows them, its own leg id, and the currency its
-amount is in),
-`net_worth`, `net_worth_history`.
-Budgets: `budget_progress`. Investments: `holdings_snapshot`, `account_portfolio`,
-`allocation` (by asset class / region / vehicle, with multi-asset look-through),
-`investment_income`, `realized_gains` (FIFO), `returns` (money-weighted IRR and
+category·account·payee·tag·kind, over time, with category-tree rollup, the app's ranges,
+filters, tax-date basis and comparison), `list_transactions`
+(line drill — filter by account/category/payee/tag/amount/text/cleared/kind, sort, page;
+each line's memo and tags as that register shows them, its own leg id, its tax dates, and
+the currency its amount is in),
+`net_worth`, `net_worth_history`. Saved reports: `list_saved_reports`,
+`run_saved_report` (runs one of any kind as the app does, a Transactions report a page at a time).
+Budgets: `budget_progress`. Investments (`holdings_snapshot`, `allocation`, the income,
+gains and returns tools for every brokerage or the ones `accountIds` names):
+`holdings_snapshot`, `account_portfolio`,
+`allocation` (by asset class / region / vehicle / security / account, with multi-asset look-through),
+`investment_income` (by security, account or category), `realized_gains` (FIFO, by tax
+treatment, with each sale and its lots on request), `returns` (money-weighted IRR and
 time-weighted, with the window's gain), `returns_cost_estimate`, `returns_series` (the index, gain and money-weighted
 return at each month, quarter or year end, with a reason beside every null, and with
 `benchmark` one of the ledger's benchmark funds' total return beside it), `activity`,
-`price_history`, `find_in_kind_transfer_candidates`. Reminders:
+`price_history`, `find_in_kind_transfer_candidates`. Loans: `loan_schedule` (each payment
+still to come, split into interest and principal). Reminders:
 `list_upcoming_reminders`. CSV import layouts: `list_csv_mappings`,
 `get_csv_mapping`, `validate_csv_mapping`. All read-only. A figure for one account is in
 that account's currency; a figure that combines accounts is converted into the ledger's
@@ -603,14 +614,16 @@ There is deliberately no general write API here: nothing over MCP can create or 
 a transaction, or change an amount or a date. The write surface is taxonomy and
 metadata cleanup only.
 
-**AI-assisted writes (23 tools, ADR-0081, off by default).** Categories:
+**AI-assisted writes (24 tools, ADR-0081, off by default).** Categories:
 `create_category`, `rename_category`, `reparent_category`, `merge_category`,
 `delete_category`, `set_transaction_category`, `set_split_posting_category`. Tags:
 `set_transaction_tags` (bulk; needs the register `accountId`, because each side of a
 transaction carries its own tags), `rename_tag`, `merge_tags`, `delete_tag`,
 `cleanup_unused_tags`. CSV import layouts: `save_csv_mapping`, `delete_csv_mapping`. Securities: `update_security`, `merge_securities`,
 `set_security_classification`, `set_security_components`. Prices: `add_price`,
-`update_price`, `delete_price`. Accounts: `set_account_taxstatus`. Investments:
+`update_price`, `delete_price`, `delete_prices` (a date window and/or one source; previews
+by default). Accounts: `set_account_taxstatus`,
+`set_account_counts_in_net_worth`. Investments:
 `convert_in_kind_transfer`. They stay off behind two keys: a deployment-wide **AI-writes**
 switch (a hot kill-switch — turn it off and it takes effect immediately, no restart)
 AND a `coffer.write` grant an admin opts a token/client into. A `coffer.read` token

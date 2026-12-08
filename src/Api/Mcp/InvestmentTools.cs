@@ -4,6 +4,7 @@ using ModelContextProtocol.Server;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Repositories;
+using Coffer.Api.Endpoints;
 using Coffer.Api.Errors;
 
 namespace Coffer.Api.Mcp;
@@ -21,8 +22,11 @@ public static class InvestmentTools
     [McpServerTool(Name = "holdings_snapshot"), Description(
         "Holdings for a ledger rolled up per security, as of an instant: quantity, cost " +
         "basis (FIFO), the per-share price used, market value, unrealized gain (amount + " +
-        "percent), and heldIn (which brokerage account(s) hold it, with quantity). Totals " +
-        "included. Pass accountId to scope to one brokerage. " +
+        "percent), heldIn (which brokerage account(s) hold it, with quantity) and pricedFrom (how " +
+        "its value was priced: 'close', a market close on or before the instant; 'trade', the " +
+        "last trade price in the ledger; 'cost', neither, so it is carried at its cost basis; a " +
+        "security held in several accounts takes the weakest of them). Totals included. Pass " +
+        "accountIds to scope to some brokerages (one: that brokerage's own figures). " +
         "asOfUtc values a PAST instant through the same feeder returns and allocation use, " +
         "so the three agree at any instant; omit it for now, the end of today as the " +
         "register counts it (what account_portfolio and list_accounts value). " +
@@ -32,90 +36,167 @@ public static class InvestmentTools
         "market value. unrealizedGain and its percentage follow from it. " +
         "Note latestPrice is the per-share price VALUATION USED, back-adjusted onto that " +
         "instant's split basis — for a past instant it is not the newest price on file. " +
-        "Money is in currencyCode: the ledger's reporting currency, or with accountId that " +
+        "Money is in currencyCode: the ledger's reporting currency, or with one brokerage that " +
         "brokerage's own currency. Each position converts from its price's currency into its " +
         "brokerage's, then into currencyCode, at the instant's day's rate (the latest rate " +
         "when asOfUtc is omitted); the cost basis of a position kept in another currency " +
         "converts lot by lot at each lot's acquisition date, so unrealizedGain includes the " +
         "currency move since each purchase. A figure that needs a missing exchange rate is " +
         "null, never a partial sum, and rateUnavailable (on the row and on the result) names " +
-        "each missing pair and date; a null is never zero. Use list_accounts to resolve ids.")]
+        "each missing pair and date; a null is never zero. " + AccountIdsRefusal +
+        " Use list_accounts to resolve ids.")]
     public static async Task<HoldingsSnapshot> HoldingsSnapshot(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
-        [Description("Scope to one brokerage account (GUID). Omit for the whole ledger.")]
+        [Description(LegacyAccountId)]
         Guid? accountId = null,
         [Description("Value as of this instant (UTC ISO-8601). Omit for now.")]
         DateTime? asOfUtc = null,
+        [Description(AccountIdsScope)]
+        Guid[]? accountIds = null,
         CancellationToken cancellationToken = default) =>
         await repository.HoldingsSnapshotAsync(
-            ledgerId, accountId, NormalizeUtc(asOfUtc), cancellationToken).ConfigureAwait(false);
+            ledgerId, AccountScope(accountIds, accountId), NormalizeUtc(asOfUtc), cancellationToken).ConfigureAwait(false);
+
+    /// <summary>What every tool that takes <c>accountIds</c> says of it.</summary>
+    private const string AccountIdsScope =
+        "Scope to these brokerage accounts (GUIDs from list_accounts, type 'investment'), at most 1000. " +
+        "Omit for every brokerage.";
+
+    /// <summary>What every tool that took one account says of the parameter it keeps.</summary>
+    private const string LegacyAccountId =
+        "Legacy: one brokerage account (GUID), read as accountIds holding it (both together cover " +
+        "every account either names). Prefer accountIds.";
+
+    /// <summary>How a tool refuses an account that is not a brokerage.</summary>
+    private const string AccountIdsRefusal =
+        "An account id that is not one of the ledger's brokerages (a bank account, a category, a " +
+        "holdings account, another ledger's) is refused with 'accountIds must name the ledger's " +
+        "investment accounts.', never answered as an empty scope.";
+
+    /// <summary>
+    /// The brokerages a tool covers: <paramref name="accountIds"/> and the legacy
+    /// <paramref name="accountId"/> folded in, each once; null (every brokerage) when neither
+    /// names one.
+    /// </summary>
+    /// <exception cref="McpRefusalException">More ids than a report's list holds
+    /// (<see cref="ReportsEndpoints.MaxSpecListLength"/>).</exception>
+    internal static IReadOnlyList<Guid>? AccountScope(Guid[]? accountIds, Guid? accountId)
+    {
+        if (accountIds is { Length: > ReportsEndpoints.MaxSpecListLength })
+            throw new McpRefusalException(
+                $"accountIds names at most {ReportsEndpoints.MaxSpecListLength} accounts; it named {accountIds.Length}.");
+        var ids = (accountIds ?? []).Concat(accountId is { } one ? [one] : []).Distinct().ToList();
+        return ids.Count == 0 ? null : ids;
+    }
 
     [McpServerTool(Name = "investment_income"), Description(
-        "Dividend / interest / misc investment income for a ledger over an optional " +
-        "period, grouped by 'security' (default) or 'account' (brokerage), optionally " +
-        "bucketed by month/quarter/year. Amounts are positive magnitudes. total and every " +
-        "row grouped by security are in currencyCode: the ledger's reporting currency, or with " +
-        "accountId that brokerage's own; each income leg converts from its brokerage's currency " +
-        "at its transaction date's rate. A row grouped by account is that brokerage's own " +
-        "figure and stays in its currency (the row's currencyCode). A figure that needs a " +
+        "Investment income for a ledger over an optional period: what every payment booked to an " +
+        "income category from a brokerage came to (dividends, interest, distributions, " +
+        "miscellaneous income; a reinvested dividend counts as a cash one does), the Investment " +
+        "income report's own figures. Grouped by 'security' (default), 'account' (brokerage) or " +
+        "'category' (the income category each payment was booked to; groupId is the category's " +
+        "id, groupName its own name), optionally bucketed by month/quarter/year. Amounts are " +
+        "positive magnitudes. Payments with no security group as '(no security)'. With no " +
+        "toUtc, or one later than today, it stops at the end of today (UTC), as the register " +
+        "counts it: a payment dated later has not been received. total and every row grouped " +
+        "by security or category are in currencyCode: the ledger's reporting currency, or with " +
+        "one brokerage that brokerage's own; each income leg converts from its brokerage's " +
+        "currency at its transaction date's rate. A row grouped by account is that brokerage's " +
+        "own figure and stays in its currency (the row's currencyCode). A figure that needs a " +
         "missing exchange rate is null, never a partial sum, and rateUnavailable names each " +
-        "missing pair and date. Filter by accountId (brokerage) and/or securityId. " +
-        "Resolve ids via list_accounts / list_securities.")]
+        "missing pair and date. Filter by accountIds (brokerages) and/or securityId. " +
+        AccountIdsRefusal + " Resolve ids via list_accounts / list_securities.")]
     public static async Task<InvestmentIncomeResult> InvestmentIncome(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
         [Description("Inclusive start (UTC ISO-8601). Omit for no lower bound.")]
         DateTime? fromUtc = null,
-        [Description("Exclusive end (UTC ISO-8601). Omit for no upper bound.")]
+        [Description("Exclusive end (UTC ISO-8601). Omit for the end of today (UTC); a later end " +
+                     "also stops there.")]
         DateTime? toUtc = null,
-        [Description("Filter to one brokerage account (GUID). Omit for all.")]
+        [Description(LegacyAccountId)]
         Guid? accountId = null,
         [Description("Filter to one security (GUID). Omit for all.")]
         Guid? securityId = null,
-        [Description("Group by 'security' (default) or 'account'.")]
+        [Description("Group by 'security' (default), 'account' or 'category'.")]
         string groupBy = "security",
         [Description("Time bucket: 'none' (default), 'month', 'quarter', or 'year'.")]
         string timeBucket = "none",
+        [Description(AccountIdsScope)]
+        Guid[]? accountIds = null,
         CancellationToken cancellationToken = default) =>
+        // No date: the register's own fallback, the server's UTC date (ScheduledBoundary).
         await repository.IncomeAsync(
-            ledgerId, NormalizeUtc(fromUtc), NormalizeUtc(toUtc), accountId, securityId,
+            ledgerId, NormalizeUtc(fromUtc), NormalizeUtc(toUtc), AccountScope(accountIds, accountId), securityId,
             McpArgs.ParseEnum<InvestmentIncomeGroupBy>(groupBy, "groupBy"),
-            McpArgs.ParseEnum<ReportTimeBucket>(timeBucket, "timeBucket"), cancellationToken)
+            McpArgs.ParseEnum<ReportTimeBucket>(timeBucket, "timeBucket", IncomeBuckets), today: null,
+            cancellationToken)
             .ConfigureAwait(false);
+
+    /// <summary>
+    /// The buckets investment income answers. Its periods are months, quarters and years,
+    /// so a day is refused here rather than answered in months under a daily label.
+    /// </summary>
+    private static readonly IReadOnlyList<ReportTimeBucket> IncomeBuckets =
+        [ReportTimeBucket.None, ReportTimeBucket.Month, ReportTimeBucket.Quarter, ReportTimeBucket.Year];
 
     [McpServerTool(Name = "realized_gains"), Description(
         "Realized capital gains for a ledger over an optional period, grouped by " +
         "security (FIFO cost basis): proceeds, cost basis sold, and realized gain — " +
         "each gain split into short-term vs long-term by the holding period of the " +
         "lots the sale consumed (long-term = held more than one year; a sale " +
-        "straddling the 1-year line contributes to both), with totals. Filter by " +
-        "accountId (brokerage) and/or securityId. Every figure is in currencyCode: the ledger's " +
-        "reporting currency, or with accountId that brokerage's own. A sale in an account kept " +
+        "straddling the 1-year line contributes to both), with totals. Each sale counts under " +
+        "its brokerage's tax treatment (the account's tax status, as list_accounts gives it): " +
+        "'taxable', 'taxDeferred', 'taxFree', 'other', or 'notSet' when the account has none, " +
+        "which is never read as taxable. Each row's taxTreatments names the treatments among its " +
+        "sales. Filter by accountIds (brokerages), securityId and/or taxTreatments. With " +
+        "includeSales, sales lists every sale, newest first: its date, brokerage, security, tax " +
+        "treatment, shares, proceeds, cost, short- and long-term gain, term ('Short', 'Long', or " +
+        "'Mixed' for a sale whose lots straddle the year), and the lots it consumed (acquired " +
+        "date, shares, cost, term), whose costs add up to the sale's; a security's sales add up " +
+        "to its row exactly, and so every sale to the totals (a converted sale is rounded on its " +
+        "own, so the oldest of a security's sales takes what the others leave). With no toUtc, or one later than today, it stops at the end of today (UTC), as " +
+        "the register counts it: a sale dated later has not happened. Every figure is in " +
+        "currencyCode: the ledger's reporting currency, or with one brokerage that brokerage's " +
+        "own. A sale in an account kept " +
         "in another currency converts as a trade does: its proceeds at the sale's trade-date " +
         "rate and the cost of each lot it consumed at that lot's acquisition-date rate, so a " +
         "realized gain includes the currency move between purchase and sale. A figure that " +
         "needs a missing exchange rate is null, never a partial sum, and rateUnavailable names " +
-        "each missing pair and date. Resolve ids via list_accounts / list_securities.")]
+        "each missing pair and date. " + AccountIdsRefusal +
+        " Resolve ids via list_accounts / list_securities.")]
     public static async Task<RealizedGainsResult> RealizedGains(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
         [Description("Inclusive start (UTC ISO-8601). Omit for no lower bound.")]
         DateTime? fromUtc = null,
-        [Description("Exclusive end (UTC ISO-8601). Omit for no upper bound.")]
+        [Description("Exclusive end (UTC ISO-8601). Omit for the end of today (UTC); a later end " +
+                     "also stops there.")]
         DateTime? toUtc = null,
-        [Description("Filter to one brokerage account (GUID). Omit for all.")]
+        [Description(LegacyAccountId)]
         Guid? accountId = null,
         [Description("Filter to one security (GUID). Omit for all.")]
         Guid? securityId = null,
+        [Description(AccountIdsScope)]
+        Guid[]? accountIds = null,
+        [Description("Keep only the sales in brokerages of any of these tax treatments: 'taxable', " +
+                     "'taxDeferred', 'taxFree', 'other', or 'notSet' (no tax status set). Omit for all.")]
+        string[]? taxTreatments = null,
+        [Description("Also list every sale with the lots it consumed (sales). Default false.")]
+        bool includeSales = false,
         CancellationToken cancellationToken = default) =>
+        // No date: the register's own fallback, the server's UTC date (ScheduledBoundary).
         await repository.RealizedGainsAsync(
-            ledgerId, NormalizeUtc(fromUtc), NormalizeUtc(toUtc), accountId, securityId, cancellationToken)
+            ledgerId, NormalizeUtc(fromUtc), NormalizeUtc(toUtc), AccountScope(accountIds, accountId), securityId,
+            taxTreatments?.Select(t => McpArgs.ParseEnum<ReportTaxTreatment>(t, "taxTreatments")).Distinct().ToList()
+                is { Count: > 0 } treatments ? treatments : null,
+            includeSales, today: null, cancellationToken)
             .ConfigureAwait(false);
 
     [McpServerTool(Name = "returns"), Description(
-        "Investment returns for a ledger or one brokerage account over an optional " +
-        "window. Returns BOTH the money-weighted return (annualized IRR, e.g. 0.12 = " +
+        "Investment returns for a ledger, one brokerage account or a group of them over an " +
+        "optional window. Returns BOTH the money-weighted return (annualized IRR, e.g. 0.12 = " +
         "12%/yr) and the true time-weighted return (TWR), plus start value, end value, " +
         "net contributions and gain. Both value the portfolio the same way at each boundary " +
         "(cash + split-adjusted holdings), so a contribution never distorts the figure. " +
@@ -139,8 +220,9 @@ public static class InvestmentTools
         "than reusing rows from an earlier run. " +
         "Net contributions " +
         "count transfers crossing the REPORTED SCOPE's boundary: a rollover between two " +
-        "brokerages is internal at ledger scope but a withdrawal from the source and a " +
-        "contribution to the destination at account scope — including an IN-KIND share " +
+        "brokerages is internal at ledger scope, and in a group that holds both, but a " +
+        "withdrawal from the source and a contribution to the destination at account scope, " +
+        "or in a group that holds only one of them — including an IN-KIND share " +
         "transfer, which moves securities with no cash leg at all. Money facing a CATEGORY counts " +
         "only when the posting is a transfer (an employer retirement contribution arriving, " +
         "a withdrawal leaving); dividends, interest, investment expenses and fees are the " +
@@ -151,8 +233,8 @@ public static class InvestmentTools
         "netContributions exactly, measured from the start value rather than from cost, so it is " +
         "neither the FIFO realized gain (realized_gains) nor the unrealized gain against cost, and " +
         "like netContributions it depends on the scope. With no dates it's " +
-        "since-inception to now. Pass accountId for one brokerage (scope='account'); " +
-        "omit for the whole ledger (scope='ledger'). " +
+        "since-inception to now. Pass accountIds: one brokerage for scope='account', several for " +
+        "a group (scope='accounts'); omit for the whole ledger (scope='ledger'). " +
         "At ledger scope the result also carries 'accounts': EVERY brokerage the report " +
         "covered, with its start and end value on the same basis, so those columns SUM to " +
         "the report's own. Use it to decide which accounts a window spans — do NOT pick " +
@@ -160,7 +242,7 @@ public static class InvestmentTools
         "the window opened and was emptied before it closed (a rollover source, for example). " +
         "The roster carries no per-account rate or " +
         "contribution figure because both are scope-relative; call returns again with " +
-        "accountId for those. " +
+        "that account in accountIds for those. A group's result carries no roster. " +
         "netContributions is a NET and can hide large offsetting movements, so do NOT " +
         "describe it as a single event: contributionsIn + contributionsOut == " +
         "netContributions exactly, and contributionsBySource splits both halves by origin " +
@@ -175,18 +257,18 @@ public static class InvestmentTools
         "starts no later than the first balance to arrive, holds that one in startValue, and takes " +
         "any that arrives later as a flow. " +
         "Every money figure and both rates are in currencyCode: the ledger's reporting currency " +
-        "at ledger scope, the brokerage's own at account scope. Each brokerage's value at each " +
+        "at ledger and group scope, the brokerage's own at account scope. Each brokerage's value at each " +
         "boundary converts at that day's rate (the latest rate for a value at now), a position " +
         "priced in another currency into its brokerage's first, and each flow at its own date's " +
         "rate, BEFORE anything is added; so neither rate is computed over a sum of currencies, " +
         "and the ledger figure is unhedged (it includes the currency moves). Each 'accounts' row " +
         "is that brokerage's own figure, in its own currencyCode. A figure that needs a missing " +
         "exchange rate is null, never a partial sum; a rate it nulls carries a reason saying so, " +
-        "and rateUnavailable names each missing pair and date.")]
+        "and rateUnavailable names each missing pair and date. " + AccountIdsRefusal)]
     public static async Task<ReturnsResult> Returns(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
-        [Description("One brokerage account (GUID) for account scope. Omit for the whole ledger.")]
+        [Description(LegacyAccountId)]
         Guid? accountId = null,
         [Description("Inclusive start (UTC ISO-8601). startValue is the portfolio just before it, so " +
                      "anything dated at it (a dividend, a fee, a contribution) is inside the window. " +
@@ -196,10 +278,14 @@ public static class InvestmentTools
                      "anything dated at it belongs to the next window. Omit for now, the end of today " +
                      "as the register counts it, which is itself counted.")]
         DateTime? toUtc = null,
+        [Description("The brokerage accounts (GUIDs from list_accounts, type 'investment'), at most " +
+                     "1000: one for account scope, several for a group. Omit for the whole ledger.")]
+        Guid[]? accountIds = null,
         CancellationToken cancellationToken = default) =>
         // No date: an MCP caller gets the register's own fallback (ScheduledBoundary).
         await repository.ReturnsAsync(
-            ledgerId, accountId, NormalizeUtc(fromUtc), NormalizeUtc(toUtc), today: null, cancellationToken)
+            ledgerId, AccountScope(accountIds, accountId), NormalizeUtc(fromUtc), NormalizeUtc(toUtc), today: null,
+            cancellationToken)
             .ConfigureAwait(false);
 
     [McpServerTool(Name = "activity"), Description(
@@ -240,24 +326,29 @@ public static class InvestmentTools
         "understanding how much history a window covers before asking for it; there is no " +
         "ceiling, and 'returns' will compute a time-weighted figure at any count. " +
         "The count is scope-relative, exactly as net contributions are: a rollover between " +
-        "two of your brokerages is a boundary at account scope and none at ledger scope. " +
-        "Trades are never boundaries. Same arguments as 'returns'.")]
+        "two of your brokerages is a boundary at account scope and none at ledger scope, or in a " +
+        "group that holds both. Trades are never boundaries. Same arguments as 'returns'. " +
+        AccountIdsRefusal)]
     public static async Task<ReturnsCostEstimate> ReturnsCostEstimateTool(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
-        [Description("One brokerage account (GUID) for account scope. Omit for the whole ledger.")]
+        [Description(LegacyAccountId)]
         Guid? accountId = null,
         [Description("Inclusive start (UTC ISO-8601). Omit for since-inception (exact).")]
         DateTime? fromUtc = null,
         [Description("Exclusive end (UTC ISO-8601). Omit for now, the end of today as the register counts it.")]
         DateTime? toUtc = null,
+        [Description("The brokerage accounts (GUIDs from list_accounts, type 'investment'), at most " +
+                     "1000: one for account scope, several for a group. Omit for the whole ledger.")]
+        Guid[]? accountIds = null,
         CancellationToken cancellationToken = default) =>
         await repository.ReturnsCostEstimateAsync(
-            ledgerId, accountId, NormalizeUtc(fromUtc), NormalizeUtc(toUtc), today: null, cancellationToken)
+            ledgerId, AccountScope(accountIds, accountId), NormalizeUtc(fromUtc), NormalizeUtc(toUtc), today: null,
+            cancellationToken)
             .ConfigureAwait(false);
 
     [McpServerTool(Name = "returns_series"), Description(
-        "Investment returns OVER TIME for a ledger or one brokerage account: one point at the end " +
+        "Investment returns OVER TIME for a ledger, one brokerage account or a group of them: one point at the end " +
         "of each period (interval 'month' | 'quarter' | 'year'), the last clamped to now, the end of " +
         "today as the register counts it. Each point carries index (the cumulative time-weighted " +
         "growth from the first invested point, base 100; CUMULATIVE, not annualized: 112.4 is 12.4% " +
@@ -274,10 +365,19 @@ public static class InvestmentTools
         "with the reason under_a_year_covered when nothing was invested as its 12 months opened, " +
         "because annualizing a shorter holding magnifies it. " +
         "Omit fromUtc for since-inception: the series starts at the scope's own inception, the same " +
-        "start 'returns' uses with no dates. Pass accountId for one brokerage (scope 'account'), or " +
-        "set includeAccounts to add one series per brokerage that held something, after the ledger's. " +
-        "Each series is in its currencyCode. The ledger series is in the ledger's reporting currency " +
-        "and unhedged: each brokerage's value and flows are converted into it at each instant's rate " +
+        "start 'returns' uses with no dates. The first series is the combined one: with no " +
+        "accountIds the ledger's (scope 'ledger'); with one brokerage its own (scope 'account'); " +
+        "with several a group's (scope 'accounts', its accountIds listed), whose perimeter holds " +
+        "them all, so money moved between two of them is no flow. Set showEachAccount to add one " +
+        "series per brokerage that held something in the window (of the group, when one is " +
+        "named), after the combined one; it adds none for one account. summary is the 'returns' " +
+        "result for the combined series' scope over the series' own window (the first point's " +
+        "start to the last point), from the same valuation: its gain is the last point's gain, " +
+        "and its time-weighted rate is the last index annualized over timeWeightedCoveredYears. " +
+        "A window that opens after now has no point: the combined series with empty points, and " +
+        "summary null. " +
+        "Each series is in its currencyCode. The ledger and group series are in the ledger's " +
+        "reporting currency and unhedged: each brokerage's value and flows are converted into it at each instant's rate " +
         "(the day's rate; the latest rate at now), a position priced in another currency into its " +
         "brokerage's first, before the chain runs, so no figure adds currencies. Each brokerage's own " +
         "series stays in its own currency. A point that needs a missing exchange rate is null in every " +
@@ -297,34 +397,46 @@ public static class InvestmentTools
         "(benchmarkRateUnavailable names each pair and date). The result's benchmark names the fund " +
         "and its currency. A benchmark that is not one of the ledger's symbols is refused with " +
         "benchmark-not-in-ledger, and one that is not a symbol with benchmark-symbol-invalid. " +
-        "The last point's index is the time-weighted growth 'returns' reports annualized, and " +
-        "sampling by month or year never changes a figure. Every response carries computedAt and " +
+        "For a window whose last day is no later than today, the last point's index is the " +
+        "time-weighted growth 'returns' reports annualized for the same fromUtc and toUtc; a window " +
+        "that ends later stops at now, while 'returns' values its end, rows dated after today " +
+        "included. Sampling by month or year never changes a figure. Every response carries computedAt and " +
         "engineVersion. Prefer a wider interval over long ranges; a range of more than 600 period " +
-        "ends is refused.")]
+        "ends is refused. " + AccountIdsRefusal)]
     public static async Task<ReturnsSeriesResult> ReturnsSeries(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
-        [Description("One brokerage account (GUID) for account scope. Omit for the whole ledger.")]
+        [Description(LegacyAccountId)]
         Guid? accountId = null,
-        [Description("With no accountId, also return one series per brokerage that held something " +
-                     "in the window. Default false.")]
+        [Description("Legacy: the same as showEachAccount. Prefer showEachAccount.")]
         bool includeAccounts = false,
         [Description("Interval between points: 'month' (default), 'quarter', or 'year'.")]
         string interval = "month",
-        [Description("Window start (UTC ISO-8601). Omit for since-inception (exact).")]
+        [Description("Inclusive start (UTC ISO-8601). Omit for since-inception (exact).")]
         DateTime? fromUtc = null,
-        [Description("Window end (UTC ISO-8601). Omit for now; the last point never passes it.")]
+        [Description("Exclusive end (UTC ISO-8601). The last point is the portfolio just before it, so " +
+                     "anything dated at it belongs to the next window, as in 'returns'. Omit for now, the " +
+                     "end of today as the register counts it, which is itself counted. The last point " +
+                     "never passes now: when fromUtc and toUtc are both after now, or fromUtc is after now " +
+                     "and toUtc is omitted, there is no point and summary is null. A toUtc equal to " +
+                     "fromUtc leaves fromUtc as the one point.")]
         DateTime? toUtc = null,
         [Description("One of the ledger's benchmark symbols (for example VT) to draw beside every " +
                      "series. Omit for none.")]
         string? benchmark = null,
+        [Description("The brokerage accounts (GUIDs from list_accounts, type 'investment'), at most " +
+                     "1000: one for that account's series, several for a group's. Omit for the whole ledger.")]
+        Guid[]? accountIds = null,
+        [Description("Also return one series per brokerage (of the group, when accountIds names " +
+                     "several) that held something in the window, after the combined one. Default false.")]
+        bool showEachAccount = false,
         CancellationToken cancellationToken = default)
     {
-        var bucket = McpArgs.ParseEnum<ReportTimeBucket>(interval, "interval");
+        var bucket = McpArgs.ParseEnum<ReportTimeBucket>(interval, "interval", McpArgs.SeriesIntervals);
         if (benchmark is not null)
         {
             if (!BenchmarkSymbol.IsValid(benchmark))
-                throw new ArgumentException(
+                throw new McpRefusalException(
                     $"{BusinessError.Codes.BenchmarkSymbolInvalid}: '{benchmark}' is not a benchmark symbol. "
                     + "Pass one of the ledger's benchmark symbols, upper-case, such as VT.");
             var symbols = await repository.BenchmarkSymbolsAsync(ledgerId, cancellationToken).ConfigureAwait(false);
@@ -334,8 +446,8 @@ public static class InvestmentTools
 
         // No date: an MCP caller gets the register's own fallback (ScheduledBoundary).
         var result = await repository.ReturnsSeriesAsync(
-                ledgerId, accountId, includeAccounts, NormalizeUtc(fromUtc), NormalizeUtc(toUtc),
-                bucket, today: null, cancellationToken, benchmark)
+                ledgerId, AccountScope(accountIds, accountId), showEachAccount || includeAccounts,
+                NormalizeUtc(fromUtc), NormalizeUtc(toUtc), bucket, today: null, cancellationToken, benchmark)
             .ConfigureAwait(false);
         // Removed between the check and the read: refused the same way, not answered.
         if (result.Benchmark?.UnavailableReason == ReturnsSeriesReasons.BenchmarkNotInLedger)
@@ -343,7 +455,7 @@ public static class InvestmentTools
         return result;
     }
 
-    private static ArgumentException NotInLedger(string benchmark, IReadOnlyList<string>? symbols) =>
+    private static McpRefusalException NotInLedger(string benchmark, IReadOnlyList<string>? symbols) =>
         new($"{BusinessError.Codes.BenchmarkNotInLedger}: '{benchmark}' is not one of this ledger's benchmarks. "
             + (symbols is null
                 ? "It was removed while the series was read."
@@ -352,9 +464,11 @@ public static class InvestmentTools
                     : $"Its benchmarks are: {string.Join(", ", symbols)}."));
 
     [McpServerTool(Name = "allocation"), Description(
-        "Portfolio allocation for a ledger, bucketed by 'asset_class' (default), " +
-        "'region', 'vehicle', 'security', or 'account': market value + percent per " +
-        "bucket. For asset_class/region, multi-asset funds (target-date, balanced, " +
+        "Portfolio allocation for a ledger, or some of its brokerages (accountIds), bucketed by " +
+        "'asset_class' (default), 'region', 'vehicle', 'security', or 'account': market value + " +
+        "percent per bucket. Each bucket's bucketId names what it is under 'security' (the " +
+        "security's id: one bucket per security, even when two share a label) and 'account' (the " +
+        "brokerage's id); it is null under the other dimensions. For asset_class/region, multi-asset funds (target-date, balanced, " +
         "529) are decomposed via look-through into their sleeves rather than counted " +
         "as one 'multi_asset' bucket; vehicle/security are leaf attributes. 'account' " +
         "attributes each position's value to the brokerage account(s) holding it " +
@@ -370,16 +484,25 @@ public static class InvestmentTools
         "asset class to bucket, and the two together equal the endValue 'returns' reports " +
         "when both value the same instant: with neither asOfUtc nor toUtc, both value now; " +
         "a returns window with an explicit toUtc is valued just before it, so pass asOfUtc " +
-        "one microsecond before that toUtc. asOfUtc values a PAST instant through the same " +
+        "one microsecond before that toUtc. One exception, at now and at a later asOfUtc " +
+        "before the balance arrives: a brokerage " +
+        "with a non-zero opening balance whose start date is after today, and no posting yet, " +
+        "has that balance in excludedBrokerageCash (as net_worth counts it) but not in returns' " +
+        "endValue, which counts it only from its arrival (its start date, or an earlier posting), " +
+        "when it arrives as a contribution. " +
+        "asOfUtc values a PAST instant through the same " +
         "feeder returns uses; omit for now, the end of today as the register counts it. " +
         "Money is in the ledger's reporting currency (currencyCode): each position converts " +
         "from its price's currency into its brokerage's, then into currencyCode, and each " +
         "brokerage's cash into it, at the instant's day's rate (the latest rate when asOfUtc " +
         "is omitted). The one exception is an 'account' bucket, which is one brokerage's " +
         "figure and stays in that brokerage's currency (the bucket's own currencyCode); its " +
-        "percent is still its share of the converted total. A figure that needs a missing " +
+        "percent is still its share of the converted total. With one brokerage in accountIds " +
+        "every figure is in that brokerage's currency, and excludedBrokerageCash is the chosen " +
+        "brokerages' cash only. A figure that needs a missing " +
         "exchange rate is null, never a partial sum, and rateUnavailable names each missing " +
-        "pair and date; a null is never zero. Use list_ledgers first to resolve ledgerId.")]
+        "pair and date; a null is never zero. " + AccountIdsRefusal +
+        " Use list_ledgers first to resolve ledgerId.")]
     public static async Task<AllocationResult> Allocation(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
@@ -387,9 +510,12 @@ public static class InvestmentTools
         string dimension = "asset_class",
         [Description("Value as of this instant (UTC ISO-8601). Omit for now.")]
         DateTime? asOfUtc = null,
+        [Description(AccountIdsScope)]
+        Guid[]? accountIds = null,
         CancellationToken cancellationToken = default) =>
         await repository.AllocationAsync(
-            ledgerId, ParseAllocationDimension(dimension), NormalizeUtc(asOfUtc), cancellationToken)
+            ledgerId, ParseAllocationDimension(dimension), NormalizeUtc(asOfUtc), today: null,
+            AccountScope(accountIds, accountId: null), cancellationToken)
             .ConfigureAwait(false);
 
     private static AllocationDimension ParseAllocationDimension(string value) => value?.Trim().ToLowerInvariant() switch
@@ -400,7 +526,7 @@ public static class InvestmentTools
         "security" => AllocationDimension.Security,
         "account" => AllocationDimension.Account,
         // Fail loud (ADR-0063 §D4) rather than silently returning asset_class.
-        _ => throw new ArgumentException(
+        _ => throw new McpRefusalException(
             $"Unknown dimension '{value}'. Valid values: asset_class, region, vehicle, security, account."),
     };
 
@@ -421,16 +547,18 @@ public static class InvestmentTools
 
     [McpServerTool(Name = "find_in_kind_transfer_candidates"), Description(
         "Detect likely in-kind transfers (rollover / ACATS) that were recorded as a " +
-        "sell in one investment account + a buy in another (ADR-0065 D4): same security, " +
-        "same calendar date, equal share quantity, distinct accounts in one currency (a " +
-        "pair whose accounts are in different currencies is not listed, ADR-0114 D13). " +
-        "These fabricate a " +
-        "realized gain in the source and reset the destination cost basis — review each " +
-        "against a brokerage statement, then (when writes are enabled) convert it to a " +
-        "single transfer_shares (zero realized gain, original basis carried) with the " +
-        "convert_in_kind_transfer tool, passing the returned sellHeaderId + buyHeaderId. " +
-        "sourceHadFee/destHadFee flag a fee leg the transfer will drop. Read-only; " +
-        "conversion is a separate write step.")]
+        "sale in one brokerage and a buy, or several buys, in another (ADR-0065 D4): same " +
+        "security, same UTC day, one currency (a pair across currencies is not listed, " +
+        "ADR-0114 D13). A unit is one sale whose buys add up to it exactly, or a sale and a " +
+        "buy whose shares match each other and no other. Every other sale and buy of the day " +
+        "is listed with convertible=false and the reason (a quantity mismatch with its " +
+        "difference, no unique split, or nothing left to match: a sale with no buys, or buys " +
+        "with sellHeaderId null); fix such a row to the statement first. A sale matching buys " +
+        "on several brokerages, or a buy matching several sales, is listed as ambiguous and " +
+        "not convertible: only the statement says which pairing is the move. saleCash and " +
+        "buyCash are each side's cash; cashTransfers lists the day's cash transfers between " +
+        "the two brokerages, which a conversion never touches. Review each against a " +
+        "statement, run convert_in_kind_transfer with dryRun=true, then convert. Read-only.")]
     public static async Task<IReadOnlyList<InKindTransferCandidate>> FindInKindTransferCandidates(
         InvestmentReportingRepository repository,
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,

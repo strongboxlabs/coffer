@@ -181,10 +181,17 @@ public sealed class DemoSampleImportTests : DatabaseTest
               SELECT 1
               FROM txn_legs l
               JOIN txn_headers h ON h.id = l.header_id
+              JOIN securities s ON s.id = l.security_id
+              CROSS JOIN LATERAL fn_trade_currency(l.account_id) tc
               WHERE l.security_id = sp.security_id
                 AND (h.posted_at AT TIME ZONE 'UTC')::date = sp.price_date
                 AND l.unit_price IS NOT NULL AND l.unit_price > 0
                 AND l.quantity IS NOT NULL AND l.quantity <> 0
+                -- A trade too small for its recorded figures to give its price prices no
+                -- day (migration 314), so it does not shadow the import price either.
+                AND (h.import_source IS DISTINCT FROM 'moneydance_export'
+                     OR fn_leg_price_is_precise(l.quantity, l.unit_price, s.share_decimals,
+                                                currency_minor_units(tc.currency_code)))
                 AND h.is_recurring_template = FALSE);
         """;
 

@@ -72,6 +72,11 @@ interface Review {
  * can move.
  */
 const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
+    ['components/ui/CheckList.tsx', {
+        uses: { contains: 1 },
+        onTarget: 1,
+        reason: 'Focus moving to another control closes the list; relatedTarget is the element focus went to.',
+    }],
     ['components/register/AccountCategoryPicker.tsx', {
         uses: { contains: 1 },
         onTarget: 1,
@@ -86,6 +91,11 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         uses: { contains: 1 },
         onTarget: 1,
         reason: 'A drag that moves onto a child of the drop target has not left it; relatedTarget is where it went.',
+    }],
+    ['components/PinnedReportsGroup.tsx', {
+        uses: { contains: 1 },
+        onTarget: 1,
+        reason: 'A dragged pin that moves onto a child of the pin it is over has not left it; relatedTarget is where it went.',
     }],
     ['routes/ledgers/home/HomePage.tsx', {
         uses: { contains: 1 },
@@ -115,6 +125,11 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         reason: 'Whether the focused element still lies inside the register\'s row list as an inline edit closes, '
             + 'so focus is followed until that control has left the page. The focused element, not an event\'s target.',
     }],
+    ['routes/ledgers/reports/reportPrint.ts', {
+        uses: { parentElement: 2 },
+        reason: 'The boxes a report\'s table scrolls in, walked up from the table as a print starts, so each '
+            + 'one\'s offset is put back once the table has been measured. No event is asked about.',
+    }],
     ['routes/ledgers/home/WidgetHost.tsx', {
         uses: { closest: 4 },
         onTarget: 3,
@@ -142,6 +157,10 @@ const ASKS: ReadonlyMap<string, { calls: number; reason: string }> = new Map([
         calls: 1,
         reason: 'A stray Escape that reaches the document closes the newest dialog only when it came from outside its panel.',
     }],
+    ['components/ui/TableFilter.tsx', {
+        calls: 1,
+        reason: 'A table\'s Filter popover closes on a press outside it, and a pick in one of its lists, which can remove itself, does not.',
+    }],
     ['components/ui/Typeahead.tsx', {
         calls: 1,
         reason: 'The payee and security suggestions close on a press outside the field.',
@@ -158,9 +177,21 @@ const ASKS: ReadonlyMap<string, { calls: number; reason: string }> = new Map([
         calls: 1,
         reason: 'A report\'s range popover closes on a press outside it.',
     }],
+    ['routes/ledgers/reports/AsOfPicker.tsx', {
+        calls: 1,
+        reason: 'The As of popover of the balance and investment reports closes on a press outside it.',
+    }],
     ['routes/ledgers/reports/BenchmarkPicker.tsx', {
         calls: 1,
         reason: 'The Returns report\'s Benchmark popover closes on a press outside it.',
+    }],
+    ['routes/ledgers/reports/ReportFilterControls.tsx', {
+        calls: 1,
+        reason: 'A report\'s Filter popover closes on a press outside it, and a pick in a picker inside it is inside.',
+    }],
+    ['routes/ledgers/reports/KindsPicker.tsx', {
+        calls: 1,
+        reason: 'The Transactions report\'s Kinds popover closes on a press outside it, and a tick in it is inside.',
     }],
     ['routes/ledgers/register/RegisterDateJumpPopover.tsx', {
         calls: 2,

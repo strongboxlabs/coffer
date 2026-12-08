@@ -40,8 +40,10 @@ const ALL: AccountSummary[] = [
 ];
 
 function serve() {
-    return stubFetch().on('GET', /\/accounts$/, (call: { search: URLSearchParams }) =>
-        (call.search.get('includeInactive') === 'true' ? ALL : ALL.filter((a) => a.isActive)));
+    return stubFetch()
+        .on('GET', /\/overview$/, () => ({ currencyCode: 'USD', accountGroups: [] }))
+        .on('GET', /\/accounts$/, (call: { search: URLSearchParams }) =>
+            (call.search.get('includeInactive') === 'true' ? ALL : ALL.filter((a) => a.isActive)));
 }
 
 function renderAt(edit: string, role = 'owner') {

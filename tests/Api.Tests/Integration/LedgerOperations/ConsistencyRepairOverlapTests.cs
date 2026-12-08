@@ -106,27 +106,6 @@ public sealed class ConsistencyRepairOverlapTests : DatabaseTest
             .ExecuteUpdateAsync(s => s.SetProperty(g => g.RealizedGain, g => g.RealizedGain));
     }
 
-    /// <summary>Block until the monitor's start pass has recorded a verdict for each ledger,
-    /// so the pass is not running while a test counts the sessions waiting on a lock.</summary>
-    private async Task WaitForStartPassAsync(params Guid[] ledgerIds)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using (var db = Db.NewDbContext())
-            {
-                var announced = await db.LedgerEvents.AsNoTracking()
-                    .Where(e => ledgerIds.Contains(e.LedgerId)
-                                && ConsistencyVerdicts.VerdictKeys.Contains(e.EventKey))
-                    .Select(e => e.LedgerId)
-                    .Distinct()
-                    .CountAsync();
-                if (announced == ledgerIds.Length) return;
-            }
-            await Task.Delay(100);
-        }
-        Assert.Fail("The monitor's start pass never recorded a verdict for every ledger.");
-    }
-
     /// <summary>Wait until at least <paramref name="sessions"/> sessions of this test's
     /// database wait on a lock, or <paramref name="running"/> is done. Asked as the
     /// superuser: the requests run as the app role, whose sessions' wait events another role
@@ -173,7 +152,9 @@ public sealed class ConsistencyRepairOverlapTests : DatabaseTest
         var holdRows = projection == ConsistencyProjections.Balances
             ? await BalanceOutOfStepAsync(ledger, Db)
             : await RealizedGainOutOfStepAsync(client, ledger, Db);
-        await WaitForStartPassAsync(ledger.LedgerId, other.LedgerId);
+        // The monitor's start pass must be over, so it is not running while the test
+        // counts the sessions waiting on a lock.
+        await factory.WaitForBootPassAsync();
 
         await using var holder = Db.NewDbContext();
         await using var held = await holder.Database.BeginTransactionAsync();
@@ -222,7 +203,7 @@ public sealed class ConsistencyRepairOverlapTests : DatabaseTest
             .WithServices(s => s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(failing)));
         using var client = AuthedClient(factory, await ledger.IssueSessionCookieAsync());
         await BalanceOutOfStepAsync(ledger, Db);
-        await WaitForStartPassAsync(ledger.LedgerId);
+        await factory.WaitForBootPassAsync();
 
         failing.Arm();
         using var failed = await RepairAsync(client, ledger.LedgerId, ConsistencyProjections.Balances);

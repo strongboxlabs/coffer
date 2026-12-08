@@ -1,4 +1,5 @@
 using Coffer.Api.Contracts;
+using Coffer.Api.Db.Entities;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Tests.Integration.Infra;
 
@@ -295,7 +296,7 @@ public sealed class InvestmentReportingRepositoryTests : DatabaseTest
         var repo = NewRepo();
         var alloc = await repo.AllocationAsync(ledger.LedgerId, AllocationDimension.AssetClass, asOf);
         var returns = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null, nowUtc: asOf);
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null, nowUtc: asOf);
 
         Assert.Equal(3_600m, alloc.TotalMarketValue);      // quantity x close
         Assert.Equal(2_000m, alloc.ExcludedBrokerageCash); // cash in less the buy's cost
@@ -329,6 +330,115 @@ public sealed class InvestmentReportingRepositoryTests : DatabaseTest
             ledger.LedgerId, AllocationDimension.AssetClass, Utc(2024, 12, 31));
         Assert.Equal(3_600m, after.TotalMarketValue);
         Assert.Equal(2_000m, after.ExcludedBrokerageCash);
+    }
+
+    /// <summary>The caller's today for the opening-balance cases below, passed to every
+    /// read so none of them depends on the wall clock.</summary>
+    private static readonly DateOnly ArrivalToday = new(2026, 3, 25);
+
+    // Brokerage A funded and invested in January: once the price moves, the position is
+    // worth its quantity times the new close, and the cash left is the deposit less the
+    // buy's cost.
+    private async Task<SyntheticLedger> InvestedInJanuaryAsync()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Account A");
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage A");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var stock = await ledger.AddSecurityAsync("Stock Fund", "STK", assetClass: "equity");
+        await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, 5_000m, Utc(2026, 1, 10));
+        await ledger.AddInvestmentBuyAsync(brokerage.Id, holdings, stock, 30m, 100m, Utc(2026, 1, 10));
+        await ledger.AddSecurityPriceAsync(stock, 120m, Utc(2026, 1, 20));
+        return ledger;
+    }
+
+    /// <summary>
+    /// At a past instant a brokerage holds no cash before its opening balance arrives
+    /// (<see cref="OpeningBalanceArrival"/>): a balance as of the last day of February is
+    /// left out at the end of January and held at the end of February. Left out, it needs
+    /// no rate: the brokerage is in another currency whose rate starts in February, and the
+    /// end of January still has a figure and names no missing rate (ADR-0114 D9 nulls only
+    /// a figure that needs one), as the net-worth history's point there does. At both
+    /// instants the allocation total is the returns engine's portfolio value there, which
+    /// values the brokerage by the same rule. Mutation caught: the cash read alone (the end
+    /// of January holds the balance, needs the missing rate, and has no figure).
+    /// </summary>
+    [Fact]
+    public async Task Allocation_at_a_past_instant_holds_an_opening_balance_only_from_its_arrival()
+    {
+        var ledger = await InvestedInJanuaryAsync();
+        await ledger.AddInvestmentAccountAsync(
+            "Brokerage B", openingBalance: 500m, openedOn: new DateOnly(2026, 2, 28), currencyCode: "EUR");
+        // EUR into the ledger's USD from the twentieth of February only, seeded as the rate
+        // fetcher writes it, with its coverage reaching the server's today.
+        await using (var writer = Db.NewAppDbContextAsUser(ledger.UserId))
+        {
+            writer.FxRates.Add(new FxRateRow
+            {
+                Id = Guid.NewGuid(), LedgerId = ledger.LedgerId, FromCurrency = "EUR", ToCurrency = "USD",
+                RateDate = new DateOnly(2026, 2, 20), Rate = 1.2m, Source = FxRateSource.Frankfurter,
+            });
+            writer.FxPairCoverage.Add(new FxPairCoverageRow
+            {
+                LedgerId = ledger.LedgerId, FromCurrency = "EUR", ToCurrency = "USD",
+                FetchedThroughDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            });
+            await writer.SaveChangesAsync();
+        }
+        var endOfJanuary = ScheduledBoundary.LastCountedInstant(new DateOnly(2026, 1, 31));
+        var endOfFebruary = ScheduledBoundary.LastCountedInstant(new DateOnly(2026, 2, 28));
+
+        // The anchor: from its start date the balance is read, converted at its day's rate,
+        // and held beside A's cash.
+        var after = await NewRepo().AllocationAsync(
+            ledger.LedgerId, AllocationDimension.AssetClass, endOfFebruary, ArrivalToday);
+        Assert.Empty(after.RateUnavailable);
+        Assert.Equal(3_600m, after.TotalMarketValue);
+        Assert.Equal(2_600m, after.ExcludedBrokerageCash);
+
+        var before = await NewRepo().AllocationAsync(
+            ledger.LedgerId, AllocationDimension.AssetClass, endOfJanuary, ArrivalToday);
+        Assert.Empty(before.RateUnavailable);
+        Assert.Equal(3_600m, before.TotalMarketValue);
+        Assert.Equal(2_000m, before.ExcludedBrokerageCash);
+
+        foreach (var (instant, allocation) in new[] { (endOfJanuary, before), (endOfFebruary, after) })
+        {
+            var returns = await NewRepo().ReturnsAsync(
+                ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null, nowUtc: instant);
+            Assert.Equal(returns.EndValue, allocation.TotalMarketValue + allocation.ExcludedBrokerageCash);
+        }
+    }
+
+    /// <summary>
+    /// From the caller's now on every balance is held, one whose start date is after today
+    /// included, as the net-worth history's point at today holds it: with no instant asked,
+    /// and at the last instant today counts. The instant before that is a past instant, and
+    /// leaves the balance out. Mutation caught: the arrival rule applied at every instant,
+    /// or at now as well as before it (with no instant asked the balance is left out); the
+    /// rule not applied before now (the instant before now holds the balance).
+    /// </summary>
+    [Fact]
+    public async Task Allocation_from_the_callers_now_on_holds_a_balance_dated_after_today()
+    {
+        var ledger = await InvestedInJanuaryAsync();
+        await ledger.AddInvestmentAccountAsync(
+            "Brokerage C", openingBalance: 700m, openedOn: new DateOnly(2026, 4, 10));
+        var now = ScheduledBoundary.LastCountedInstant(ArrivalToday);
+
+        // The anchor: the current figure holds C's balance beside A's cash.
+        var current = await NewRepo().AllocationAsync(
+            ledger.LedgerId, AllocationDimension.AssetClass, asOfUtc: null, ArrivalToday);
+        Assert.Equal(now, current.AsOf);
+        Assert.Equal(2_700m, current.ExcludedBrokerageCash);
+
+        var atNow = await NewRepo().AllocationAsync(
+            ledger.LedgerId, AllocationDimension.AssetClass, now, ArrivalToday);
+        Assert.Equal(2_700m, atNow.ExcludedBrokerageCash);
+
+        var justBefore = await NewRepo().AllocationAsync(
+            ledger.LedgerId, AllocationDimension.AssetClass, now.AddTicks(-TimeSpan.TicksPerMicrosecond), ArrivalToday);
+        Assert.Equal(2_000m, justBefore.ExcludedBrokerageCash);
     }
 
     [Fact]
@@ -395,7 +505,7 @@ public sealed class InvestmentReportingRepositoryTests : DatabaseTest
         await ledger.AddSecurityPriceAsync(sec, 350_000m, Utc(2024, 1, 1));
 
         var snap = await NewRepo().HoldingsSnapshotAsync(
-            ledger.LedgerId, accountId: null, asOfUtc: Utc(2026, 1, 1));
+            ledger.LedgerId, accountIds: null, asOfUtc: Utc(2026, 1, 1));
 
         var row = Assert.Single(snap.Holdings);
         // Money bounded to 4dp, shares to 12dp — the same convention the sibling
@@ -436,7 +546,7 @@ public sealed class InvestmentReportingRepositoryTests : DatabaseTest
         await ledger.AddSecurityPriceAsync(sec, 150m, Utc(2024, 10, 1));
 
         var snap = await NewRepo().HoldingsSnapshotAsync(
-            ledger.LedgerId, accountId: null, asOfUtc: Utc(2024, 6, 1));
+            ledger.LedgerId, accountIds: null, asOfUtc: Utc(2024, 6, 1));
 
         var row = Assert.Single(snap.Holdings);
         Assert.Equal(10m, row.Quantity);                 // not both buys
@@ -470,7 +580,7 @@ public sealed class InvestmentReportingRepositoryTests : DatabaseTest
         await ledger.RecomputeHoldingsAsync();
 
         var past = await NewRepo().HoldingsSnapshotAsync(
-            ledger.LedgerId, accountId: null, asOfUtc: Utc(2024, 6, 1));
+            ledger.LedgerId, accountIds: null, asOfUtc: Utc(2024, 6, 1));
 
         var row = Assert.Single(past.Holdings);
         Assert.Equal(10m, row.Quantity);
@@ -506,11 +616,11 @@ public sealed class InvestmentReportingRepositoryTests : DatabaseTest
         var repo = NewRepo();
         // Before the sale both are held; after it only one is.
         var before = await repo.HoldingsSnapshotAsync(
-            ledger.LedgerId, accountId: null, asOfUtc: Utc(2024, 3, 1));
+            ledger.LedgerId, accountIds: null, asOfUtc: Utc(2024, 3, 1));
         Assert.Equal(2, before.Holdings.Count);
 
         var after = await NewRepo().HoldingsSnapshotAsync(
-            ledger.LedgerId, accountId: null, asOfUtc: Utc(2024, 8, 1));
+            ledger.LedgerId, accountIds: null, asOfUtc: Utc(2024, 8, 1));
         Assert.Equal(kept, Assert.Single(after.Holdings).SecurityId);
     }
 
@@ -536,10 +646,10 @@ public sealed class InvestmentReportingRepositoryTests : DatabaseTest
         await ledger.AddSecurityPriceAsync(sec, 120m, Utc(2024, 6, 1));
 
         var asOf = Utc(2024, 12, 31);
-        var snap = await NewRepo().HoldingsSnapshotAsync(ledger.LedgerId, accountId: null, asOfUtc: asOf);
+        var snap = await NewRepo().HoldingsSnapshotAsync(ledger.LedgerId, accountIds: null, asOfUtc: asOf);
         var alloc = await NewRepo().AllocationAsync(ledger.LedgerId, AllocationDimension.AssetClass, asOf);
         var returns = await NewRepo().ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null, nowUtc: asOf);
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null, nowUtc: asOf);
 
         Assert.Equal(3_600m, snap.TotalMarketValue);
         Assert.Equal(snap.TotalMarketValue, alloc.TotalMarketValue);

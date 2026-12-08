@@ -106,39 +106,56 @@ public sealed class AllocationEndpointTests : DatabaseTest
     }
 
     [Theory]
-    [InlineData("asset_class")]
-    [InlineData("assetClass")]
-    [InlineData("region")]
-    [InlineData("vehicle")]
-    [InlineData("vehicle_type")]
-    [InlineData("security")]
-    [InlineData("account")]
-    public async Task It_accepts_the_MCP_tool_spellings(string dimension)
+    [InlineData("AssetClass")]
+    [InlineData("assetclass")]
+    [InlineData("Region")]
+    [InlineData("Vehicle")]
+    [InlineData("Security")]
+    [InlineData("Account")]
+    public async Task It_accepts_each_grouping_by_its_name_in_any_case(string grouping)
     {
-        // One vocabulary for both callers. Without this the SPA would need the
-        // PascalCase enum names while the LLM uses snake_case, and the two
-        // would drift the first time a dimension is added.
+        // The report spec's grouping names (ADR-0118), read as every enum key of a spec is
+        // read: by name, in any case.
         var ledger = await SeedAsync();
         await using var factory = new ApiFactory(Db);
         using var client = await ClientAsync(factory, ledger);
 
-        var response = await client.GetAsync(Url(ledger.LedgerId, $"dimension={dimension}"));
+        var response = await client.GetAsync(Url(ledger.LedgerId, $"grouping={grouping}"));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     [Fact]
-    public async Task A_misspelled_dimension_is_refused_rather_than_defaulted()
+    public async Task A_misspelled_grouping_is_refused_rather_than_defaulted()
     {
-        // ADR-0063 D4. Falling back to asset_class would answer a question
+        // ADR-0063 D4. Falling back to asset class would answer a question
         // nobody asked and label it as the one they did.
         var ledger = await SeedAsync();
         await using var factory = new ApiFactory(Db);
         using var client = await ClientAsync(factory, ledger);
 
-        var response = await client.GetAsync(Url(ledger.LedgerId, "dimension=assetclas"));
+        var response = await client.GetAsync(Url(ledger.LedgerId, "grouping=assetclas"));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Contains("asset_class, region, vehicle, security or account",
+        Assert.Contains("grouping must be AssetClass, Region, Vehicle, Security or Account.",
             await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task By_security_and_by_account_each_row_names_its_id()
+    {
+        // The holdings drill opens a security or account row by its id (ADR-0118).
+        var ledger = await SeedAsync();
+        await using var factory = new ApiFactory(Db);
+        using var client = await ClientAsync(factory, ledger);
+
+        using var bySecurity = JsonDocument.Parse(
+            await (await client.GetAsync(Url(ledger.LedgerId, "grouping=Security"))).Content.ReadAsStringAsync());
+        Assert.All(bySecurity.RootElement.GetProperty("buckets").EnumerateArray(),
+            b => Assert.Equal(JsonValueKind.String, b.GetProperty("bucketId").ValueKind));
+
+        using var byClass = JsonDocument.Parse(
+            await (await client.GetAsync(Url(ledger.LedgerId, "grouping=AssetClass"))).Content.ReadAsStringAsync());
+        Assert.All(byClass.RootElement.GetProperty("buckets").EnumerateArray(),
+            b => Assert.Equal(JsonValueKind.Null, b.GetProperty("bucketId").ValueKind));
     }
 }

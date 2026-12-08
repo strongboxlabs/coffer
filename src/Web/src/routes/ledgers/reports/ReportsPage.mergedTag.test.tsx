@@ -32,10 +32,12 @@ beforeEach(() => {
         .on('GET', /\/reports\/saved$/, [{
             id: 'rep-1',
             name: 'Trips by month',
+            description: null,
             // As the server leaves it after the merge: the survivor's id.
-            spec: { measure: 'Spending', groupBy: 'Category', bucket: 'Month', dateMode: 'Sliding', windowCount: 12, windowUnit: 'Month', windowAlign: true, tagId: SURVIVOR },
+            spec: { measure: 'Spending', groupBy: 'Category', bucket: 'Month', dateMode: 'Sliding', windowCount: 12, windowUnit: 'Month', windowAlign: true, tagIds: [SURVIVOR] },
             visibility: 'private',
             ownerUserId: 'user-1',
+            ownerName: 'Reader',
             createdAt: '2026-10-01T00:00:00Z',
             updatedAt: '2026-10-01T00:00:00Z',
         }])
@@ -70,6 +72,6 @@ describe('a saved report filtered on a merged tag', () => {
 
         await waitFor(() => expect(stub.callsTo('GET', /\/reports\/summary$/).length).toBeGreaterThan(0));
         const summary = stub.callsTo('GET', /\/reports\/summary$/).at(-1)!;
-        expect(summary.search.get('tagId')).toBe(SURVIVOR);
+        expect(summary.search.getAll('tagIds')).toEqual([SURVIVOR]);
     });
 });

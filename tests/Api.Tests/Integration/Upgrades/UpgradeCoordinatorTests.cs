@@ -324,7 +324,10 @@ public sealed class UpgradeCoordinatorTests : DatabaseTest, IDisposable
         Assert.Null(coordinator.Blocker());
         _backups.Next = Succeeded("b-up-retry");
         Assert.Equal(UpgradeCoordinator.StartOutcome.Started, coordinator.TryStart(From, To, null));
-        Assert.NotEmpty(requestId);
+        // The new attempt pins its backup in the background; it runs to its own request before
+        // the test ends, so no statement of it is still running in the test's database.
+        var retried = await UntilAsync(coordinator, a => a.Phase == "requested" && a.RequestId != requestId);
+        Assert.Equal("b-up-retry", retried.BackupId);
     }
 
     [Fact]

@@ -129,12 +129,14 @@ public sealed class ReportingCurrencyBackfillTests : DatabaseTest
         Assert.Equal(Expected, await SeededLedgerCurrenciesAsync(cs));
 
         // The SQL rule and the C# one agree on every seeded ledger: the migration states
-        // DisplayCurrency.Of over NetWorthAccounts, and this holds it to that.
+        // DisplayCurrency.Of over the real accounts (NetWorthScope.RealAccounts, the set the
+        // rule called net worth's before an account could be left out of it), and this
+        // holds it to that. The query reads no column 280's schema lacks.
         await using (var db = Context(cs))
         {
             foreach (var ledger in Expected.Keys)
                 Assert.Equal(Expected[ledger], DisplayCurrency.Of(
-                    await DisplayCurrency.NetWorthAccounts(db, ledger).Select(a => a.CurrencyCode).ToListAsync()).Code);
+                    await NetWorthScope.RealAccounts(db, ledger).Select(a => a.CurrencyCode).ToListAsync()).Code);
         }
 
         Assert.Equal(ExpectedTargets, await TargetCurrenciesAsync(cs));

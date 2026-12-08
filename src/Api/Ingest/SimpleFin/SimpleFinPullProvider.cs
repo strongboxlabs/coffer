@@ -208,10 +208,11 @@ public sealed class SimpleFinPullProvider : IPullProvider
     private static IngestedTransaction ToIngestedTxn(SimpleFinTransaction t)
     {
         var posted = DateTimeOffset.FromUnixTimeSeconds(t.PostedUnix).UtcDateTime;
-        // v2 prefers `transacted_at` (user-side date) over
-        // `posted` (cleared date) for the user-visible date when
-        // present. Fall back to PostedUnix on older feeds.
-        DateTime? transacted = t.TransactedAtUnix is { } u && u != t.PostedUnix
+        // v2's optional `transacted_at` (user-side date), passed as the feed
+        // sent it; null when absent. Whether it is stored as the tax date is
+        // the orchestrator's one rule for every feed (FeedTaxDate: only when
+        // on another UTC day than posted). `posted` stays the register date.
+        DateTime? transacted = t.TransactedAtUnix is { } u
             ? DateTimeOffset.FromUnixTimeSeconds(u).UtcDateTime
             : null;
 

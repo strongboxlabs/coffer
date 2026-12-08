@@ -213,10 +213,14 @@ function UpgradeCard({
                         <p className="text-xs text-text-muted">
                             Upgraded from {shown.from}. The backup taken for it is kept, and Coffer keeps the newest two upgrade backups.
                         </p>
-                        {/* This page loaded before the upgrade, so it is still the old version of the app.
-                            Reloading brings the new one in, so it is the first thing offered. */}
+                        {/* This page loaded before the upgrade, so it is still the old version of the app,
+                            and so is every other Coffer tab left open across it. Reloading brings the new
+                            one in, so it is the first thing offered; other tabs are not told, so the
+                            words name them. */}
                         {__APP_VERSION__ !== shown.to ? (
-                            <p className="text-xs text-text">This page is still the old version. Reload it to use {shown.to}.</p>
+                            <p className="text-xs text-text">
+                                This page is still the old version, and so is any other Coffer tab left open. Reload this page and each of those tabs to use {shown.to}.
+                            </p>
                         ) : null}
                         <div className="flex flex-wrap gap-2">
                             {__APP_VERSION__ !== shown.to ? (

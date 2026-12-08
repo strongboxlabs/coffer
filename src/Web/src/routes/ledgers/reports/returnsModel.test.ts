@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-    axisLabelsFor, benchmarkLabel, benchmarkSymbol, describeReturnsSpec, returnsSpecFromSearch, spreadLabels,
+    axisLabelsFor, benchmarkLabel, benchmarkSymbol, nameGroupLines, returnsSpecFromSearch, seriesName, spreadLabels,
+    summaryEndDay, summaryStartDay,
 } from './returnsModel';
 
 const monthEnds = (count: number, startYear = 2019): string[] =>
@@ -81,17 +82,45 @@ describe('the benchmark in a returns spec (ADR-0114 D1)', () => {
         expect(returnsSpecFromSearch({ kind: 'returns', returnsShow: 'gain', benchmark: 'VT' }).benchmark).toBe('VT');
     });
 
-    it('names the pick where it is compared, and not on Gain', () => {
-        const spec = returnsSpecFromSearch({ kind: 'returns', benchmark: 'VT' });
-        expect(describeReturnsSpec(spec)).toBe('Index · monthly · since inception · vs VT');
-        expect(describeReturnsSpec(spec, false)).toBe('Table · monthly · since inception · vs VT');
-        expect(describeReturnsSpec({ ...spec, returnsShow: 'gain' })).toBe('Gain · monthly · since inception');
-        expect(describeReturnsSpec({ ...spec, benchmark: undefined })).toBe('Index · monthly · since inception');
-    });
-
     it('labels a fund by name and symbol, and a nameless one by its symbol', () => {
         expect(benchmarkLabel('Total World Fund', 'VT')).toBe('Total World Fund (VT)');
         expect(benchmarkLabel('VT', 'VT')).toBe('VT');
         expect(benchmarkLabel(null, 'VT')).toBe('VT');
+    });
+});
+
+describe('a group of accounts (ADR-0118 D10)', () => {
+    const group = {
+        scope: 'accounts' as const, accountIds: ['a', 'b', 'c'], accountId: null, accountName: null,
+        currencyCode: 'USD', points: [],
+    };
+    const accounts = [{ id: 'a', name: 'Brokerage' }, { id: 'b', name: 'Retirement Account' }, { id: 'c', name: 'Old Brokerage' }];
+
+    it('names the combined line by its accounts, in the server’s order, joined as the subtitle joins them', () => {
+        expect(seriesName(nameGroupLines([group], accounts)[0]!)).toBe('Brokerage, Retirement Account and Old Brokerage');
+        expect(seriesName(nameGroupLines([{ ...group, accountIds: ['b', 'a'] }], accounts)[0]!)).toBe('Retirement Account and Brokerage');
+    });
+
+    it('says an account the list no longer holds, and keeps the server’s name before the list arrives', () => {
+        expect(seriesName(nameGroupLines([group], accounts.slice(0, 1))[0]!)).toBe('Brokerage and 2 accounts that no longer exist');
+        expect(seriesName(nameGroupLines([group], accounts.slice(0, 2))[0]!))
+            .toBe('Brokerage, Retirement Account and an account that no longer exists');
+        expect(seriesName(nameGroupLines([group], undefined)[0]!)).toBe('Selected accounts');
+    });
+
+    it('leaves the ledger’s and each account’s line as they are', () => {
+        const ledger = { ...group, scope: 'ledger' as const, accountIds: null };
+        const one = { ...group, scope: 'account' as const, accountIds: null, accountId: 'a', accountName: 'Brokerage' };
+        expect(nameGroupLines([ledger, one], accounts).map(seriesName)).toEqual(['All accounts (ledger)', 'Brokerage']);
+    });
+
+    it('dates the summary’s start value the day before a range of dates, and on the first day since inception', () => {
+        expect(summaryStartDay({ startDate: '2023-11-29T00:00:00Z' }, false)).toBe('2023-11-28');
+        expect(summaryStartDay({ startDate: '2019-04-02T14:30:00Z' }, true)).toBe('2019-04-02');
+    });
+
+    it('dates the summary’s end value on the last day the range counts', () => {
+        expect(summaryEndDay({ endDate: '2025-01-01T00:00:00Z' })).toBe('2024-12-31');
+        expect(summaryEndDay({ endDate: '2026-11-28T23:59:59.999999Z' })).toBe('2026-11-28');
     });
 });

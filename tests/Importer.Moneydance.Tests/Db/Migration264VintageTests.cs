@@ -25,8 +25,9 @@ namespace Coffer.Importer.Moneydance.Tests.Db;
 /// only the memo and tag fields are rewound to what one vintage wrote, from values
 /// written out by hand per row below, never derived the way 264 derives them; the
 /// brokerage cash move also loses the action 260 restores. The upgrade then runs
-/// through MigrationRunner, 260 to 266 with the stored-notes step, and the result must
-/// equal S: every leg's memo and tags, every header's, and every stored presentation.</para>
+/// through MigrationRunner, 260 to 266 with the stored-notes step (in 0.145.0's
+/// migrations, which run before the rest), and the result must equal S: every leg's
+/// memo and tags, every header's, and every stored presentation.</para>
 /// <para><b>The vintages.</b> V1, before 2026-09-30: every tag on the header, names
 /// trimmed. V2: the transaction's tags on the header, each line's on its home leg,
 /// names trimmed. V3, from 2026-10-07: as V2, names cut to 64. Every vintage kept the
@@ -908,7 +909,8 @@ public sealed class Migration264VintageTests : DatabaseTest
     }
 
     /// <summary>Every migration from 260 on (before <paramref name="before"/>, when given),
-    /// as an install's next start runs them.</summary>
+    /// as an install at 259 reaches this release, through 0.145.0's migrations first
+    /// (<see cref="InstallAt259.UpgradeFrom259"/>).</summary>
     private string UpgradeFrom259(string cs, string? before = null)
     {
         InstallAt259.UpgradeFrom259(cs, _work[cs], before);

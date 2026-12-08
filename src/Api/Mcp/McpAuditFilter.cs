@@ -8,6 +8,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 using Coffer.Api.Auth;
+using Coffer.Api.Contracts;
 using Coffer.Api.Db;
 using Coffer.Api.Db.Entities;
 using Coffer.Api.Errors;
@@ -98,6 +99,53 @@ public static class McpAuditFilter
                     toolName, ElapsedMs());
                 return refused;
             }
+            catch (Exception ex) when (BalanceGuardExceptionHandler.RefusalIn(ex) is not null)
+            {
+                // The balance guard refused the write (ADR-0119): nothing was saved, and the
+                // HTTP surface answers it as a 500 in these words. A fault, logged as an
+                // error with the cells that differed, and answered as an error result that
+                // names it.
+                var refused = Refusal($"{BusinessError.Codes.BalanceGuardRefused}: {Db.Guard.BalanceGuardViolation.Detail}");
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                BalanceGuardExceptionHandler.Log(logger, ex);
+                return refused;
+            }
+            catch (Exception ex) when (InKindLockedExceptionHandler.LockedIn(ex) is { } locked)
+            {
+                // A write aimed at a row an in-kind conversion locks (InKindLinks): nothing
+                // was written, and the HTTP surface answers it as a 422 in these words.
+                var refused = Refusal($"{BusinessError.Codes.InKindRowLocked}: {locked.Message}");
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                logger?.LogWarning("MCP tool {Tool} refused after {ElapsedMs}ms: transaction {HeaderId} is locked by an in-kind conversion",
+                    toolName, ElapsedMs(), locked.HeaderId);
+                return refused;
+            }
+            catch (Exception ex) when (LaterTransferRateUnavailableExceptionHandler.RefusalIn(ex) is { } rate)
+            {
+                // A later transfer of shares the write had to re-plan needs an exchange rate
+                // that is missing (ADR-0119 D13): nothing was written, the user can add the
+                // rate, and the HTTP surface answers it as a 422 in these words.
+                var refused = Refusal($"{BusinessError.Codes.RateUnavailable}: {rate.Message}");
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                logger?.LogWarning("MCP tool {Tool} refused after {ElapsedMs}ms: later transfer {HeaderId} needs a missing exchange rate",
+                    toolName, ElapsedMs(), rate.TransferHeaderId);
+                return refused;
+            }
+            catch (Exception ex) when (ex is McpRefusalException or ReportRequestException)
+            {
+                // A refusal the caller can correct, written for the model: answered as an
+                // error result carrying its message, which the SDK would replace with a
+                // generic "an error occurred" for any exception but its own type. Nothing was
+                // done, so it is no fault, and logged as the busy refusal is.
+                var refused = Refusal(ex.Message);
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                logger?.LogWarning("MCP tool {Tool} refused after {ElapsedMs}ms: {Reason}", toolName, ElapsedMs(), ex.Message);
+                return refused;
+            }
             catch (Exception ex)
             {
                 // Log the exception HERE, before the SDK swallows it into an IsError result.
@@ -131,6 +179,17 @@ public static class McpAuditFilter
     {
         IsError = true,
         Content = [new TextContentBlock { Text = $"{BusinessError.Codes.LedgerWriteBusy}: {LedgerWriteLock.BusyDetail}" }],
+    };
+
+    /// <summary>
+    /// What a tool call refused by an <see cref="McpRefusalException"/> or a
+    /// <see cref="ReportRequestException"/> answers: an error result whose text is the
+    /// refusal's message.
+    /// </summary>
+    internal static CallToolResult Refusal(string message) => new()
+    {
+        IsError = true,
+        Content = [new TextContentBlock { Text = message }],
     };
 
     private static async Task<Guid?> TryRecordAttemptAsync(

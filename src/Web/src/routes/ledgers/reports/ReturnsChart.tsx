@@ -10,12 +10,13 @@ import type { ReturnsBenchmark, ReturnsSeries, ReturnsShow } from '@/types/repor
 import { CHART_HUES, type ChartHue } from './chartSeries';
 import { axisMoneyFor, LegendChip, LegendEntry } from './ReportChart';
 import {
-    axisLabelsFor, benchmarkAnchor, benchmarkLabel, drawableBenchmark, formatIndex, seriesName, valueOf,
+    axisLabelsFor, benchmarkAnchor, benchmarkLabel, drawableBenchmark, formatIndex, isCombined, seriesName, valueOf,
 } from './returnsModel';
 
 /**
- * The Returns report's Chart view: the ledger's line, thick, and one thin line
- * per account (ADR-0104 D4, D6), on the chart kit.
+ * The Returns report's Chart view: the combined line, thick (the ledger's, or the
+ * chosen accounts' as one, ADR-0118), and one thin line per account (ADR-0104 D4, D6),
+ * on the chart kit.
  *
  * A NULL POINT IS A BREAK. A line stops at the last valued point and starts
  * again at the next one; it is never drawn through zero and never carried flat
@@ -31,9 +32,9 @@ import {
  * each line the square swatch the aggregation chart's key gives a series, and its
  * latest value beside its name, as that key gives each series its total. A column
  * of coloured values at the plot's right edge read as an axis, so there is none.
- * Hovering a legend entry or a line lights that line and dims the rest, as the
- * aggregation chart lights a series; over a line, a tooltip names it, the period
- * end nearest the pointer and its value there.
+ * Hovering a legend entry or a line, or focusing a legend entry, lights that line
+ * and dims the rest, as the aggregation chart lights a series; over a line, a
+ * tooltip names it, the period end nearest the pointer and its value there.
  *
  * COLOUR. The ledger is the accent. Accounts take the categorical chart hues in
  * the order the server lists them, as the aggregation chart does by rank, and the
@@ -95,7 +96,7 @@ const BENCHMARK_COLOURS: Colours = {
 };
 
 function coloursFor(s: ReturnsSeries, accountRank: number): Colours {
-    if (s.scope === 'ledger') return LEDGER_COLOURS;
+    if (isCombined(s)) return LEDGER_COLOURS;
     const hue = CHART_HUES[accountRank % CHART_HUES.length]!;
     return { stroke: STROKE[hue], fill: FILL[hue], bg: BG[hue], border: BORDER[hue] };
 }
@@ -106,6 +107,7 @@ interface Drawn {
     series: ReturnsSeries;
     /** What the legend calls it. */
     name: string;
+    /** `ledger` is the combined line: the ledger's, or a group of accounts' (ADR-0118). */
     kind: 'ledger' | 'account' | 'benchmark';
     colours: Colours;
     /** Per period; null breaks the line. */
@@ -144,9 +146,11 @@ function finding(drawn: readonly Drawn[], show: ReturnsShow, periods: number, in
             ? (bench ? `, with ${benchText}` : '')
             : `, with ${accounts} account line${accounts === 1 ? '' : 's'}${bench ? ` and ${benchText}` : ''}`;
         const { first, last } = ends(ledger);
+        // The ledger's line is "Ledger"; a group's is named by its accounts.
+        const who = ledger.series.scope === 'ledger' ? 'Ledger' : ledger.name;
         return show === 'index'
-            ? `Ledger time-weighted return index went from ${first.toFixed(0)} to ${last.toFixed(0)} ${span}${withText}.`
-            : `Ledger cumulative gain ended at ${formatCurrency(last, ledger.series.currencyCode)} ${span}${withText}.`;
+            ? `${who} time-weighted return index went from ${first.toFixed(0)} to ${last.toFixed(0)} ${span}${withText}.`
+            : `${who} cumulative gain ended at ${formatCurrency(last, ledger.series.currencyCode)} ${span}${withText}.`;
     }
     return `${accounts} account ${show === 'index' ? 'index' : 'gain'} line${accounts === 1 ? '' : 's'} ${span}`
         + `${bench ? `, with ${benchText}` : ''}.`;
@@ -163,16 +167,17 @@ export function ReturnsChart({
     /** Fill a box of fixed height (a home tile) rather than the chart's own height. */
     fit?: boolean;
 }) {
-    // The line under the pointer, from the plot or the legend; the rest dim, so a
-    // colour another line shares stops being ambiguous. Over the plot, also the
-    // period end nearest the pointer, for the tooltip.
+    // The line under the pointer, from the plot or the legend, or the one whose
+    // legend entry has focus; the rest dim, so a colour another line shares stops
+    // being ambiguous. Over the plot, also the period end nearest the pointer, for
+    // the tooltip.
     const [lit, setLit] = useState<string | null>(null);
     const [probe, setProbe] = useState<{ key: string; i: number } | null>(null);
 
-    // The ledger first in the list, accounts after, the benchmark last, so the legend
-    // reads in that order; the ledger is drawn last, on top.
+    // The combined line first in the list, accounts after, the benchmark last, so the
+    // legend reads in that order; the combined line is drawn last, on top.
     const accounts = series.filter((s) => s.scope === 'account');
-    const ledger = series.find((s) => s.scope === 'ledger');
+    const ledger = series.find(isCombined);
     const ordered = [...(ledger ? [ledger] : []), ...accounts];
 
     const lines: Drawn[] = ordered.flatMap((s) => {
@@ -180,10 +185,10 @@ export function ReturnsChart({
         if (values.every((v) => v === null)) return [];
         const rank = accounts.indexOf(s);
         return [{
-            key: s.scope === 'ledger' ? 'ledger' : `acct:${s.accountId}`,
+            key: s.scope === 'ledger' ? 'ledger' : s.scope === 'accounts' ? 'combined' : `acct:${s.accountId}`,
             series: s,
             name: seriesName(s),
-            kind: s.scope,
+            kind: isCombined(s) ? 'ledger' : 'account',
             colours: coloursFor(s, rank),
             values,
         }];
@@ -318,7 +323,7 @@ export function ReturnsChart({
     return (
         <figure className={cn('m-0 flex min-h-0 flex-col', fit && 'h-full')}>
             {/* Leaving the plot lets go of any line, whatever a band heard. */}
-            <div className={cn('relative', fit ? 'min-h-fixed-64px flex-1' : 'h-fixed-224px')} onMouseLeave={leave}>
+            <div className={cn('relative', fit ? 'min-h-fixed-64px flex-1' : 'h-fixed-384px')} onMouseLeave={leave}>
                 <ChartFrame
                     heightClass="h-full"
                     ariaLabel={finding(drawn, show, n, interval)}

@@ -16,6 +16,7 @@ import {
     setBackupRetention,
     unpinBackup,
 } from '@/lib/api';
+import { triggerDownload } from '@/lib/download';
 import { errorMessage } from '@/lib/errorMessage';
 import { formatBytes } from '@/lib/format';
 import type { BackupRetention, BackupSummary } from '@/lib/types';
@@ -519,17 +520,6 @@ const RetentionInput = forwardRef<HTMLInputElement, {
         </label>
     );
 });
-
-function triggerDownload(blob: Blob, filename: string) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-}
 
 function formatDateTime(iso: string): string {
     return new Intl.DateTimeFormat(undefined, {

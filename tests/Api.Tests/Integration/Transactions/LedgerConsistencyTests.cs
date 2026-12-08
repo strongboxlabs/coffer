@@ -43,13 +43,40 @@ public sealed class LedgerConsistencyTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var bank = await ledger.AddBankAccountAsync("checking");
         var groceries = await ledger.AddCategoryAsync("groceries");
-        await ledger.AddTransactionPairAsync(bank.Id, groceries.Id, -25m, Utc(2026, 5, 10));
+        var (checkingLeg, _) = await ledger.AddTransactionPairAsync(bank.Id, groceries.Id, -25m, Utc(2026, 5, 10));
 
         var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
         var holdings = brokerage.HoldingsAccountId!.Value;
         var sec = await ledger.AddSecurityAsync("Index Fund", "IDX");
         await ledger.AddBoundaryPositionAsync(
             brokerage.Id, holdings, sec, Boundary.Typical, Utc(2026, 1, 10));
+        // One share moved in kind, through the write path, so the transfer lots
+        // projection has a transfer to check.
+        var second = await ledger.AddInvestmentAccountAsync("Second brokerage");
+        await using (var write = Db.NewRequestDbContextAsUser(ledger.UserId))
+        {
+            var moved = await new InvestmentTransactionsRepository(write, TimeProvider.System).CreateAsync(
+                ledger.LedgerId,
+                new CreateInvestmentTransactionRequest
+                {
+                    BrokerageAccountId = brokerage.Id,
+                    Action = "transfer_shares",
+                    SecurityId = sec,
+                    Shares = 1m,
+                    TransferAccountId = second.Id,
+                    PostedAt = Utc(2026, 3, 1),
+                });
+            Assert.Null(moved.Failure);
+        }
+        // A cleared mark on the checking line, through the status writer, so the stray
+        // cleared marks projection has a reconciliation row to check. A real account's
+        // mark is never stray (ADR-0082).
+        await using (var write = Db.NewRequestDbContextAsUser(ledger.UserId))
+        {
+            var status = await new TransactionsRepository(write, TimeProvider.System).SetReconStatusAsync(
+                ledger.LedgerId, await ledger.ResolveHeaderIdAsync(checkingLeg), bank.Id, "cleared", ledger.UserId);
+            Assert.Equal(TransactionsRepository.SetReconStatusResult.Ok, status);
+        }
         // Raw seeds bypass the interceptors, so the posting counts would sit at the
         // column default and the trade legs would have seeded no prices — both of
         // which the check would flag, correctly. Recompute so the fixture matches

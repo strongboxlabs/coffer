@@ -57,7 +57,8 @@ public sealed class McpWriteSurfaceTests : DatabaseTest
         await ledger.AddTransactionPairAsync(bank.Id, source.Id, -50m, Utc(5));
         await ledger.AddTransactionPairAsync(bank.Id, source.Id, -20m, Utc(6));
 
-        await using var db = Writer();
+        // As a member: a merge repoints saved reports, which checks the caller's grant.
+        await using var db = WriterAs(ledger.UserId);
         var outcome = await new AccountsRepository(db, new LegDerivedRecomputeService(db), TimeProvider.System)
             .MergeCategoryAsync(ledger.LedgerId, source.Id, target.Id, dryRun: false);
 
@@ -110,7 +111,7 @@ public sealed class McpWriteSurfaceTests : DatabaseTest
         var expense = await ledger.AddCategoryAsync("Exp", "expense");
         var income = await ledger.AddCategoryAsync("Inc", "income");
 
-        await using var db = Writer();
+        await using var db = WriterAs(ledger.UserId);
         var repo = new AccountsRepository(db, new LegDerivedRecomputeService(db), TimeProvider.System);
 
         // A DIFFERENT KIND IS NOW ALLOWED (ADR-0017). This arm asserted
@@ -141,7 +142,7 @@ public sealed class McpWriteSurfaceTests : DatabaseTest
         var (_, headerId) = await ledger.AddMultiSplitAsync(
             bank.Id, new[] { (source.Id, 30m), (target.Id, 20m) }, Utc(9));
 
-        await using var db = Writer();
+        await using var db = WriterAs(ledger.UserId);
         await new AccountsRepository(db, new LegDerivedRecomputeService(db), TimeProvider.System)
             .MergeCategoryAsync(ledger.LedgerId, source.Id, target.Id, dryRun: false);
 
@@ -767,6 +768,216 @@ public sealed class McpWriteSurfaceTests : DatabaseTest
         Assert.False(await read.SecurityPrices.AnyAsync(p => p.SecurityId == secId));
     }
 
+    [Fact]
+    public async Task Price_history_gives_the_id_and_currency_the_price_tools_take()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var secId = await ledger.AddSecurityAsync("Some Fund", "FND");
+        await ledger.AddSecurityPriceAsync(secId, 12.5m, Utc(10), PriceSource.Fetch, "EUR");
+
+        await using var db = Writer();
+        var point = Assert.Single(await new InvestmentReportingRepository(db, TimeProvider.System)
+            .PriceHistoryAsync(ledger.LedgerId, secId, null, null));
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+
+        Assert.Equal("EUR", point.CurrencyCode);
+        Assert.True((await McpWriteTools.UpdatePrice(Guard, repo, ledger.LedgerId, secId, point.Id, close: 13m)).Ok);
+    }
+
+    [Fact]
+    public async Task Update_price_changes_the_currency_and_clears_high_low_and_volume()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var secId = await ledger.AddSecurityAsync("Some Fund", "FND");
+        await using var db = Writer();
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+        var priceId = (await McpWriteTools.AddPrice(
+            Guard, repo, ledger.LedgerId, secId, Utc(15), close: 100m, currency: "USD",
+            high: 110m, low: 90m, volume: 5000)).Id;
+
+        var upd = await McpWriteTools.UpdatePrice(
+            Guard, repo, ledger.LedgerId, secId, priceId, currency: "gbp", clear: ["high", "volume"]);
+
+        Assert.True(upd.Ok, upd.Error);
+        await using var read = Db.NewDbContext();
+        var row = await read.SecurityPrices.FirstAsync(p => p.Id == priceId);
+        Assert.Equal("GBP", row.CurrencyCode);
+        Assert.Null(row.High);
+        Assert.Null(row.Volume);
+        Assert.Equal(90m, row.Low);          // not named in clear: left alone
+        Assert.Equal(100m, row.Price);
+    }
+
+    [Fact]
+    public async Task Update_price_refuses_a_bad_currency_a_bad_clear_and_a_value_that_is_also_cleared()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var secId = await ledger.AddSecurityAsync("Some Fund", "FND");
+        await using var db = Writer();
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+        var priceId = (await McpWriteTools.AddPrice(
+            Guard, repo, ledger.LedgerId, secId, Utc(15), close: 100m, currency: "USD", high: 110m)).Id;
+
+        Assert.Equal("security-price-currency-invalid",
+            (await McpWriteTools.UpdatePrice(Guard, repo, ledger.LedgerId, secId, priceId, currency: "EURO")).Error);
+        Assert.Equal("clear-field-invalid",
+            (await McpWriteTools.UpdatePrice(Guard, repo, ledger.LedgerId, secId, priceId, clear: ["close"])).Error);
+        Assert.Equal("clear-conflicts-with-value",
+            (await McpWriteTools.UpdatePrice(Guard, repo, ledger.LedgerId, secId, priceId, high: 120m, clear: ["high"])).Error);
+        Assert.Equal("HighLowInvalid",
+            (await McpWriteTools.UpdatePrice(Guard, repo, ledger.LedgerId, secId, priceId, low: 130m)).Error);
+
+        await using var read = Db.NewDbContext();
+        var row = await read.SecurityPrices.FirstAsync(p => p.Id == priceId);
+        Assert.Equal(("USD", 110m, (decimal?)null), (row.CurrencyCode, row.High, row.Low));
+    }
+
+    [Fact]
+    public async Task Update_price_dry_run_runs_the_checks_and_shows_before_and_after_without_writing()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var secId = await ledger.AddSecurityAsync("Some Fund", "FND");
+        await using var db = Writer();
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+        var first = (await McpWriteTools.AddPrice(Guard, repo, ledger.LedgerId, secId, Utc(10), close: 100m, currency: "USD")).Id;
+        await McpWriteTools.AddPrice(Guard, repo, ledger.LedgerId, secId, Utc(11), close: 101m, currency: "USD");
+
+        var preview = await McpWriteTools.UpdatePrice(
+            Guard, repo, ledger.LedgerId, secId, first, close: 105m, dryRun: true);
+        var collision = await McpWriteTools.UpdatePrice(
+            Guard, repo, ledger.LedgerId, secId, first, date: Utc(11), dryRun: true);
+        var missing = await McpWriteTools.UpdatePrice(
+            Guard, repo, ledger.LedgerId, secId, Guid.NewGuid(), close: 105m, dryRun: true);
+
+        Assert.True(preview.Ok);
+        Assert.Contains("close=100", preview.Before);
+        Assert.Contains("close=105", preview.After);
+        Assert.False(collision.Ok);
+        Assert.Equal("DateConflict", collision.Error);
+        Assert.Equal("PriceNotInSecurity", missing.Error);
+        await using var read = Db.NewDbContext();
+        var row = await read.SecurityPrices.AsNoTracking().FirstAsync(p => p.Id == first);
+        Assert.Equal(100m, row.Price);
+        Assert.Equal(DateOnly.FromDateTime(Utc(10)), row.PriceDate);
+    }
+
+    [Fact]
+    public async Task Delete_price_dry_run_shows_the_row_and_flags_a_price_a_trade_still_backs()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var secId = await ledger.AddSecurityAsync("Index Fund", "IDX");
+        await ledger.AddInvestmentBuyAsync(
+            brokerage.Id, brokerage.HoldingsAccountId!.Value, secId, 10m, 137.25m, Utc(15));
+        await ledger.RecomputeTradePricesAsync();
+        await ledger.AddSecurityPriceAsync(secId, 9m, Utc(3), PriceSource.Trade);   // no trade on the 3rd
+
+        await using var db = Writer();
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+        var points = await new InvestmentReportingRepository(db, TimeProvider.System)
+            .PriceHistoryAsync(ledger.LedgerId, secId, null, null);
+        var backed = points.Single(p => p.PriceDate == DateOnly.FromDateTime(Utc(15)));
+        var orphan = points.Single(p => p.PriceDate == DateOnly.FromDateTime(Utc(3)));
+
+        var backedPreview = await McpWriteTools.DeletePrice(Guard, repo, ledger.LedgerId, secId, backed.Id, dryRun: true);
+        var orphanPreview = await McpWriteTools.DeletePrice(Guard, repo, ledger.LedgerId, secId, orphan.Id, dryRun: true);
+
+        Assert.Contains("close=137.25", backedPreview.Before);
+        Assert.Contains("trade-backed", backedPreview.Before);
+        Assert.DoesNotContain("trade-backed", orphanPreview.Before);
+        await using var read = Db.NewDbContext();
+        Assert.Equal(2, await read.SecurityPrices.CountAsync(p => p.SecurityId == secId));   // nothing deleted
+
+        var real = await McpWriteTools.DeletePrice(Guard, repo, ledger.LedgerId, secId, backed.Id);
+        Assert.True(real.Ok);
+        Assert.Contains("trade-backed", real.Before);   // said so on the real call too
+        Assert.Equal("NotInSecurity",
+            (await McpWriteTools.DeletePrice(Guard, repo, ledger.LedgerId, secId, backed.Id)).Error);
+    }
+
+    [Fact]
+    public async Task Delete_prices_previews_by_default_then_deletes_exactly_what_it_listed()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var secId = await ledger.AddSecurityAsync("Some Fund", "FND");
+        var other = await ledger.AddSecurityAsync("Other Fund", "OTH");
+        for (var d = 1; d <= 6; d++)
+            await ledger.AddSecurityPriceAsync(secId, 10m + d, Utc(d), d % 2 == 0 ? PriceSource.Fetch : PriceSource.Import);
+        await ledger.AddSecurityPriceAsync(other, 50m, Utc(3));
+        await using var db = Writer();
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+
+        // Days 2..4 inclusive of the 2nd, exclusive of the 5th; fetch only → the 2nd and 4th.
+        var preview = await McpWriteTools.DeletePrices(
+            Guard, repo, ledger.LedgerId, secId, fromDate: Utc(2), toDate: Utc(5), source: "fetch");
+        Assert.True(preview.Ok);
+        Assert.True(preview.DryRun);
+        Assert.Equal(2, preview.Matched);
+        Assert.Equal(0, preview.Deleted);
+        Assert.Equal([DateOnly.FromDateTime(Utc(2)), DateOnly.FromDateTime(Utc(4))],
+            preview.Prices.Select(p => p.PriceDate).ToArray());
+        await using (var read = Db.NewDbContext())
+            Assert.Equal(6, await read.SecurityPrices.CountAsync(p => p.SecurityId == secId));
+
+        var real = await McpWriteTools.DeletePrices(
+            Guard, repo, ledger.LedgerId, secId, fromDate: Utc(2), toDate: Utc(5), source: "fetch", dryRun: false);
+        Assert.True(real.Ok);
+        Assert.Equal(2, real.Deleted);
+        await using var after = Db.NewDbContext();
+        Assert.Equal(4, await after.SecurityPrices.CountAsync(p => p.SecurityId == secId));
+        Assert.Equal(1, await after.SecurityPrices.CountAsync(p => p.SecurityId == other));   // another security untouched
+        Assert.Equal(1, await after.SecurityPrices.CountAsync(p => p.SecurityId == secId && p.PriceDate == DateOnly.FromDateTime(Utc(3))));
+    }
+
+    [Fact]
+    public async Task Delete_prices_refuses_no_filter_a_bad_range_a_bad_source_and_a_foreign_security()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var secId = await ledger.AddSecurityAsync("Some Fund", "FND");
+        await ledger.AddSecurityPriceAsync(secId, 10m, Utc(3));
+        var elsewhere = await SyntheticLedger.CreateAsync(Db);
+        await using var db = Writer();
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+
+        Assert.Equal("filter-required",
+            (await McpWriteTools.DeletePrices(Guard, repo, ledger.LedgerId, secId, dryRun: false)).Error);
+        Assert.Equal("range-invalid",
+            (await McpWriteTools.DeletePrices(Guard, repo, ledger.LedgerId, secId, fromDate: Utc(5), toDate: Utc(5), dryRun: false)).Error);
+        Assert.Equal("price-source-invalid",
+            (await McpWriteTools.DeletePrices(Guard, repo, ledger.LedgerId, secId, source: "yahoo", dryRun: false)).Error);
+        Assert.Equal("security-not-in-ledger",
+            (await McpWriteTools.DeletePrices(Guard, repo, elsewhere.LedgerId, secId, source: "import", dryRun: false)).Error);
+
+        await using var read = Db.NewDbContext();
+        Assert.Equal(1, await read.SecurityPrices.CountAsync(p => p.SecurityId == secId));
+    }
+
+    [Fact]
+    public async Task Delete_prices_refuses_more_than_the_cap_and_deletes_nothing()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var secId = await ledger.AddSecurityAsync("Some Fund", "FND");
+        await using (var seed = Db.NewDbContext())
+        {
+            var start = new DateOnly(2000, 1, 1);
+            for (var i = 0; i < SecuritiesRepository.DeletePricesCap + 1; i++)
+                seed.SecurityPrices.Add(new SecurityPriceRow
+                {
+                    Id = Guid.NewGuid(), LedgerId = ledger.LedgerId, SecurityId = secId, Price = 1m,
+                    CurrencyCode = "USD", PriceDate = start.AddDays(i), Source = PriceSource.Import,
+                });
+            await seed.SaveChangesAsync();
+        }
+        await using var db = Writer();
+        var repo = new SecuritiesRepository(db, TimeProvider.System);
+
+        var result = await McpWriteTools.DeletePrices(Guard, repo, ledger.LedgerId, secId, source: "import", dryRun: false);
+
+        Assert.Equal("too-many-prices", result.Error);
+        await using var read = Db.NewDbContext();
+        Assert.Equal(SecuritiesRepository.DeletePricesCap + 1, await read.SecurityPrices.CountAsync(p => p.SecurityId == secId));
+    }
+
     private static AccountsRepository AccountsRepo(AppDbContext db) =>
         new(db, new LegDerivedRecomputeService(db), TimeProvider.System);
 
@@ -874,7 +1085,8 @@ public sealed class McpWriteSurfaceTests : DatabaseTest
             await seed.SaveChangesAsync();
         }
 
-        await using var db = Writer();
+        // The merge repoints saved reports, which checks the caller's grant (migration 308).
+        await using var db = WriterAs(ledger.UserId);
         var r = await McpWriteTools.MergeSecurities(Guard, new SecuritiesRepository(db, TimeProvider.System), ledger.LedgerId, source, target, dryRun: false);
         Assert.True(r.Ok);
 

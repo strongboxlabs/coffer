@@ -36,10 +36,33 @@ internal static class HeaderDates
 
     /// <summary>True when <paramref name="requested"/> names a different day
     /// than <paramref name="stored"/>, i.e. when applying it is an edit. A
-    /// missing stored value (the entity's <c>transacted_at</c> is nullable in
-    /// C# though NOT NULL in the schema) is always changed.</summary>
+    /// missing stored value is always changed: a NULL <c>transacted_at</c>
+    /// means no tax date was entered (mig 305, ADR-0116), so a requested one
+    /// on any day, the posted day included, is an entry. That is correct only
+    /// because clients send null for a blank tax-date field, not the posted
+    /// date.</summary>
     public static bool Changes(DateTime? stored, DateTime requested) =>
         stored is not { } s || UtcDay(s) != UtcDay(requested);
+
+    /// <summary>The ticks at Postgres's epoch (2000-01-01 UTC), from which the driver counts
+    /// a <c>timestamptz</c> in microseconds.</summary>
+    private static readonly long PostgresEpochTicks = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
+
+    /// <summary>
+    /// <paramref name="value"/> as a <c>timestamptz</c> column stores it: UTC (an
+    /// <see cref="DateTimeKind.Unspecified"/> value is UTC wall-clock, as in
+    /// <see cref="UtcDay"/>), at the microsecond, the ticks below it dropped toward the
+    /// epoch the driver counts from, as the driver drops them on the way in. A request
+    /// instant compared in memory with one read back is compared as the database compares
+    /// them.
+    /// </summary>
+    public static DateTime AtStoredScale(DateTime value)
+    {
+        var utc = value.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
+            : value.ToUniversalTime();
+        return new DateTime(utc.Ticks - (utc.Ticks - PostgresEpochTicks) % TimeSpan.TicksPerMicrosecond, DateTimeKind.Utc);
+    }
 
     /// <summary>The value to store: <paramref name="stored"/> unchanged when
     /// <paramref name="requested"/> is on its day, otherwise

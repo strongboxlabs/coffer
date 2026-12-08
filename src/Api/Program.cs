@@ -154,16 +154,21 @@ builder.Services.AddSingleton<TradePriceFromLegInterceptor>();
 // Mig 264: the stored memo-and-tags presentation of every header a save changed an
 // input of, recomputed by the one C# rule after the save. Same lifecycle again.
 builder.Services.AddSingleton<LegNotesRecomputeInterceptor>();
+// ADR-0119: the balance guard's runtime rule. A save that changes a transaction's money with
+// no balance guard open is refused, and one inside a guard is recorded for the guard's
+// check. First, so the record is taken before any other interceptor acts on the save.
+builder.Services.AddSingleton<Coffer.Api.Db.Guard.BalanceGuardTouchInterceptor>();
 builder.Services.AddDbContext<AppDbContext>((sp, options) =>
 {
     var apiOpts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ApiOptions>>().Value;
     var roleInterceptor = sp.GetRequiredService<AppUserDbConnectionInterceptor>();
+    var touchInterceptor = sp.GetRequiredService<Coffer.Api.Db.Guard.BalanceGuardTouchInterceptor>();
     var balanceInterceptor = sp.GetRequiredService<LegDerivedRecomputeInterceptor>();
     var holdingsInterceptor = sp.GetRequiredService<HoldingsRecomputeInterceptor>();
     var tradePriceInterceptor = sp.GetRequiredService<TradePriceFromLegInterceptor>();
     var notesInterceptor = sp.GetRequiredService<LegNotesRecomputeInterceptor>();
     options.UseNpgsql(apiOpts.ConnectionString)
-           .AddInterceptors(roleInterceptor, balanceInterceptor, holdingsInterceptor,
+           .AddInterceptors(roleInterceptor, touchInterceptor, balanceInterceptor, holdingsInterceptor,
                             tradePriceInterceptor, notesInterceptor);
 });
 builder.Services.AddSingleton<ServiceDbContextFactory>();
@@ -692,6 +697,7 @@ builder.Services.AddScoped<MarketSeriesRepository>();
 builder.Services.AddScoped<ReportingRepository>();
 builder.Services.AddScoped<InvestmentReportingRepository>();
 builder.Services.AddScoped<AccountsReportingRepository>();
+builder.Services.AddScoped<LoanScheduleRepository>();
 
 // MCP server (ADR-0063): read-only report-building tools over the shared
 // reporting/investment layers, exposed over streamable HTTP at /mcp. Tools
@@ -950,6 +956,10 @@ builder.Services.AddSingleton<Coffer.Api.Import.ImportJobRegistry>();
 builder.Services.AddSingleton<Coffer.Api.Import.ImportJobRunner>();
 // One parsed Moneydance export in memory at a time, across every user (FU-092).
 builder.Services.AddSingleton<Coffer.Api.Import.ImportMemoryGate>();
+// At most so many Transactions CSV exports held in memory at once, across every user: as
+// many as the GC's heap holds, from one to four, counted here, once, at startup
+// (ADR-0117 D7).
+builder.Services.AddSingleton(new Coffer.Api.Endpoints.ReportExportMemoryGate());
 
 // Starter categories for new ledgers (ADR-0071 D5). Stateless — parses the
 // embedded catalogue once.
@@ -1940,6 +1950,12 @@ app.MapCategoriesEndpoints();
 app.MapTagsEndpoints();
 app.MapAccountFoldersEndpoints();
 app.MapReportsEndpoints();
+app.MapNetWorthReportEndpoints();
+app.MapPortfolioReportEndpoints();
+app.MapInvestmentReportEndpoints();
+app.MapReturnsReportEndpoints();
+app.MapLoanScheduleEndpoints();
+app.MapReportLinesEndpoints();
 app.MapSavedReportsEndpoints();
 app.MapFeedConnectionsEndpoints();
 app.MapSyncRunsEndpoints();

@@ -153,9 +153,13 @@ export function shadesOf(
     return out;
 }
 
-/** The key a group is known by: its id, or its name where it has none. */
-export const groupKey = (groupId: string | null, groupName: string): string =>
-    groupId ?? `name:${groupName}`;
+/**
+ * The key a group is known by: its id, or its name where it has none. The group of
+ * transactions with no payee has a key no name can spell, so a payee typed as
+ * "(no payee)" stays a group of its own, as the server keys them.
+ */
+export const groupKey = (groupId: string | null, groupName: string, noPayee = false): string =>
+    groupId ?? (noPayee ? 'no-payee' : `name:${groupName}`);
 
 /**
  * Other's label: "Other (N)", or the one group's own name when the fold holds

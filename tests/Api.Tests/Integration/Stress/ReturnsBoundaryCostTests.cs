@@ -73,7 +73,7 @@ public sealed class ReturnsBoundaryCostTests : DatabaseTest
 
         var sw = Stopwatch.StartNew();
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: start.AddDays((flowDates * 2) + 30));
         sw.Stop();
 

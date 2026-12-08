@@ -13,7 +13,9 @@ namespace Coffer.Domain.Investment;
 ///   <item><b>Balance</b> — the balance_after of the highest-<c>LegIndex</c> leg
 ///     (the leg the balance trigger processed last for this account).</item>
 ///   <item><b>Security · ticker · name · qty@price</b> — the <c>security</c>-role
-///     leg that carries a quantity (the holdings side of the posting). Falls back
+///     leg that carries a quantity (the holdings side of the posting). Several such
+///     legs on one security (a transfer of shares taking several lots) show their
+///     summed quantity at the weighted average price. Falls back
 ///     to any leg's security id/ticker/name for the qty=0 shapes (Dividend/DividendXfr/Misc,
 ///     where MD pins the security on the cash leg); qty@price stay null there.</item>
 ///   <item><b>Category / transfer / fee slots</b> — the <c>income</c> / <c>transfer</c>
@@ -34,6 +36,10 @@ public static class InvestmentEventProjector
     // counterparty sits on an asset-shaped account). Capitalized, distinct from
     // the lowercase LedgerActions header values, so it's a literal not a constant.
     private const string DerivedXfr = "Xfr";
+
+    /// <summary>The places of <c>txn_legs.unit_price</c> (NUMERIC(25,12), migration
+    /// 180): the weighted average price of several slices is rounded to them.</summary>
+    public const int UnitPriceScale = 12;
 
     /// <summary>
     /// Project one header's legs (on one account) into a single event. Legs may
@@ -58,6 +64,15 @@ public static class InvestmentEventProjector
         decimal? lastBalance = canonical.BalanceAfter;
         var highestLegIndex = canonical.LegIndex;
         InvestmentEventLeg? qtyPriceLeg = null;
+        // Every quantity-carrying security leg, summed: a transfer of shares that
+        // takes several lots reaches here as one security leg per lot, and the
+        // event is all of them, not the first slice.
+        var qtyLegCount = 0;
+        var oneSecurity = true;
+        decimal qtySum = 0;
+        decimal absQtySum = 0;
+        decimal valueSum = 0;
+        var anyUnpriced = false;
         Guid? securityIdFallback = null;
         string? securityTickerFallback = null;
         string? securityNameFallback = null;
@@ -91,8 +106,16 @@ public static class InvestmentEventProjector
             // Security sourcing runs BEFORE the Holdings skip: a principal Buy's
             // security leg IS the Holdings-sibling counterparty, but it still
             // drives the ticker/qty display.
-            if (qtyPriceLeg is null && leg.PostingRole == PostingRoles.Security && leg.Quantity is not null)
-                qtyPriceLeg = leg;
+            if (leg.PostingRole == PostingRoles.Security && leg.Quantity is { } legQty)
+            {
+                qtyPriceLeg ??= leg;
+                qtyLegCount++;
+                if (leg.SecurityId != qtyPriceLeg.SecurityId) oneSecurity = false;
+                qtySum += legQty;
+                absQtySum += Math.Abs(legQty);
+                if (leg.UnitPrice is { } legPrice) valueSum += Math.Abs(legQty) * legPrice;
+                else anyUnpriced = true;
+            }
             if (leg.PostingRole == PostingRoles.Security) { securitySum += leg.Amount; anySecurity = true; }
             else if (leg.PostingRole == PostingRoles.Transfer) { transferSum += leg.Amount; anyTransfer = true; }
             if (securityIdFallback is null && leg.SecurityId is not null)
@@ -142,6 +165,26 @@ public static class InvestmentEventProjector
         var securityTicker = qtyPriceLeg?.SecurityTicker ?? securityTickerFallback;
         var securityName = qtyPriceLeg?.SecurityName ?? securityNameFallback;
 
+        // qty@price: one leg is shown as stored. Several legs on one security are
+        // the event's total shares at their weighted average price, rounded half away
+        // from zero to the 12 places of the unit_price column (NUMERIC(25,12),
+        // migration 180), the most a slice's own price can carry: a transfer's slice is
+        // priced at its lot's unrounded unit cost, not at the 6 places a trade's
+        // derived price is rounded to (ResolveTradeMoney). The register prints at most
+        // 6 of them (formatPrice), as it does every stored price. Legs that sum
+        // to no shares have no price, and one leg without a price leaves the
+        // average unknown. Legs on different securities are no one figure, so the
+        // first leg stands for the event, as it always has.
+        var quantity = qtyPriceLeg?.Quantity;
+        var unitPrice = qtyPriceLeg?.UnitPrice;
+        if (qtyLegCount > 1 && oneSecurity)
+        {
+            quantity = qtySum;
+            unitPrice = qtySum == 0m || anyUnpriced
+                ? null
+                : Math.Round(valueSum / absQtySum, UnitPriceScale, MidpointRounding.AwayFromZero);
+        }
+
         return new InvestmentEventProjection(
             Amount: amountSum,
             BalanceAfter: lastBalance,
@@ -149,8 +192,8 @@ public static class InvestmentEventProjector
             SecurityId: securityId,
             SecurityTicker: securityTicker,
             SecurityName: securityName,
-            Quantity: qtyPriceLeg?.Quantity,
-            UnitPrice: qtyPriceLeg?.UnitPrice,
+            Quantity: quantity,
+            UnitPrice: unitPrice,
             CounterpartyAccountId: counterpartyLeg?.CounterpartyAccountId,
             CounterpartyAccountName: counterpartyLeg?.CounterpartyAccountName,
             CounterpartyAccountType: counterpartyLeg?.CounterpartyAccountType,

@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
     draftToCreateRequest,
     draftToPatchRequest,
+    draftToStoredRequest,
+    exceedsSharePlaces,
+    sharePlacesRefusalTail,
     seedTransactedAt,
     validate,
     type InvestmentTxnDraft,
@@ -42,11 +45,9 @@ function emptyDraft(): InvestmentTxnDraft {
 }
 
 describe('tax date — payload builders', () => {
-    // A draft that carries no tax date makes every PATCH omit it, and the
-    // investment PATCH is wholesale-replace — an omitted field CLEARS the
-    // stored value. Editing an unrelated field on a transaction with a distinct
-    // tax date would silently destroy that tax date, so these pin that the
-    // builders carry it.
+    // The tax date is stored as entered: blank is "not entered" and goes as
+    // null, never as the posted date. The investment PATCH is wholesale, so an
+    // entered value must ride on every save.
     const buy = (): InvestmentTxnDraft => ({
         ...emptyDraft(),
         action: 'buy',
@@ -54,26 +55,41 @@ describe('tax date — payload builders', () => {
         shares: 10,
         price: 100,
     });
+    const opened = { memo: '', tags: [] };
 
-    it('sends the posted date when no distinct tax date is set', () => {
-        const req = draftToCreateRequest(buy());
-        expect(req.transactedAt).toBe(new Date('2026-05-21').toISOString());
+    it('a create sends null for a blank tax date, not the posted date', () => {
+        expect(draftToCreateRequest(buy()).transactedAt).toBeNull();
+    });
+
+    it('a stored template body sends null for a blank tax date', () => {
+        expect(draftToStoredRequest(buy(), opened).transactedAt).toBeNull();
     });
 
     it('sends the tax date when one is set', () => {
         const req = draftToCreateRequest({ ...buy(), transactedAt: '2026-05-18' });
-        expect(req.transactedAt).toBe(new Date('2026-05-18').toISOString());
+        expect(req.transactedAt).toBe('2026-05-18T00:00:00.000Z');
     });
 
-    it('PATCH always carries a tax date, so an unrelated edit cannot erase it', () => {
-        // The regression guard. A null/absent transactedAt here is the bug.
-        const opened = { memo: '', tags: [] };
+    it('sends an entered tax date on the posted day as entered', () => {
+        const req = draftToCreateRequest({ ...buy(), transactedAt: '2026-05-21' });
+        expect(req.transactedAt).toBe('2026-05-21T00:00:00.000Z');
+    });
+
+    it('PATCH carries an entered tax date, and null for a blank one', () => {
         const req = draftToPatchRequest({ ...buy(), transactedAt: '2026-05-18' }, opened);
-        expect(req.transactedAt).toBe(new Date('2026-05-18').toISOString());
+        expect(req.transactedAt).toBe('2026-05-18T00:00:00.000Z');
 
         const blank = draftToPatchRequest(buy(), opened);
-        expect(blank.transactedAt).toBe(new Date('2026-05-21').toISOString());
-        expect(blank.transactedAt).not.toBeNull();
+        expect('transactedAt' in blank).toBe(true);
+        expect(blank.transactedAt).toBeNull();
+    });
+
+    it('an untouched save of an entered same-day tax date resends it', () => {
+        // Seed and writer together: a seed that blanked a same-day value would
+        // make this PATCH send null, which clears the entry.
+        const header = { postedAt: '2026-05-21T00:00:00Z', transactedAt: '2026-05-21T00:00:00Z' };
+        const draft = { ...buy(), transactedAt: seedTransactedAt(header) };
+        expect(draftToPatchRequest(draft, opened).transactedAt).toBe('2026-05-21T00:00:00.000Z');
     });
 });
 
@@ -125,25 +141,23 @@ describe('memo and tags on a PATCH follow presence', () => {
 });
 
 describe('seedTransactedAt', () => {
-    it('blanks a tax date that falls on the posted day', () => {
-        // The common case since mig 189 made transacted_at NOT NULL: it equals
-        // posted_at whenever there is no distinct tax date. Prefilling it would
-        // put a redundant value in the field on virtually every row.
-        expect(seedTransactedAt({
-            postedAt: '2026-05-15T00:00:00Z',
-            transactedAt: '2026-05-15T00:00:00Z',
-        })).toBe('');
+    it('seeds an entered tax date on the posted day', () => {
+        // Stored values are entered values: one on the posted day was typed,
+        // and the field shows it.
+        expect(seedTransactedAt({ transactedAt: '2026-05-15T00:00:00Z' })).toBe('2026-05-15');
     });
 
-    it('keeps a genuinely distinct tax date', () => {
-        expect(seedTransactedAt({
-            postedAt: '2026-05-15T00:00:00Z',
-            transactedAt: '2026-04-28T00:00:00Z',
-        })).toBe('2026-04-28');
+    it('seeds a different-day tax date', () => {
+        expect(seedTransactedAt({ transactedAt: '2026-04-28T00:00:00Z' })).toBe('2026-04-28');
     });
 
-    it('treats a null tax date as blank', () => {
-        expect(seedTransactedAt({ postedAt: '2026-05-15T00:00:00Z', transactedAt: null })).toBe('');
+    it('reads the UTC day of a stamp with a time', () => {
+        expect(seedTransactedAt({ transactedAt: '2026-04-28T23:30:00Z' })).toBe('2026-04-28');
+    });
+
+    it('treats a null or absent tax date as blank (not entered)', () => {
+        expect(seedTransactedAt({ transactedAt: null })).toBe('');
+        expect(seedTransactedAt({})).toBe('');
     });
 });
 
@@ -404,5 +418,57 @@ describe('validate — fee field paired-presence rule', () => {
     it('rejects non-positive fee amount', () => {
         const draft = { ...happyBuy, feeAccountId: FEE_CAT, feeAmount: 0 };
         expect(validate(draft).feeAmount).toMatch(/positive/i);
+    });
+});
+
+describe('exceedsSharePlaces: a typed count against the security\'s share decimals (ADR-0120)', () => {
+    // The boundary matrix (standards 5.2.1): whole, at the limit, one past it, and the
+    // production shapes, an inexact float sum and a six-place count.
+    it.each([
+        [10, 0, false],                // whole shares at zero places
+        [10, 4, false],
+        [0.5, 0, true],                // one place past zero
+        [1.2345, 4, false],            // exactly at the limit
+        [1.23456, 4, true],            // one past it
+        [1.5, 4, false],               // trailing zeros are not places: one and a half is one place
+        [0.1, 1, false],               // 0.1 is one place, not the double nearest it
+        [0.1 + 0.2, 1, true],          // an inexact float sum names its own long text
+        [123456.789012, 6, false],     // six places, the large fractional shape
+        [123456.789012, 5, true],
+        [-123456.789012, 6, false],    // a sale types its count negative
+        [1e-7, 6, true],               // text with an exponent still counts its places
+        [1e-12, 12, false],
+        [0, 0, false],
+    ])('%s at %i places: exceeds is %s', (shares, allowed, exceeds) => {
+        expect(exceedsSharePlaces(shares, allowed)).toBe(exceeds);
+    });
+
+    it('limits nothing while no count is typed', () => {
+        expect(exceedsSharePlaces(null, 0)).toBe(false);
+    });
+
+    it.each([[0, '0 decimal places'], [1, '1 decimal place'], [2, '2 decimal places'], [12, '12 decimal places']])(
+        'names %i places with the right plural and where to change it', (allowed, words) => {
+            expect(sharePlacesRefusalTail(allowed))
+                .toBe(` allows ${words} in shares. Change it on the security's page.`);
+        });
+});
+
+describe('payload builders: sharesDerived', () => {
+    const buy = (): InvestmentTxnDraft => ({
+        ...emptyDraft(), action: 'buy', securityId: SECURITY, shares: 1, price: 2, amount: -2,
+    });
+    const opened = { memo: '', tags: [] as string[] };
+
+    it('is sent only when the count was derived', () => {
+        for (const build of [
+            (d: InvestmentTxnDraft) => draftToCreateRequest(d),
+            (d: InvestmentTxnDraft) => draftToPatchRequest(d, opened),
+            (d: InvestmentTxnDraft) => draftToStoredRequest(d, opened),
+        ]) {
+            expect(build(buy())).not.toHaveProperty('sharesDerived');
+            expect(build({ ...buy(), sharesDerived: false })).not.toHaveProperty('sharesDerived');
+            expect(build({ ...buy(), sharesDerived: true })).toHaveProperty('sharesDerived', true);
+        }
     });
 });

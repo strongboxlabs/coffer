@@ -133,10 +133,58 @@ public sealed class McpToolRlsTests : DatabaseTest
         await using var db = Db.NewAppDbContextAsUser(alice.UserId);
         var repo = new InvestmentReportingRepository(db, TimeProvider.System);
 
-        await Assert.ThrowsAsync<ArgumentException>(
+        await Assert.ThrowsAsync<McpRefusalException>(
             () => InvestmentTools.ReturnsSeries(repo, alice.LedgerId, interval: "fortnight"));
-        await Assert.ThrowsAsync<Coffer.Api.Contracts.ReportRequestException>(
-            () => InvestmentTools.ReturnsSeries(repo, alice.LedgerId, interval: "day"));
+        // A day and "none" are refused by the parameter itself, which names the three
+        // intervals a series answers, rather than one coerced to months and the other
+        // refused further in.
+        foreach (var notAnInterval in new[] { "day", "none" })
+        {
+            var refused = await Assert.ThrowsAsync<McpRefusalException>(
+                () => InvestmentTools.ReturnsSeries(repo, alice.LedgerId, interval: notAnInterval));
+            Assert.EndsWith("Valid values: month, quarter, year.", refused.Message);
+        }
+    }
+
+    [Fact]
+    public async Task Saved_report_tools_are_RLS_scoped_and_another_members_private_report_stays_invisible()
+    {
+        var ledgerA = await SyntheticLedger.CreateAsync(Db);
+        var ledgerB = await SyntheticLedger.CreateAsync(Db);
+        var member = await ledgerA.AddMemberAsync("editor");
+        var ownersShared = await SaveAsync(ledgerA, ledgerA.UserId, "Report A", "ledger");
+        var membersPrivate = await SaveAsync(ledgerA, member, "Member's private report", "private");
+        var otherLedgers = await SaveAsync(ledgerB, ledgerB.UserId, "Report B", "ledger");
+
+        await using var asOwner = new SavedReportToolsCaller(Db, ledgerA.UserId);
+
+        // Positive control: the owner sees and runs their own, so the refusals below are the
+        // policy's, not a broken tool.
+        var listed = await asOwner.ListAsync(ledgerA.LedgerId);
+        Assert.Equal(ownersShared, Assert.Single(listed).Id);
+        Assert.NotNull((await asOwner.RunAsync(ledgerA.LedgerId, ownersShared)).Summary);
+
+        // Another member's private report on the same ledger: not listed, not run.
+        Assert.DoesNotContain(listed, r => r.Id == membersPrivate);
+        await Assert.ThrowsAsync<McpRefusalException>(() => asOwner.RunAsync(ledgerA.LedgerId, membersPrivate));
+
+        // Another ledger's, though shared with that ledger: the owner holds no grant on it.
+        Assert.Empty(await asOwner.ListAsync(ledgerB.LedgerId));
+        await Assert.ThrowsAsync<McpRefusalException>(() => asOwner.RunAsync(ledgerB.LedgerId, otherLedgers));
+        await Assert.ThrowsAsync<McpRefusalException>(() => asOwner.RunAsync(ledgerA.LedgerId, otherLedgers));
+
+        // The member sees their own private report beside the owner's shared one, by name.
+        await using var asMember = new SavedReportToolsCaller(Db, member);
+        Assert.Equal(
+            [membersPrivate, ownersShared],
+            (await asMember.ListAsync(ledgerA.LedgerId)).Select(r => r.Id));
+    }
+
+    private async Task<Guid> SaveAsync(SyntheticLedger ledger, Guid ownerId, string name, string visibility)
+    {
+        await using var db = Db.NewAppDbContextAsUser(ownerId);
+        return (await new SavedReportsRepository(db, TimeProvider.System).CreateAsync(
+            ledger.LedgerId, ownerId, name, """{"dateMode":"Static","bucket":"None"}""", visibility)).Id;
     }
 
     [Fact]
@@ -149,7 +197,7 @@ public sealed class McpToolRlsTests : DatabaseTest
         await using var db = Db.NewAppDbContextAsUser(alice.UserId);
         var repo = new BudgetProgressRepository(new ReportingRepository(db, TimeProvider.System), db, TimeProvider.System);
 
-        await Assert.ThrowsAsync<ArgumentException>(
+        await Assert.ThrowsAsync<McpRefusalException>(
             () => BudgetTools.BudgetProgress(repo, TimeProvider.System, alice.LedgerId, "2026-05-17"));
 
         // …and an omitted month is the current one, not an error. The clock is pinned,

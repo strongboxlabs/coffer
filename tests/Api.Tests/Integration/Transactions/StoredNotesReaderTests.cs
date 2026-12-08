@@ -237,7 +237,6 @@ public sealed class StoredNotesReaderTests : DatabaseTest
             var template = TxnHeaderRow.NewTemplate(templateId, ledger.LedgerId, sourceId, externalId: $"tpl-{templateId:N}");
             template.Payee = "Payee A";
             template.PostedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-            template.TransactedAt = template.PostedAt;
             db.TxnHeaders.Add(template);
             for (var i = 0; i < postings.Length; i++)
             {

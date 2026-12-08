@@ -317,4 +317,53 @@ public sealed class RealizedGainsTests : DatabaseTest
         // from a tail that is under half a cent.
         Assert.Equal(0.00m, stored);
     }
+
+    /// <summary>
+    /// The engine behind MCP <c>realized_gains</c> (ADR-0118): several brokerages, the sales
+    /// under the tax treatments asked for (a brokerage with none is NotSet, never Taxable),
+    /// each security's row naming the treatments among its sales, and each sale with its
+    /// lots on request, newest first.
+    /// </summary>
+    [Fact]
+    public async Task Realized_gains_for_several_brokerages_by_tax_treatment_with_each_sale()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var taxable = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var unset = await ledger.AddInvestmentAccountAsync("Second Brokerage");
+        var other = await ledger.AddInvestmentAccountAsync("Third Brokerage");
+        await using (var ctx = Db.NewDbContext())
+        {
+            await ctx.Accounts.Where(a => a.Id == taxable.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.TaxStatus, "taxable"));
+        }
+        var fund = await ledger.AddSecurityAsync("Index Fund", "IDX");
+        foreach (var (brokerage, sold) in new[] { (taxable, 3m), (unset, 4m), (other, 5m) })
+        {
+            var holdings = brokerage.HoldingsAccountId!.Value;
+            await ledger.AddHoldingAsync(holdings, fund, 0m, 0m);
+            await ledger.AddInvestmentBuyAsync(brokerage.Id, holdings, fund, 10m, 100m, new DateTime(2025, 1, 6, 0, 0, 0, DateTimeKind.Utc));
+            await ledger.AddInvestmentSellAsync(
+                brokerage.Id, holdings, fund, sold, 120m, new DateTime(2026, 2, (int)sold, 0, 0, 0, DateTimeKind.Utc));
+        }
+        await ledger.RecomputeHoldingsAsync();
+        var repo = new InvestmentReportingRepository(Db.NewDbContext(), TimeProvider.System);
+
+        var two = await repo.RealizedGainsAsync(
+            ledger.LedgerId, null, null, [taxable.Id, unset.Id], null, null, includeSales: true, today: null, default);
+        var row = Assert.Single(two.Rows);
+        Assert.Equal(7m * 20m, row.RealizedGain);
+        Assert.Equal(["Taxable", "NotSet"], row.TaxTreatments!);
+        Assert.Equal(
+            [(unset.Id, "NotSet", 4m, 80m), (taxable.Id, "Taxable", 3m, 60m)],
+            two.Sales!.Select(s => (s.AccountId, s.TaxTreatment, s.Quantity, s.Figures.Gain!.Value)));
+        Assert.All(two.Sales!, s => Assert.Equal(s.Figures.Cost, Assert.Single(s.Lots).Cost));
+
+        var notSet = await repo.RealizedGainsAsync(
+            ledger.LedgerId, null, null, null, null, [ReportTaxTreatment.NotSet], includeSales: false, today: null, default);
+        Assert.Equal(9m * 20m, notSet.TotalRealizedGain);
+        Assert.Null(notSet.Sales);
+
+        await Assert.ThrowsAsync<ReportRequestException>(() => repo.RealizedGainsAsync(
+            ledger.LedgerId, null, null, [taxable.HoldingsAccountId!.Value], null, null, false, null, default));
+    }
 }

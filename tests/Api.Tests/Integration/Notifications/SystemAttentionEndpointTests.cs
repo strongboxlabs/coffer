@@ -129,9 +129,14 @@ public sealed class SystemAttentionEndpointTests : DatabaseTest
     {
         // The automatic check is off in this database, and nothing goes to the network. An install
         // that upgraded must not keep a dot for a release it already runs.
+        //
+        // Announced once the host's first scheduler tick has finished: that tick clears a reached
+        // release too, so an announcement made before it could be cleared by either, and the read
+        // would not be shown to clear anything.
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        await factory.WaitForBootPassAsync();
         await AddEventAsync(NotificationSeverity.Warning, NotificationTopics.Upgrade, "upgrade.available", At(2));
         await AnnounceAsync("0.0.1");
-        await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await ClientAsync(factory, isAdmin: true);
 
         var attention = await GetAsync(client);

@@ -167,9 +167,7 @@ public sealed class SimpleFinPullProviderTests
         Assert.Equal(2025, txn.PostedAt.Year);
         Assert.Equal(5, txn.PostedAt.Month);
         Assert.Equal(22, txn.PostedAt.Day);
-        // transacted_at omitted in JSON → falls back to null
-        // because the provider only sets TransactedAt when distinct
-        // from PostedUnix.
+        // transacted_at omitted in JSON → null (the feed sent none).
         Assert.Null(txn.TransactedAt);
     }
 

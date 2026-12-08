@@ -134,6 +134,12 @@ public sealed class CreateTransactionRequest
     /// to <c>txn.chk</c>. Persisted on the new header.
     /// </summary>
     public string? CheckNumber { get; init; }
+    /// <summary>
+    /// The tax date as entered (ADR-0116). Null or omitted means not entered and
+    /// is stored as NULL; the implied tax date is then the posted date, derived
+    /// and never stored. Any value, one on the posted day included, counts as
+    /// entered and is stored as sent.
+    /// </summary>
     public DateTime? TransactedAt { get; init; }
     /// <summary>
     /// The register's account — every posting's source-side leg
@@ -251,9 +257,10 @@ public sealed class PatchTransactionRequest
     }
     /// <summary>
     /// Bank-side posted date (the register's primary date column). The column
-    /// is NOT NULL, so unlike the text fields an explicit null here is
-    /// rejected (<c>header-date-null</c>, 422) rather than silently ignored —
-    /// a no-op is the failure mode this whole change exists to remove.
+    /// is NOT NULL, so unlike the other header fields an explicit null here is
+    /// rejected (<c>transaction-date-null</c>, 422) rather than silently
+    /// ignored — a no-op is the failure mode this whole change exists to
+    /// remove.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? PostedAt
@@ -262,10 +269,14 @@ public sealed class PatchTransactionRequest
         init { _postedAt = value; HasPostedAt = true; }
     }
     /// <summary>
-    /// Tax / transaction date — distinct from posted_at, and NOT NULL since
-    /// migration 189: "no distinct tax date" is stored as the posted date, so
-    /// there is no null state to clear to and an explicit null is rejected the
-    /// same way <see cref="PostedAt"/>'s is.
+    /// The tax date as entered (ADR-0116; NULL = not entered, nullable since
+    /// migration 305). An omitted key leaves it alone. An explicit
+    /// <c>"transactedAt": null</c> CLEARS an entered value, so the implied tax
+    /// date falls back to <c>posted_at</c>; on a row with none it is a no-op. A
+    /// value is stored as entered, one on the posted day included; a value on
+    /// the stored tax date's own day keeps the stored timestamp
+    /// (<c>HeaderDates</c>). Because of WhenWritingNull, a serialized DTO
+    /// cannot say "clear"; a caller that means it writes the JSON.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? TransactedAt
@@ -474,9 +485,11 @@ public sealed class SelectionRequest
     public DateOnly? DateTo { get; init; }
     public decimal? AmountMin { get; init; }
     public decimal? AmountMax { get; init; }
-    public Guid? SecurityId { get; init; }
-    public string? Tag { get; init; }
-    public Guid? CategoryId { get; init; }
+    // Each is a list: within one dimension the values are OR'd, the dimensions AND'd;
+    // null or empty = no filter on that dimension.
+    public IReadOnlyList<Guid>? SecurityIds { get; init; }
+    public IReadOnlyList<string>? Tags { get; init; }
+    public IReadOnlyList<Guid>? CategoryIds { get; init; }
 
     /// <summary>
     /// The register was widened to the category's DESCENDANTS (mig 226), so the
@@ -758,7 +771,13 @@ public sealed record MergeCandidatePostingDto(
 /// partial undo would leave a half-removed import that no longer matches its own
 /// operation, so it refuses instead.
 /// </param>
+/// <param name="InKindConverted">
+/// An in-kind conversion holds one of the import's rows, and the import was NOT touched:
+/// the conversion hid that row, so only undoing the conversion brings it back, and
+/// removing the rest would be a partial undo (InKindLinks).
+/// </param>
 public sealed record UndoImportResult(
     int Found,
     int Deleted,
-    bool TooLarge);
+    bool TooLarge,
+    bool InKindConverted);

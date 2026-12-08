@@ -60,7 +60,11 @@ public sealed record AccountSummary(
     // until the first such import, and an unrecognised value simply
     // leaves the picker unselected — the set of providers is owned by
     // application code, not by the schema.
-    string? ImportProviderKey);
+    string? ImportProviderKey,
+    // FU-113 / ADR-0118: false when the owner left the account out of net worth.
+    // Its balance and the sidebar's type and folder totals keep it; the sidebar
+    // marks it "Not in net worth". Inert on a category and a holdings sibling.
+    bool CountsInNetWorth);
 
 /// <summary>
 /// Body for <c>POST /api/ledgers/{ledgerId}/accounts</c> — create an account
@@ -213,6 +217,11 @@ public sealed class UpdateAccountRequest
     /// <summary>Tax treatment (ADR-0066): "taxable" | "tax_deferred" | "tax_free"
     /// | "other". null = unchanged; "" clears (→ null).</summary>
     public string? TaxStatus { get; init; }
+    /// <summary>Whether the account counts in net worth (FU-113, ADR-0118). null =
+    /// unchanged. Accepted on any account; inert on a category. An account left out keeps
+    /// its balance, its register and its place in the sidebar's totals; net worth, its
+    /// history and the Net worth reports leave it out.</summary>
+    public bool? CountsInNetWorth { get; init; }
 }
 
 /// <summary>
@@ -274,6 +283,9 @@ public sealed record AccountDetail(
     DateOnly? OpenedOn,
     // ADR-0066: tax treatment (nullable); prefilled in the account editor.
     string? TaxStatus,
+    // FU-113 / ADR-0118: whether the account counts in net worth; prefilled in
+    // the account editor's "Count in net worth".
+    bool CountsInNetWorth,
     // Present only on loan accounts that have a loan_terms row; null otherwise.
     LoanTermsDto? LoanTerms,
     // Present only on loan accounts with a managed payment reminder set up

@@ -49,7 +49,7 @@ const detail: AccountDetail = {
     id: ACCOUNT, ledgerId: LEDGER, parentId: null, name: 'Account A', accountType: 'bank',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
     institutionName: null, accountNumber: null, routingNumber: null,
-    accountUrl: null, notes: null, openingBalance: 0, openedOn: null, taxStatus: null,
+    accountUrl: null, notes: null, openingBalance: 0, openedOn: null, taxStatus: null, countsInNetWorth: true,
     loanTerms: null, managedReminder: null,
 };
 

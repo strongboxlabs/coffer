@@ -133,7 +133,8 @@ public sealed partial class AnnotationSqlCatalogTests : DatabaseTest
     private static readonly Dictionary<string, string> NamedObjects = new(StringComparer.Ordinal)
     {
         ["function tag_name_key"] = "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'tag_name_key'",
-        ["function saved_report_spec_tag_id"] = "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'saved_report_spec_tag_id'",
+        // Migration 306 replaced 263's scalar parser with the list's.
+        ["function saved_report_spec_tag_ids"] = "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'saved_report_spec_tag_ids'",
         ["function saved_reports_repoint_tag"] = "SELECT count(*) FROM pg_proc WHERE pronamespace = 'public'::regnamespace AND proname = 'saved_reports_repoint_tag'",
         ["the unique tag-name key index"] = """
             SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid

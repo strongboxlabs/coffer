@@ -446,13 +446,11 @@ public sealed class OfxFileProvider : IFileProvider
         return new IngestedTransaction(
             ExternalId: txn.InstitutionId,
             PostedAt: txn.TradeDate.UtcDateTime,
-            // SettlementDate populates TransactedAt only when it
-            // actually differs from TradeDate — mirrors the bank
-            // path's posted/transacted distinction.
-            TransactedAt: txn.SettlementDate is { } settle
-                && settle.UtcDateTime != txn.TradeDate.UtcDateTime
-                ? settle.UtcDateTime
-                : null,
+            // No tax date (ADR-0116): DTSETTLE is the settlement date, and for a
+            // trade the trade date (DTTRADE, the posted date) is the tax event; a
+            // late-December trade settling in January would otherwise land in the
+            // wrong tax year. DTSETTLE stays in the raw payload.
+            TransactedAt: null,
             Amount: ExtractAmount(txn),
             Payee: payee,
             Description: NullIfEmpty(txn.Memo),
@@ -844,11 +842,12 @@ public sealed class OfxFileProvider : IFileProvider
         var payee = NullIfEmpty(txn.Name);
         var description = NullIfEmpty(txn.Memo);
         var postedAt = txn.DatePosted.UtcDateTime;
-        var transactedAt = txn.DateUser?.UtcDateTime;
         return new IngestedTransaction(
             ExternalId: txn.FitId,
             PostedAt: postedAt,
-            TransactedAt: transactedAt == postedAt ? null : transactedAt,
+            // DTUSER as the file sent it; the orchestrator stores it as the tax
+            // date only when it is on another UTC day than DTPOSTED (FeedTaxDate).
+            TransactedAt: txn.DateUser?.UtcDateTime,
             Amount: txn.Amount,
             Payee: payee,
             Description: description,

@@ -93,26 +93,47 @@ public sealed class DailyBucketAndTimeZoneTests : DatabaseTest
         Assert.Equal(2, byDay.Count);             // and no stray third day
     }
 
-    [Fact]
-    public async Task A_daily_bucket_is_refused_for_the_account_and_payee_dimensions()
+    [Theory]
+    [InlineData(ReportGroupBy.Category)]
+    [InlineData(ReportGroupBy.Account)]
+    [InlineData(ReportGroupBy.Payee)]
+    [InlineData(ReportGroupBy.Tag)]
+    [InlineData(ReportGroupBy.CategoryKind)]
+    public async Task A_daily_bucket_puts_each_transaction_on_its_own_UTC_day_for_every_dimension(ReportGroupBy dimension)
     {
-        // Those two never put the day in their SQL key, so honouring the request
-        // would return MONTHLY buckets wearing daily labels — the failure mode
-        // where every number is plausible and the axis is a lie.
+        // Day is offered for every grouping (ADR-0104 D5), so every arm puts the day in
+        // its key. An arm that did not would return MONTHLY buckets wearing daily labels:
+        // one row, on the first day, holding all three, the failure mode where every number
+        // is plausible and the axis is a lie. The edge instants are the ones a timezone slip
+        // moves.
         var ledger = await SyntheticLedger.CreateAsync(Db);
-        var repo = new ReportingRepository(Db.NewDbContext(), TimeProvider.System);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var cat = await ledger.AddCategoryAsync("Groceries", "expense");
+        var first = await ledger.AddTransactionPairAsync(cat.Id, bank.Id, 10m,
+            new DateTime(2026, 9, 10, 0, 15, 0, DateTimeKind.Utc), payee: "Payee A");
+        var second = await ledger.AddTransactionPairAsync(cat.Id, bank.Id, 20m,
+            new DateTime(2026, 9, 10, 12, 0, 0, DateTimeKind.Utc), payee: "Payee A");
+        var third = await ledger.AddTransactionPairAsync(cat.Id, bank.Id, 40m,
+            new DateTime(2026, 9, 11, 23, 30, 0, DateTimeKind.Utc), payee: "Payee A");
+        foreach (var leg in new[] { first.ToTxnId, second.ToTxnId, third.ToTxnId })
+            await ledger.AddLegTagAsync(leg, "Tag A");
 
-        foreach (var dimension in new[] { ReportGroupBy.Account, ReportGroupBy.Payee })
+        var repo = new ReportingRepository(Db.NewDbContext(), TimeProvider.System);
+        var result = await repo.SummarizeAsync(new ReportSpec
         {
-            var spec = new ReportSpec
-            {
-                LedgerId = ledger.LedgerId,
-                Measure = ReportMeasure.Spending,
-                GroupBy = dimension,
-                TimeBucket = ReportTimeBucket.Day,
-            };
-            await Assert.ThrowsAsync<ReportRequestException>(() => repo.SummarizeAsync(spec));
-        }
+            LedgerId = ledger.LedgerId,
+            FromUtc = new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc),
+            ToUtc = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc),
+            Measure = ReportMeasure.Spending,
+            GroupBy = dimension,
+            TimeBucket = ReportTimeBucket.Day,
+        });
+
+        // One group either way (one category, account, payee, tag and kind), so a day's
+        // row is that day's spending.
+        var byDay = result.Rows.ToDictionary(r => r.Period!, r => r.Amount);
+        Assert.Equal(new Dictionary<string, decimal?> { ["2026-09-10"] = 30m, ["2026-09-11"] = 40m }, byDay);
+        Assert.Equal(30, result.PeriodTotals!.Count);
     }
 
     [Fact]

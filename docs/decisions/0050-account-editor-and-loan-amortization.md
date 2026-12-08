@@ -1,6 +1,6 @@
 # 0050 — Account editor + loan amortization modeling
 
-* Status: Accepted (amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md): D8's accounts management page is the Accounts tab of Structure, at the same URL; D3 amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): a managed loan reminder whose paying account or real escrow account is in another currency than the loan's is refused, and (2026-11-16) the payment rounds up to one minor unit of the loan's currency and the split rounds at its places; D8 amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): an account currency edit relabels, is refused when a two-amount pair would end up in one currency with magnitudes that differ, and reports how many mirrored pairs became two-amount pairs, and (2026-11-16) is refused when stored figures carry more places than the new currency allows; D1 amended 2026-11-16 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): the loan's money terms and the opening balance are validated at the account currency's places, and the payment preview request carries the currency)
+* Status: Accepted (amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md): D8's accounts management page is the Accounts tab of Structure, at the same URL; D3 amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): a managed loan reminder whose paying account or real escrow account is in another currency than the loan's is refused, and (2026-11-16) the payment rounds up to one minor unit of the loan's currency and the split rounds at its places; D8 amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): an account currency edit relabels, is refused when a two-amount pair would end up in one currency with magnitudes that differ, and reports how many mirrored pairs became two-amount pairs, and (2026-11-16) is refused when stored figures carry more places than the new currency allows; D1 amended 2026-11-16 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): the loan's money terms and the opening balance are validated at the account currency's places, and the payment preview request carries the currency; D9 and Deferred amended 2026-11-28 by [ADR-0118](0118-investment-balance-and-loan-reports.md): the amortization schedule ships as the Loan schedule report, its payment computed by the reminder's own rule, and include-in-net-worth is a Coffer setting, "Count in net worth" in the account editor, which the importer does not read from Moneydance)
 * Date: 2026-06-15
 * Related: ADR-0002 (unified accounts table), ADR-0017 (account discriminator /
   `account_type`), ADR-0043 (account/category picker), ADR-0047/0048/0049
@@ -179,6 +179,12 @@ terms block is its **own future feature**. Likewise the investment "default fee
 category", and the MD-only extras (default category, account hierarchy, check
 numbers, hide-on-summary, net-worth flag, balance adjustment) are out (Deferred).
 
+*(Amended 2026-11-28, [ADR-0118](0118-investment-balance-and-loan-reports.md) D6: the
+net-worth flag is now a Coffer setting, `accounts.counts_in_net_worth`, edited in this editor
+as "Count in net worth" directly under Tax treatment, when an account is edited. It leaves the
+account out of net worth figures only. The importer still does not read Moneydance's flag,
+so every imported account starts counted.)*
+
 ### D10 — Import seeds once; Coffer owns accounts + categories thereafter
 
 Coffer replaces Moneydance rather than running beside it, so MD import is a
@@ -237,9 +243,15 @@ Categories are treated exactly like accounts (Coffer will manage them too, later
 
 ## Deferred (own ADRs / later slices)
 
-- Amortization **schedule** view / loan detail page.
+- Amortization **schedule** view / loan detail page. *(Shipped 2026-11-28 as the Loan
+  schedule report, [ADR-0118](0118-investment-balance-and-loan-reports.md) D11: the
+  payments still to come, each split with `PeriodSplit` from the balance owed going into
+  the next payment, read as the reminder reads it (ADR-0078), with the payment from
+  `LoanAmortization.PaymentFor`, which the reminder now calls too. The loan's register
+  links to it. No stored schedule.)*
 - Forward balance **projection** for future occurrences (D5 shows the total
-  only).
+  only). *(The schedule's balance after each row is that projection for the loan itself;
+  a reminder's future occurrences still show the total only.)*
 - Variable-rate / ARM, extra-principal, and balloon handling.
 - Loan auto-commit worker.
 - Investment-account creation specifics in the new editor.
@@ -249,7 +261,8 @@ Categories are treated exactly like accounts (Coffer will manage them too, later
 - MD-only account fields with no Coffer concept: default category, account
   hierarchy (Coffer's `parent_id` is categories-only, ADR-0017), check numbers,
   hide-on-summary-if-zero, include-in-net-worth, balance adjustment (an
-  adjusting transaction, not an account field).
+  adjusting transaction, not an account field). *(Include-in-net-worth has a Coffer
+  concept since 2026-11-28, ADR-0118 D6, set in the editor and not imported.)*
 
 ## Implementation slices (each = one PR, green on CI)
 

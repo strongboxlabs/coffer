@@ -319,8 +319,14 @@ public sealed class Migration301CostTests : DatabaseTest
     private static async Task CopyAsync(NpgsqlConnection from, NpgsqlConnection to, string table, string where, string[] dropped)
     {
         var strip = string.Concat(dropped.Select(d => $" - '{d}'"));
+        // Before migration 305 txn_headers.transacted_at is NOT NULL and "not entered"
+        // is the posted date; a seed row written in the current shape (NULL) is
+        // translated to that, as the old app would have stored it.
+        var row = table == "txn_headers"
+            ? "jsonb_set(to_jsonb(t), '{transacted_at}', to_jsonb(COALESCE(t.transacted_at, t.posted_at)))"
+            : "to_jsonb(t)";
         await using var read = new NpgsqlCommand(
-            $"SELECT to_jsonb(t){strip} FROM {table} t WHERE {where}", from) { CommandTimeout = 1800 };
+            $"SELECT {row}{strip} FROM {table} t WHERE {where}", from) { CommandTimeout = 1800 };
         await using var reader = await read.ExecuteReaderAsync();
         var rows = new List<string>();
         while (await reader.ReadAsync()) rows.Add(reader.GetString(0));

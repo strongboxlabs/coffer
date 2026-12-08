@@ -49,9 +49,25 @@
 # ONE DELIBERATE CARVE-OUT: Integration.Stress is in no shard, so those tests run
 # in no shard at all. That is intended. They are the cost/performance boundary
 # tests and they have their own dedicated lane, deliberately outside the gate.
+# Every shard's filter excludes the namespace, the named shards as well as `rest`.
 #
-# A class is matched by its full name followed by a dot (the dot that precedes the
-# test method), so a class never matches another whose name merely starts the same.
+# A class is matched by its own name between two dots: `.ShortName.`, the dot that
+# ends its namespace and the dot that precedes the test method. So a class never
+# matches another whose name merely starts or ends the same. The namespace is left
+# out because the complement filter carries one clause per class the other shards
+# hold, and only short clauses keep it within a command line (the limit below).
+#
+# A short name is only safe while it names ONE thing. So when two classes in the
+# assignment share a short name, or a short name is also a namespace segment of any
+# assigned class (`.Reports.` would match every test under a `Reports` namespace),
+# each of those classes is matched by its namespace-qualified name instead, from the
+# dot after the common root (`.Unit.Notifications.NotificationRoutingTests.`). That is
+# decided here, from the assignment, every time. The assignment names every test
+# class but the stress lane's (ShardAssignmentTests in Api.Tests fails until it
+# does), so a clash between two classes is a clash inside it; Stress is excluded from
+# every shard by namespace (below). A class added since, with no line yet, may share
+# a short name with an assigned one: it then runs in that class's shard, which `rest`
+# excludes along with it, so it still runs exactly once.
 #
 # VERIFY, DON'T TRUST. After ANY edit here or to the assignment, prove the union of
 # these filters is every test exactly once (the maintainer's shard coverage check
@@ -69,16 +85,40 @@ if [[ ! -s "$_sf_assignment" ]]; then
     exit 2
 fi
 
-# Every class is under this root; dropping it keeps the filters short enough for a
-# Windows command line, which a local run may use.
+# Every class is under this root, so the qualified form drops it.
 _sf_root='Coffer.Api.Tests.'
+
+# First pass: how many assigned classes carry each short name, and every namespace
+# segment of every assigned class. A short name counted twice, or found among the
+# segments, is not unique, and its classes keep the qualified form. Both are keyed by
+# the LOWER-CASED name: the filter's `~` compares ignoring case, so two names that
+# differ only in case match each other's tests.
+declare -A _sf_names=() _sf_segments=()
+while IFS=$'\t' read -r _sf_shard _sf_secs _sf_class; do
+    [[ -n "$_sf_shard" && -n "$_sf_class" && "$_sf_shard" != \#* ]] || continue
+    _sf_short="${_sf_class##*.}"
+    _sf_key="${_sf_short,,}"
+    _sf_names[$_sf_key]=$(( ${_sf_names[$_sf_key]:-0} + 1 ))
+    IFS=. read -r -a _sf_ns <<<"${_sf_class%.*}"
+    for _sf_seg in "${_sf_ns[@]}"; do _sf_segments[${_sf_seg,,}]=1; done
+done <"$_sf_assignment"
+
 declare -A _sf_own=()
 _sf_not=''
 while IFS=$'\t' read -r _sf_shard _sf_secs _sf_class; do
     [[ -n "$_sf_shard" && -n "$_sf_class" && "$_sf_shard" != \#* ]] || continue
-    _sf_short="${_sf_class#"$_sf_root"}"
-    _sf_own[$_sf_shard]+="${_sf_own[$_sf_shard]:+|}FullyQualifiedName~${_sf_short}."
-    [[ "$_sf_shard" == rest ]] || _sf_not+="${_sf_not:+&}FullyQualifiedName!~${_sf_short}."
+    _sf_short="${_sf_class##*.}"
+    _sf_key="${_sf_short,,}"
+    if [[ "${_sf_names[$_sf_key]:-0}" -eq 1 && -z "${_sf_segments[$_sf_key]:-}" ]]; then
+        _sf_match=".${_sf_short}."
+    elif [[ "$_sf_class" == "$_sf_root"* ]]; then
+        # From a segment boundary: the dot that ends the root.
+        _sf_match=".${_sf_class#"$_sf_root"}."
+    else
+        _sf_match="${_sf_class}."
+    fi
+    _sf_own[$_sf_shard]+="${_sf_own[$_sf_shard]:+|}FullyQualifiedName~${_sf_match}"
+    [[ "$_sf_shard" == rest ]] || _sf_not+="${_sf_not:+&}FullyQualifiedName!~${_sf_match}"
 done <"$_sf_assignment"
 
 for _sf_name in trx_a trx_b trx_c feeds accounts backup ingest; do
@@ -86,20 +126,26 @@ for _sf_name in trx_a trx_b trx_c feeds accounts backup ingest; do
         echo "dotnet-shard-filters: shard '$_sf_name' has no class in $_sf_assignment" >&2
         exit 2
     fi
-    printf -v "SHARD_FILTER_$_sf_name" '%s' "${_sf_own[$_sf_name]}"
+    # Stress is excluded here too, not only from `rest`: its classes are in no line, so
+    # the uniqueness rule above cannot see them, and a short name they share would
+    # otherwise pull a Stress test into this shard.
+    printf -v "SHARD_FILTER_$_sf_name" '%s' "(${_sf_own[$_sf_name]})&FullyQualifiedName!~.Integration.Stress."
 done
 
 # The complement shard: anything no other shard names, but Stress, which is never
-# assigned.
-SHARD_FILTER_rest="${_sf_not}&FullyQualifiedName!~Integration.Stress"
+# assigned. The namespace is matched between its dots, as ShardAssignmentTests and the
+# rebalance script name it, so a class whose name merely starts with "Stress" stays in.
+SHARD_FILTER_rest="${_sf_not}&FullyQualifiedName!~.Integration.Stress."
 
 # A filter is one command-line argument, and a Windows command line has a fixed
 # length (_sf_windows_max), all arguments together. Past that, a local run cannot
 # start the test process, and a listing of the shard comes back empty. So a partition
 # whose filter cannot fit, with room left for the rest of the dotnet test invocation
 # (_sf_limit), stops here, by name. The complement is the longest filter, one clause
-# per class the other shards hold: when this trips, shorten the clauses (a longer
-# common root), not the partition.
+# per class the other shards hold, and its clauses are already the shortest that name
+# one class each (`.ShortName.`, above). When this trips, it needs a decision about the
+# scheme (fewer classes outside `rest`, or the filter carried another way), never a
+# quiet narrowing of the partition.
 _sf_windows_max=32767
 _sf_limit=$(( _sf_windows_max - 2767 ))
 for _sf_name in trx_a trx_b trx_c feeds accounts backup ingest rest; do
@@ -120,5 +166,5 @@ done
 # pre-push changed stage apply each of them to that project.
 IMPORTER_FILTER='FullyQualifiedName!~Coffer.Importer.Moneydance.Tests.Stress.'
 
-unset _sf_dir _sf_assignment _sf_root _sf_own _sf_not _sf_shard _sf_secs _sf_class _sf_short _sf_name \
-    _sf_windows_max _sf_limit _sf_var _sf_value
+unset _sf_dir _sf_assignment _sf_root _sf_names _sf_segments _sf_ns _sf_seg _sf_key _sf_match _sf_own _sf_not \
+    _sf_shard _sf_secs _sf_class _sf_short _sf_name _sf_windows_max _sf_limit _sf_var _sf_value

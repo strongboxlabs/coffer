@@ -178,6 +178,26 @@ Today's lots are the wrong set for a historical edit: on a since-closed
 account there are none, so every historical edit would warn. The server refuses a save that would sell
 more than was held, and the warning says so.
 
+*Amended 2026-12-03 by [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md) D14:* a
+transfer of shares adds `&transfer=true` and gets the lots its save plans, held at its own place
+in the walk. The read returns `{ lots, mayDiffer }`; `mayDiffer` is set for a new transfer when
+another transfer of the same shares leaves the same account at the same instant, and the
+preview then says the lots saved may differ. The preview, like every field, reads the draft's
+brokerage, a transfer's source, not the register the editor was opened from, so a transfer
+opened from its destination previews the source's lots. A sale gets the lots its save takes
+too, held at its own leg's place (migration 312): after the sales at its instant whose leg
+sorts before it, before every transfer there; `mayDiffer` is set for a sale with no leg of
+those shares yet when another sale of them leaves the account at that instant.
+
+*Amended 2026-12-03 by [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md) D14
+(0.147.2):* the preview's figures are exact decimals, rounded where the server rounds; it says
+it is loading, and warns of nothing, until the lots arrive, and says so when they cannot be
+read; and it is a table at the editor's left, at most 560px wide (Acquired, Shares, Unit
+cost, Basis), each column at one count of places, with a visible scrollbar, under a line with
+the count and the total basis, the warnings right below it. (0.147.2 also drew a line under
+the table saying how many lots it showed; 0.147.3 removed it, the visible scrollbar being the
+signal.)
+
 ### Fee + `is_trade_commission` interaction
 
 The editor surfaces a small contextual hint near the fee input:

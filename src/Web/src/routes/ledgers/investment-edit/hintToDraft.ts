@@ -2,7 +2,10 @@ import type {
     InvestmentRow,
     LedgerInvestmentAction,
 } from '@/lib/types';
-import { roundToMinorUnits } from '@/lib/money';
+import { abs, add, fromNumber, sub, toNumber } from '@/lib/decimal';
+import {
+    productAtMinorUnits, quotientAtPlaces, roundDecimalToMinorUnits, roundToMinorUnits,
+} from '@/lib/money';
 import { isLinkedAction } from './actionLayout';
 import { seedTransactedAt, type InvestmentTxnDraft } from './validation';
 
@@ -32,7 +35,7 @@ export function hintToDraft(
     currency: string | null,
     header: {
         postedAt: string;
-        /** Tax date from the row; blanked below when it is the posted day. */
+        /** The row's entered tax date; null when none was entered. */
         transactedAt?: string | null;
         payee: string | null;
         memo: string | null;
@@ -83,14 +86,26 @@ export function hintToDraft(
     const present = (total: number) => roundToMinorUnits(total, currency) !== 0;
     const sharesPrice =
         ingestShares != null && ingestUnitPrice != null
-            ? roundToMinorUnits(ingestShares * ingestUnitPrice, currency)
+            ? productAtMinorUnits(ingestShares, ingestUnitPrice, currency)
             : null;
     // The Fee field's prefill. The carrier is the file's figure as sent, finer than
     // the currency when the file was, so it is rounded once here, at the brokerage's
     // places, like every other money input (ADR-0114 D14, D15); a fee under half a
     // minor unit is none there.
+    //
+    // A fee is a COMPONENT of the stated total (total = principal + fee), so one as large
+    // as the whole total leaves no principal and cannot be real. A money-market
+    // fund's reinvestment can state a FEES equal to its TOTAL; seeded as-is it drove Amount and
+    // Price to 0 and put the dividend in the Fee field. Such a fee is not seeded. The
+    // stored value stays as the file sent it.
+    const feeEatsTotal =
+        ingestAmount != null && ingestFee != null && present(ingestAmount)
+        && Math.abs(roundToMinorUnits(ingestFee, currency))
+            >= Math.abs(roundToMinorUnits(ingestAmount, currency));
     const feeAmount =
-        ingestFee != null && present(ingestFee) ? roundToMinorUnits(ingestFee, currency) : null;
+        ingestFee != null && present(ingestFee) && !feeEatsTotal
+            ? roundToMinorUnits(ingestFee, currency)
+            : null;
     // The trade value implied by the REAL cash total (authoritative — it's the
     // actual settled amount, which can differ from shares × price by a cent or
     // two because the per-share price is rounded). The Amount field is the
@@ -100,9 +115,9 @@ export function hintToDraft(
     const feeAbs = feeAmount != null ? Math.abs(feeAmount) : 0;
     const cashBasedAmount =
         action === 'buy' || action === 'buyx'
-            ? Math.abs(cashAmount) - feeAbs
+            ? toNumber(sub(abs(fromNumber(cashAmount)), fromNumber(feeAbs)))
             : action === 'sell' || action === 'sellx'
-                ? Math.abs(cashAmount) + feeAbs
+                ? toNumber(add(abs(fromNumber(cashAmount)), fromNumber(feeAbs)))
                 : null; // reinvest is cash-neutral — no meaningful cash total
     // The file's own total, where it stated one (mig 228). This is the answer
     // for a cash-neutral row: a REINVEST's cash leg is zero BY DESIGN — the
@@ -118,7 +133,7 @@ export function hintToDraft(
     // the principal, and the fee rides in its own field.
     const ingestBasedAmount =
         ingestAmount != null && present(ingestAmount)
-            ? roundToMinorUnits(Math.abs(ingestAmount) - feeAbs, currency)
+            ? toNumber(roundDecimalToMinorUnits(sub(abs(fromNumber(ingestAmount)), fromNumber(feeAbs)), currency))
             : null;
 
     const amount =
@@ -144,7 +159,7 @@ export function hintToDraft(
     const price =
         action !== null && isLinkedAction(action)
             && ingestShares != null && ingestShares !== 0 && amount != null
-            ? Number.parseFloat((amount / Math.abs(ingestShares)).toFixed(6))
+            ? (quotientAtPlaces(amount, Math.abs(ingestShares), 6) ?? ingestUnitPrice)
             : ingestUnitPrice;
 
     return {

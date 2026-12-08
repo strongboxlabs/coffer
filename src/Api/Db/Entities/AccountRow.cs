@@ -36,6 +36,13 @@ public sealed class AccountRow
     /// tax_free / other; NULL = unknown. Orthogonal to <see cref="AccountType"/>.
     /// Mutable — set via the account-settings PATCH.</summary>
     public string? TaxStatus { get; set; }
+    /// <summary>Whether the account counts in net worth (FU-113, ADR-0118, mig 308): false
+    /// leaves it out of net worth, its history and the Net worth reports, while its balance
+    /// stays in its register and in the sidebar's totals. True for every account unless an
+    /// owner unticks it; inert on a category and a holdings sibling, whose value folds into
+    /// its brokerage. Initialised true here, as the column's default, so an account EF
+    /// inserts counts.</summary>
+    public bool CountsInNetWorth { get; init; } = true;
     public Guid? FeedConnectionId { get; init; }
     public string? ExternalId { get; init; }
 

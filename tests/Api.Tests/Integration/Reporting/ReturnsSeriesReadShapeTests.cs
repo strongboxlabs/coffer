@@ -101,7 +101,8 @@ public sealed class ReturnsSeriesReadShapeTests : DatabaseTest
         var recorder = new Recorder();
         await using var db = ContextWith(recorder);
         var result = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
-            seeded.Ledger.LedgerId, accountId, includeAccounts, Utc(2024, 1, 1), to, interval, Utc(2030, 1, 1));
+            seeded.Ledger.LedgerId, accountId is { } one ? [one] : null, includeAccounts, Utc(2024, 1, 1), to, interval,
+            Utc(2030, 1, 1));
         return (result, recorder.Statements);
     }
 

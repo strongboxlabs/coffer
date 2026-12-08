@@ -134,3 +134,16 @@ the view's own memo and tag columns they filtered on, so the rowtype binding not
 Consequences no longer applies. `RegisterFilterConsistencyTests` still pins the surfaces'
 agreement, and `RegisterEntryKeyTests` holds every register, filter and sort to the rule
 run over the ledger's loaded rows, in place of the SQL check of the functions.
+
+## Amendment (2026-12-07): security, tag and category take a list
+
+The security, tag and category dimensions each take a LIST. Within one dimension the
+values are OR'd (an entry matches if its security is any of `SecurityIds`, its counterparty
+any of `CategoryIds`, or it carries any of `Tags`); the dimensions stay AND'd; an empty or
+absent list is no filter on that dimension. On the wire the register list, `index-buckets`
+and `status-counts` endpoints take `security_id`, `tag` and `category_id` as repeatable
+query parameters (`?security_id=a&security_id=b`; one value still works; blank tags are
+dropped, repeats collapse), and the bulk selection body carries `securityIds`, `tags` and
+`categoryIds` arrays in place of the singular `securityId`, `tag` and `categoryId`. The
+filter's `Fingerprint` sorts each list, so the same set is the same scroll-rail cache key
+in any order.

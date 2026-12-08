@@ -56,7 +56,9 @@ public static class MembersEndpoints
         LedgersRepository ledgers, InvitesRepository invites,
         AdminAuditRepository audit, ICurrentUserAccessor currentUser, CancellationToken cancellationToken)
     {
-        var result = await ledgers.RemoveMemberAsync(ledgerId, userId, cancellationToken).ConfigureAwait(false);
+        // The remover inherits the member's shared saved reports (ADR-0104 D3).
+        var result = await ledgers.RemoveMemberAsync(ledgerId, userId, currentUser.UserId, cancellationToken)
+            .ConfigureAwait(false);
         if (result == LedgersRepository.MemberChangeResult.Ok)
         {
             // Without this a removed owner keeps any owner invite they have sent as a way

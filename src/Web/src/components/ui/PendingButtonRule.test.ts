@@ -144,6 +144,10 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'A menu item its menu marks as not applying to the row; no menu marks one for a request in flight.',
     }],
+    ['components/ui/CheckList.tsx', {
+        count: 2,
+        reason: 'Select all and Clear are unavailable when the search shows no row; they write nothing until pressed, and the host sets the selection, so there is no request in flight to wait on.',
+    }],
     ['components/ui/RowActionsButton.tsx', {
         count: 1,
         reason: 'The caller\'s disabled, handed to IconButton; a row with a request in flight passes pending instead.',
@@ -176,6 +180,10 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'The range button when the host says the range cannot change; no host passes a request in flight.',
     }],
+    ['routes/ledgers/reports/AsOfPicker.tsx', {
+        count: 2,
+        reason: 'The As of button when the host says the as-of cannot change; Apply while the date field holds no day, or a day after today, which the server refuses.',
+    }],
     ['routes/ledgers/reports/BenchmarkPicker.tsx', {
         count: 0,
         marks: 2,
@@ -206,6 +214,10 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     ['components/RenameConnectionForm.tsx', {
         count: 1,
         reason: 'Save is unavailable for a blank name where a blank is not allowed (a token).',
+    }],
+    ['components/PinnedReportsGroup.tsx', {
+        count: 2,
+        reason: 'A pin\'s Move up at the top of its list and Move down at the bottom, which have nowhere to go.',
     }],
     ['components/SidebarAccounts.tsx', {
         count: 1,
@@ -306,6 +318,10 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     ['routes/ledgers/reports/SaveReportControl.tsx', {
         count: 1,
         reason: 'Save is unavailable until the report has a name.',
+    }],
+    ['routes/ledgers/reports/EditDetailsDialog.tsx', {
+        count: 1,
+        reason: 'Save is unavailable while the name is empty; a name already taken leaves it pressable.',
     }],
     ['routes/ledgers/SecurityDetailPage.tsx', {
         count: 2,
@@ -1935,6 +1951,11 @@ const FIELD_REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     ['routes/ledgers/reminders/RecurrenceBuilder.tsx', {
         count: 1,
         reason: 'The day of the month while Last day is chosen instead.',
+    }],
+    ['routes/ledgers/reports/ReportSelect.tsx', {
+        count: 2,
+        reason: 'A report setting the range rules out, each with its hint: Compare for a range with no start, and '
+            + 'Day as a period for a range longer than three months.',
     }],
     ['routes/ledgers/settings/BenchmarksSection.tsx', {
         count: 1,

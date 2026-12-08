@@ -120,7 +120,7 @@ public sealed class InvestmentConversionCostTests : DatabaseTest
         await TimeAsync("series.ledger+accounts.month", (r, ct) =>
             r.ReturnsSeriesAsync(ledger.LedgerId, null, true, from, to, ReportTimeBucket.Month, Today, ct));
         await TimeAsync("series.account.month", (r, ct) =>
-            r.ReturnsSeriesAsync(ledger.LedgerId, brokerage, false, from, to, ReportTimeBucket.Month, Today, ct));
+            r.ReturnsSeriesAsync(ledger.LedgerId, [brokerage], false, from, to, ReportTimeBucket.Month, Today, ct));
         await TimeAsync("returns.ledger", (r, ct) =>
             r.ReturnsAsync(ledger.LedgerId, null, from, null, Today, ct));
         var snapshot = await TimeAsync("holdings.ledger", (r, ct) =>
@@ -128,7 +128,7 @@ public sealed class InvestmentConversionCostTests : DatabaseTest
         await TimeAsync("holdings.ledger.past", (r, ct) =>
             r.HoldingsSnapshotAsync(ledger.LedgerId, null, new DateTime(2020, 6, 30, 23, 59, 59, DateTimeKind.Utc), ct));
         await TimeAsync("holdings.account", (r, ct) =>
-            r.HoldingsSnapshotAsync(ledger.LedgerId, brokerage, null, ct));
+            r.HoldingsSnapshotAsync(ledger.LedgerId, [brokerage], null, ct));
 
         _output.WriteLine(
             $"investment-conversion {shape} {(converted ? "converted" : "identity")}: {string.Join("; ", figures)} (median of 3, warm)");

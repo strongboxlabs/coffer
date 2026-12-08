@@ -8,6 +8,8 @@ import { formatLedgerDateCompact } from '@/lib/dates';
 import { formatCurrency } from '@/lib/money';
 import type { AllocationDimension, ReturnsResult } from '@/lib/types';
 
+import { bucketLabel, GROUPING_OF_DIMENSION } from '../../reports/allocation/allocationLabels';
+import { largestPercent, rankedBuckets } from '../../reports/allocation/allocationModel';
 import { useHome, useWidgetFrame } from '../homeContext';
 import { Money, NoRate } from '../Money';
 import { useOverview, useRailAccounts } from '../queries';
@@ -196,9 +198,11 @@ function RateRow({ label, rate, reason, result, covered }: {
 
 function Allocation({ dimension }: { dimension: AllocationDimension }) {
     const home = useHome();
+    // The stored setting keeps its own spelling; the request names the report's grouping.
+    const grouping = GROUPING_OF_DIMENSION[dimension] ?? 'AssetClass';
     const allocation = useQuery({
-        queryKey: ['home', home.ledgerId, 'allocation', dimension, home.today],
-        queryFn: () => fetchAllocation(home.ledgerId, dimension),
+        queryKey: ['home', home.ledgerId, 'allocation', grouping, home.today],
+        queryFn: () => fetchAllocation(home.ledgerId, grouping),
     });
     const securities = useQuery({ queryKey: ['securities', home.ledgerId], queryFn: () => fetchSecurities(home.ledgerId) });
     if (allocation.isError) return <WidgetError what="allocation" error={allocation.error} onRetry={() => void allocation.refetch()} />;
@@ -209,12 +213,11 @@ function Allocation({ dimension }: { dimension: AllocationDimension }) {
     // bar; the buckets are still named, so what is held stays readable.
     const held = (securities.data ?? []).filter((s) => s.totalQuantity !== 0 && s.latestPriceAsOf !== null);
     const oldest = held.length === 0 ? null : held.map((s) => s.latestPriceAsOf!).sort()[0]!;
-    // Valued buckets by value, then the ones with no value.
-    const buckets = [...a.buckets].sort((x, y) =>
-        x.marketValue === null ? (y.marketValue === null ? 0 : 1)
-            : y.marketValue === null ? -1
-                : y.marketValue - x.marketValue);
-    const top = buckets[0]?.percent ?? 0;
+    // The report's order and scale (rankedBuckets, largestPercent): the server ranks the
+    // buckets by what they are worth together, since an account bucket's value is in its
+    // own currency, and a bar is its share over the largest share.
+    const buckets = rankedBuckets(a);
+    const top = largestPercent(buckets);
 
     return (
         <div className="space-y-1 border-t border-border/60 pt-2">
@@ -224,8 +227,8 @@ function Allocation({ dimension }: { dimension: AllocationDimension }) {
             </div>
             <ul className="space-y-1">
                 {buckets.map((bk) => (
-                    <li key={bk.bucket} className="flex items-center gap-2 text-xs" title={bk.marketValue === null ? undefined : formatCurrency(bk.marketValue, bk.currencyCode)}>
-                        <span className="w-fixed-96px shrink-0 truncate">{humanize(bk.bucket)}</span>
+                    <li key={bk.bucketId ?? bk.bucket}className="flex items-center gap-2 text-xs" title={bk.marketValue === null ? undefined : formatCurrency(bk.marketValue, bk.currencyCode)}>
+                        <span className="w-fixed-96px shrink-0 truncate">{bucketLabel(grouping, bk.bucket)}</span>
                         <span aria-hidden className="relative h-fixed-8px min-w-0 flex-1 rounded-sm bg-surface-hover">
                             {bk.percent === null ? null : (
                                 <span className="absolute inset-y-0 left-0 rounded-sm bg-accent" style={{ width: `${top !== null && top > 0 ? (bk.percent / top) * 100 : 0}%` }} />
@@ -250,10 +253,4 @@ function Allocation({ dimension }: { dimension: AllocationDimension }) {
             ) : null}
         </div>
     );
-}
-
-/** `multi_asset` → `Multi asset`. */
-function humanize(bucket: string): string {
-    const s = bucket.replace(/_/g, ' ');
-    return s.charAt(0).toUpperCase() + s.slice(1);
 }

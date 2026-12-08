@@ -3,6 +3,7 @@ using Npgsql;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Quotes;
 
 namespace Coffer.Api.Db.Repositories;
@@ -76,6 +77,7 @@ public sealed class SecuritiesRepository
                 AssetClass  = s.AssetClass,
                 Exchange    = s.Exchange,
                 IsActive    = s.IsActive,
+                ShareDecimals = s.ShareDecimals,
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -117,7 +119,8 @@ public sealed class SecuritiesRepository
                     quantityBySecurity.GetValueOrDefault(r.Id),
                     price?.Price, price?.PriceDate,
                     PriceCurrencyCode: priceCurrency.GetValueOrDefault(r.Id)
-                        ?? (holders.TryGetValue(r.Id, out var holding) ? holding.Code : ledgerCurrency));
+                        ?? (holders.TryGetValue(r.Id, out var holding) ? holding.Code : ledgerCurrency),
+                    ShareDecimals: r.ShareDecimals);
             })
             .ToList();
     }
@@ -242,6 +245,20 @@ public sealed class SecuritiesRepository
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        // Whether the dust rule of Check consistency judges any of this security's trades
+        // at its share_decimals (ADR-0120, ADR-0084 D7): a trade leg of a live row (not
+        // hidden, merged away or a reminder's template, as live_txn_headers and the rule
+        // read it) on a Moneydance-import header.
+        var hasImportedTrades = await (
+                from l in _db.TxnLegs.AsNoTracking()
+                join h in _db.TxnHeaders.AsNoTracking() on l.HeaderId equals h.Id
+                where l.SecurityId == securityId && l.Quantity != null
+                      && h.ImportSource == "moneydance_export"
+                      && !h.IsHidden && h.IsMergedInto == null && !h.IsRecurringTemplate
+                select l.Id)
+            .AnyAsync(cancellationToken)
+            .ConfigureAwait(false);
+
         return new SecurityDetailDto(
             Id: s.Id,
             Ticker: s.Ticker,
@@ -276,7 +293,9 @@ public sealed class SecuritiesRepository
             MarketValueRateUnavailable: marketValue.Unavailable,
             UnrealizedGain: unrealizedGain,
             UnrealizedGainCurrencyCode: reporting,
-            UnrealizedGainRateUnavailable: gainUnavailable);
+            UnrealizedGainRateUnavailable: gainUnavailable,
+            ShareDecimals: s.ShareDecimals,
+            HasMoneydanceImportedTrades: hasImportedTrades);
     }
 
     /// <summary>Cursor-paginated transactions touching this security.
@@ -740,6 +759,52 @@ public sealed class SecuritiesRepository
         Guid securityId,
         Guid priceId,
         PatchSecurityPriceRequest request,
+        CancellationToken cancellationToken = default) =>
+        (await PatchPriceDetailedAsync(
+            ledgerId, securityId, priceId, request, PriceClear.None, dryRun: false, cancellationToken)
+            .ConfigureAwait(false)).Kind;
+
+    /// <summary>Fields a patch can blank. A null in the request means "leave it", so
+    /// clearing needs its own say.</summary>
+    [Flags]
+    public enum PriceClear { None = 0, High = 1, Low = 2, Volume = 4 }
+
+    /// <summary>A price point as a patch or delete saw it. <paramref name="TradeBacked"/>:
+    /// a trade-source price that a trade currently derives — deleting it lasts only until
+    /// that trade is edited or the prices are re-seeded (ADR-0084).</summary>
+    public sealed record PriceSnapshot(
+        DateOnly PriceDate, decimal Price, string CurrencyCode,
+        decimal? High, decimal? Low, long? Volume, string Source, bool TradeBacked);
+
+    public sealed record PatchPriceOutcome(
+        PatchPriceResult Kind, PriceSnapshot? Before, PriceSnapshot? After);
+
+    private static PriceSnapshot Snapshot(SecurityPriceRow r, bool tradeBacked) =>
+        new(r.PriceDate, r.Price, r.CurrencyCode, r.High, r.Low, r.Volume, r.Source, tradeBacked);
+
+    private async Task<bool> IsTradeBackedAsync(
+        Guid ledgerId, Guid securityId, string source, DateOnly date, CancellationToken ct)
+    {
+        if (source != PriceSource.Trade) return false;
+        var unbacked = await _db.UnbackedPriceDates(ledgerId, securityId)
+            .AsNoTracking()
+            .AnyAsync(d => d.PriceDate == date, ct)
+            .ConfigureAwait(false);
+        return !unbacked;
+    }
+
+    /// <summary>
+    /// The patch behind <see cref="PatchPriceAsync"/>, with the row as it was and as it
+    /// would be. <paramref name="dryRun"/> runs every check the write runs (including the
+    /// date collision) and writes nothing.
+    /// </summary>
+    public async Task<PatchPriceOutcome> PatchPriceDetailedAsync(
+        Guid ledgerId,
+        Guid securityId,
+        Guid priceId,
+        PatchSecurityPriceRequest request,
+        PriceClear clear,
+        bool dryRun,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -751,11 +816,21 @@ public sealed class SecuritiesRepository
                 && p.LedgerId == ledgerId)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (row is null) return PatchPriceResult.PriceNotInSecurity;
+        if (row is null) return new(PatchPriceResult.PriceNotInSecurity, null, null);
+
+        var before = Snapshot(row, await IsTradeBackedAsync(
+            ledgerId, securityId, row.Source, row.PriceDate, cancellationToken).ConfigureAwait(false));
+
+        // A refusal or a preview must leave nothing tracked behind it.
+        PatchPriceOutcome Refuse(PatchPriceResult kind)
+        {
+            _db.Entry(row).State = EntityState.Detached;
+            return new(kind, before, null);
+        }
 
         if (request.Price is { } price)
         {
-            if (price <= 0m) return PatchPriceResult.PriceRequired;
+            if (price <= 0m) return Refuse(PatchPriceResult.PriceRequired);
             row.Price = price;
         }
         if (request.PriceDate is { } priceDate)
@@ -765,19 +840,34 @@ public sealed class SecuritiesRepository
         if (!string.IsNullOrWhiteSpace(request.CurrencyCode))
         {
             if (!CurrencyCodes.TryNormalize(request.CurrencyCode, out var currency))
-                return PatchPriceResult.CurrencyInvalid;
+                return Refuse(PatchPriceResult.CurrencyInvalid);
             row.CurrencyCode = currency;
         }
         if (request.High is { } high) row.High = high;
         if (request.Low is { } low)   row.Low  = low;
         if (request.Volume is { } volume) row.Volume = volume;
+        if (clear.HasFlag(PriceClear.High)) row.High = null;
+        if (clear.HasFlag(PriceClear.Low)) row.Low = null;
+        if (clear.HasFlag(PriceClear.Volume)) row.Volume = null;
 
         // A hand-edit makes the row manual-owned (ADR-0054 D2) — now
         // protected from automated fetch overwrites.
         row.Source = PriceSource.Manual;
 
         if (HighLowInvalid(row.High, row.Low))
-            return PatchPriceResult.HighLowInvalid;
+            return Refuse(PatchPriceResult.HighLowInvalid);
+
+        var after = Snapshot(row, tradeBacked: false);
+
+        if (dryRun)
+        {
+            var taken = row.PriceDate != before.PriceDate
+                && await _db.SecurityPrices.AnyAsync(
+                    p => p.SecurityId == securityId && p.PriceDate == row.PriceDate && p.Id != priceId,
+                    cancellationToken).ConfigureAwait(false);
+            _db.Entry(row).State = EntityState.Detached;
+            return new(taken ? PatchPriceResult.DateConflict : PatchPriceResult.Ok, before, taken ? null : after);
+        }
 
         try
         {
@@ -785,9 +875,9 @@ public sealed class SecuritiesRepository
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex, out _))
         {
-            return PatchPriceResult.DateConflict;
+            return Refuse(PatchPriceResult.DateConflict);
         }
-        return PatchPriceResult.Ok;
+        return new(PatchPriceResult.Ok, before, after);
     }
 
     public enum DeletePriceResult { Ok, NotInSecurity }
@@ -807,6 +897,91 @@ public sealed class SecuritiesRepository
         return deleted > 0 ? DeletePriceResult.Ok : DeletePriceResult.NotInSecurity;
     }
 
+    /// <summary>The price point as a delete would find it, or null when it is not this
+    /// security's in this ledger.</summary>
+    public async Task<PriceSnapshot?> GetPriceSnapshotAsync(
+        Guid ledgerId, Guid securityId, Guid priceId, CancellationToken cancellationToken = default)
+    {
+        var row = await _db.SecurityPrices.AsNoTracking()
+            .Where(p => p.Id == priceId && p.SecurityId == securityId && p.LedgerId == ledgerId)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (row is null) return null;
+        return Snapshot(row, await IsTradeBackedAsync(
+            ledgerId, securityId, row.Source, row.PriceDate, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>One price a range delete matched.</summary>
+    public sealed record PriceRangeRow(
+        Guid Id, DateOnly PriceDate, decimal Price, string CurrencyCode, string Source, bool TradeBacked);
+
+    /// <summary>The outcome of <see cref="DeletePricesAsync"/>: the rows matched (all
+    /// of them, written or previewed) and how many were deleted.</summary>
+    public sealed record DeletePricesOutcome(
+        string? Error, IReadOnlyList<PriceRangeRow> Rows, int Deleted);
+
+    public const int DeletePricesCap = 1000;
+
+    /// <summary>
+    /// Delete a security's prices over a date window and/or from one source (ADR-0070).
+    /// <paramref name="from"/> is inclusive, <paramref name="toExclusive"/> exclusive.
+    /// At least one filter is required, so the call can never mean "everything". More than
+    /// <see cref="DeletePricesCap"/> matches is refused whole, written or previewed.
+    /// </summary>
+    public async Task<DeletePricesOutcome> DeletePricesAsync(
+        Guid ledgerId,
+        Guid securityId,
+        DateOnly? from,
+        DateOnly? toExclusive,
+        string? source,
+        bool dryRun,
+        CancellationToken cancellationToken = default)
+    {
+        static DeletePricesOutcome Fail(string error) => new(error, [], 0);
+
+        if (from is null && toExclusive is null && source is null) return Fail("filter-required");
+        if (from is { } f0 && toExclusive is { } t0 && t0 <= f0) return Fail("range-invalid");
+        if (source is not null && source is not (PriceSource.Import or PriceSource.Fetch
+                or PriceSource.Manual or PriceSource.Simplefin or PriceSource.Trade))
+            return Fail("price-source-invalid");
+
+        if (!await _db.Securities.AnyAsync(
+                s => s.Id == securityId && s.LedgerId == ledgerId, cancellationToken).ConfigureAwait(false))
+            return Fail("security-not-in-ledger");
+
+        var q = _db.SecurityPrices.AsNoTracking()
+            .Where(p => p.LedgerId == ledgerId && p.SecurityId == securityId);
+        if (from is { } f) q = q.Where(p => p.PriceDate >= f);
+        if (toExclusive is { } t) q = q.Where(p => p.PriceDate < t);
+        if (source is not null) q = q.Where(p => p.Source == source);
+
+        var matched = await q.OrderBy(p => p.PriceDate)
+            .Take(DeletePricesCap + 1)
+            .Select(p => new { p.Id, p.PriceDate, p.Price, p.CurrencyCode, p.Source })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (matched.Count > DeletePricesCap) return Fail("too-many-prices");
+
+        var unbacked = matched.Any(m => m.Source == PriceSource.Trade)
+            ? (await _db.UnbackedPriceDates(ledgerId, securityId).AsNoTracking()
+                    .ToListAsync(cancellationToken).ConfigureAwait(false))
+                .Select(d => d.PriceDate).ToHashSet()
+            : [];
+        var rows = matched
+            .Select(m => new PriceRangeRow(
+                m.Id, m.PriceDate, m.Price, m.CurrencyCode, m.Source,
+                TradeBacked: m.Source == PriceSource.Trade && !unbacked.Contains(m.PriceDate)))
+            .ToList();
+        if (dryRun || rows.Count == 0) return new(null, rows, 0);
+
+        var ids = rows.Select(r => r.Id).ToList();
+        var deleted = await _db.SecurityPrices
+            .Where(p => p.LedgerId == ledgerId && p.SecurityId == securityId && ids.Contains(p.Id))
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return new(null, rows, deleted);
+    }
+
     private sealed record SecuritySnapshot(Guid Id, Guid LedgerId);
 
     /// <summary>High &lt; Low is the only structural inconsistency we
@@ -816,7 +991,11 @@ public sealed class SecuritiesRepository
     private static bool HighLowInvalid(decimal? high, decimal? low) =>
         high is { } h && low is { } l && h < l;
 
-    public enum CreateResult { Ok, NameRequired, AssetClassInvalid, DuplicateTicker, DuplicateCusip, NotPublicNeedsSymbol }
+    /// <summary>The range the <c>securities_share_decimals_check</c> constraint holds
+    /// (migration 050): a share count is stored to twelve places.</summary>
+    private static bool ValidShareDecimals(int places) => places is >= 0 and <= 12;
+
+    public enum CreateResult { Ok, NameRequired, AssetClassInvalid, DuplicateTicker, DuplicateCusip, NotPublicNeedsSymbol, ShareDecimalsInvalid }
     public sealed record CreateOutcome(CreateResult Kind, Guid? SecurityId);
 
     public async Task<CreateOutcome> CreateAsync(
@@ -842,6 +1021,9 @@ public sealed class SecuritiesRepository
 
         if (assetClass is not null && !ValidAssetClasses.Contains(assetClass))
             return new CreateOutcome(CreateResult.AssetClassInvalid, null);
+
+        if (!ValidShareDecimals(request.ShareDecimals))
+            return new CreateOutcome(CreateResult.ShareDecimalsInvalid, null);
 
         // Soft check inside the same transaction the INSERT runs in.
         // The DB partial-unique indexes (migration 048) are the final
@@ -877,7 +1059,7 @@ public sealed class SecuritiesRepository
             QuoteSymbol = quoteSymbol,
             AutoPrice = request.AutoPrice,
             QuoteSymbolPublic = request.QuoteSymbolPublic,
-            ShareDecimals = 4,
+            ShareDecimals = request.ShareDecimals,
         };
 
         _db.Securities.Add(row);
@@ -907,7 +1089,7 @@ public sealed class SecuritiesRepository
         constraint is "uq_securities_ticker_per_ledger"
                    or "uq_securities_cusip_per_ledger";
 
-    public enum PatchResult { Ok, NotInLedger, NameRequired, AssetClassInvalid, DuplicateTicker, DuplicateCusip, NotPublicNeedsSymbol }
+    public enum PatchResult { Ok, NotInLedger, NameRequired, AssetClassInvalid, DuplicateTicker, DuplicateCusip, NotPublicNeedsSymbol, ShareDecimalsInvalid }
 
     public async Task<PatchResult> PatchAsync(
         Guid ledgerId,
@@ -997,6 +1179,13 @@ public sealed class SecuritiesRepository
         if (request.QuoteSymbolPublic is { } quoteSymbolPublic)
         {
             row.QuoteSymbolPublic = quoteSymbolPublic;
+        }
+        // ADR-0120: the places a typed share count may carry. Lowering it rewrites no
+        // stored trade; the dust rule of Check consistency reads the current value.
+        if (request.ShareDecimals is { } shareDecimals)
+        {
+            if (!ValidShareDecimals(shareDecimals)) return PatchResult.ShareDecimalsInvalid;
+            row.ShareDecimals = shareDecimals;
         }
         // ADR-0054 D2: a non-public quote symbol requires a quote symbol — a bare
         // ticker is always public (mirrors the mig-156 CHECK; clean 422 vs a 500).
@@ -1117,7 +1306,8 @@ public sealed class SecuritiesRepository
     /// Merge duplicate/alias security <paramref name="sourceId"/> into
     /// <paramref name="targetId"/> (ADR-0068). Repoints every reference that points AT
     /// the security — investment <c>txn_legs</c>, <c>realized_gains</c>,
-    /// <c>provider_security_mappings</c> — to the keeper, rebuilds holdings + lots for
+    /// <c>provider_security_mappings</c>, and every member's saved reports' security filters
+    /// (migration 308) — to the keeper, rebuilds holdings + lots for
     /// both securities on every account holding the source or carrying its shares on a
     /// transaction's line (source empties, target absorbs the moved legs), re-derives the
     /// keeper's trade price on every day a moved execution prices
@@ -1188,6 +1378,22 @@ public sealed class SecuritiesRepository
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        // The source's lots and the keeper's run through one walk from now on, and the
+        // keeper's splits reach the source's lots: every position of either on those
+        // accounts changes from its start, so every transfer of either out of them, and down
+        // the chains their arrivals start, is re-planned after the merge (ADR-0119 D13).
+        var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                await WalkPlaces.OfPositionsFromStartAsync(_db, ledgerId, accounts, [sourceId, targetId], cancellationToken)
+                    .ConfigureAwait(false),
+                null, null, cancellationToken)
+            .ConfigureAwait(false);
+
+        // Shares and basis of the source fold into the keeper per account and day; no cash
+        // moves (ADR-0119).
+        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.MergeSecurities,
+                BalanceEffect.RepointSecurity(sourceId, targetId) + later.Effect, cancellationToken)
+            .ConfigureAwait(false);
+
         await _db.TxnLegs.Where(l => l.LedgerId == ledgerId && l.SecurityId == sourceId)
             .ExecuteUpdateAsync(s => s.SetProperty(l => l.SecurityId, (Guid?)targetId), cancellationToken)
             .ConfigureAwait(false);
@@ -1201,6 +1407,16 @@ public sealed class SecuritiesRepository
         await _db.ProviderSecurityMappings.Where(m => m.LedgerId == ledgerId && m.SecurityId == sourceId)
             .ExecuteUpdateAsync(s => s.SetProperty(m => m.SecurityId, targetId), cancellationToken)
             .ConfigureAwait(false);
+
+        // Saved reports filtering on the source, every member's, now filter on the target
+        // (migration 308, ADR-0118): the merge moves the source's lines, lots and sales to
+        // the target, so the target's filter covers what the source's did, and the
+        // deactivated source would match nothing. Saved-report writes are owner-only under
+        // RLS, so this goes through the privileged function, which checks the caller's
+        // owner/editor grant itself, as the category merge's does; inside this transaction,
+        // so a failed merge leaves the reports as they were.
+        _ = await _db.SavedReportsRepointSecurity(ledgerId, sourceId, targetId)
+            .SingleAsync(cancellationToken).ConfigureAwait(false);
 
         // Rebuild holdings + lots for both securities on every account holding the source or
         // carrying its shares on a line (SourceReferencesAsync): the source empties, the
@@ -1223,6 +1439,10 @@ public sealed class SecuritiesRepository
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, false), cancellationToken)
             .ConfigureAwait(false);
 
+        if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+            throw LaterTransfers.Refused(refused);
+
+        await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(MergeSecuritiesResult.Ok, legCount, accounts.Count);
     }
@@ -1285,5 +1505,6 @@ public sealed class SecuritiesRepository
         public string? AssetClass { get; init; }
         public string? Exchange { get; init; }
         public bool IsActive { get; init; }
+        public int ShareDecimals { get; init; }
     }
 }

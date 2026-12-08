@@ -124,8 +124,8 @@ internal static class DemoSeedContent
     /// <remarks>
     /// Each question is a <see cref="ReportSpec"/>, so the compiler checks its types; the
     /// step writes it in the shape Reports saves (<see cref="SavedReportSpecJson"/>) and
-    /// reads it back before writing. A report spec has no category filter, so the spending
-    /// report covers every expense category, rolled up, with its largest drawn.
+    /// reads it back before writing. None is filtered: the spending report covers every
+    /// expense category, rolled up, with its largest drawn.
     /// </remarks>
     internal static IReadOnlyList<DemoSavedReport> SavedReports(Guid ledgerId) =>
     [
@@ -171,10 +171,17 @@ internal static class DemoSeedContent
 
     /// <summary>
     /// A saved report's spec in the shape Reports saves it, the SPA's <c>ReportSpec</c>:
-    /// the summary parameters under their query names, which the summary endpoint reads
-    /// (<c>ReportsEndpoints.ReadSummarySpec</c>), each written only when Reports would
-    /// send it, plus the drawing choices, which only the SPA reads.
+    /// the summary parameters under their query names, which the one spec reader reads
+    /// (<c>ReportsEndpoints.ReadSpec</c>), plus the drawing choices, which only the SPA
+    /// reads.
     /// </summary>
+    /// <remarks>
+    /// The question's shape (measure, grouping, period, range mode and the window's
+    /// alignment) is written whatever its value, so it never rests on what a reader fills
+    /// in for a missing key: the reader aligns a window that does not say, the C# spec
+    /// does not. A filter, a comparison or the tax-date basis is written only when the
+    /// spec has one, as an absent one means none to every reader.
+    /// </remarks>
     internal static string SavedReportSpecJson(DemoSavedReport report)
     {
         ArgumentNullException.ThrowIfNull(report);
@@ -185,25 +192,42 @@ internal static class DemoSeedContent
             ["groupBy"] = spec.GroupBy.ToString(),
             ["bucket"] = spec.TimeBucket.ToString(),
             ["dateMode"] = spec.DateMode.ToString(),
+            ["windowAlign"] = spec.WindowAlignToPeriod,
         };
         if (spec.DateMode == ReportDateMode.Sliding)
         {
             if (spec.WindowCount is { } count) json["windowCount"] = count;
             json["windowUnit"] = spec.WindowUnit.ToString();
-            if (spec.WindowAlignToPeriod) json["windowAlign"] = true;
+            if (spec.WindowComplete) json["windowComplete"] = true;
         }
         else
         {
             if (spec.FromUtc is { } from) json["from"] = Instant(from);
             if (spec.ToUtc is { } to) json["to"] = Instant(to);
         }
-        if (spec.TagId is { } tag) json["tagId"] = tag.ToString();
         if (spec.Rollup) json["rollup"] = true;
         if (spec.TopN is { } topN) json["topN"] = topN;
+        if (spec.DateBasis != ReportDateBasis.Posted) json["dateBasis"] = spec.DateBasis.ToString();
+        if (spec.Compare is { } compare) json["compare"] = compare.ToString();
+        if (spec.AccountIds is { Count: > 0 } accounts) json["accountIds"] = Strings(accounts.Select(Id));
+        if (spec.CategoryIds is { Count: > 0 } categories) json["categoryIds"] = Strings(categories.Select(Id));
+        if (spec.Payees is { Count: > 0 } payees) json["payees"] = Strings(payees);
+        if (spec.NoPayee) json["noPayee"] = true;
+        if (spec.TagIds is { Count: > 0 } tags) json["tagIds"] = Strings(tags.Select(Id));
+        if (spec.Untagged) json["untagged"] = true;
+        if (spec.MinAmount is { } min) json["minAmount"] = min;
+        if (spec.MaxAmount is { } max) json["maxAmount"] = max;
+        if (spec.Text is { } text) json["text"] = text;
+        if (spec.Cleared is { } cleared) json["cleared"] = cleared.ToString();
         json["view"] = report.View;
         if (report.ChartStack is { } stack) json["chartStack"] = stack;
         return json.ToJsonString();
     }
+
+    private static JsonArray Strings(IEnumerable<string> values) =>
+        new(values.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray());
+
+    private static string Id(Guid id) => id.ToString();
 
     private static string Instant(DateTime at) =>
         DateTime.SpecifyKind(at, DateTimeKind.Utc).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);

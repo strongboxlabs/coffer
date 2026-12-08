@@ -47,4 +47,40 @@ public sealed class BoundaryFixtureTests
             Assert.Equal(decimal.Round(c.Quantity * c.SellPrice, Boundary.MoneyScale), c.Proceeds);
         }
     }
+
+    /// <summary>
+    /// The transfer shapes reach the double failures they are there for, as the SPA's
+    /// fixture does (<c>lib/decimal.test.ts</c>): the production shape's counts, summed as
+    /// doubles, miss their decimal sum; the exact cover's sum exactly, yet subtracted one by
+    /// one as doubles leave a residue above zero. Every shape's counts sum to its shares,
+    /// and the currency shapes are the same lots in JPY and KWD.
+    /// </summary>
+    [Fact]
+    public void The_transfer_shapes_reach_the_double_failures_they_are_named_for()
+    {
+        static double DoubleSum(TransferShapes.Shape s) => s.Lots.Sum(l => (double)l.Quantity);
+        static double DoubleResidue(TransferShapes.Shape s)
+        {
+            var remaining = (double)s.Shares;
+            foreach (var (q, _) in s.Lots)
+            {
+                if (remaining <= 0) break;
+                remaining -= Math.Min(remaining, (double)q);
+            }
+            return remaining;
+        }
+
+        Assert.All(TransferShapes.All, s => Assert.Equal(s.Shares, s.Lots.Sum(l => l.Quantity)));
+        Assert.NotEqual((double)TransferShapes.Production99.Shares, DoubleSum(TransferShapes.Production99));
+
+        var cover = TransferShapes.ExactCover11;
+        Assert.Equal(11, cover.Lots.Count);
+        Assert.Equal(34183.166m, cover.Shares);
+        Assert.Equal((double)cover.Shares, DoubleSum(cover));
+        Assert.InRange(DoubleResidue(cover), 1e-12, 1e-11);
+
+        Assert.Equal(["JPY", "JPY", "KWD", "KWD"], TransferShapes.CurrencyShapes.Select(s => s.Currency).Order());
+        Assert.All(TransferShapes.CurrencyShapes, s => Assert.Contains(
+            new[] { TransferShapes.Production99.Lots, cover.Lots }, lots => lots.SequenceEqual(s.Lots)));
+    }
 }

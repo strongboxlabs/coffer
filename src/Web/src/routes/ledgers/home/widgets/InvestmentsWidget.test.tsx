@@ -115,7 +115,7 @@ describe('Investments: currency', () => {
             overview: { currencyCode: 'EUR' }, portfolio: { currencyCode: 'EUR' },
             returns: { gain: 50, currencyCode: 'EUR' },
             allocation: {
-                buckets: [{ bucket: 'us_equity', marketValue: 1_000, percent: 100, currencyCode: 'EUR', rateUnavailable: [] }],
+                buckets: [{ bucket: 'us_equity', bucketId: null, marketValue: 1_000, percent: 100, currencyCode: 'EUR', rateUnavailable: [] }],
                 excludedBrokerageCash: 25, currencyCode: 'EUR',
             },
         });
@@ -143,7 +143,7 @@ describe('Investments: currency', () => {
                 moneyWeightedReturn: null, moneyWeightedUnavailableReason: SERVER_RATE_REASON,
             },
             allocation: {
-                buckets: [{ bucket: 'us_equity', marketValue: null, percent: null, currencyCode: 'USD', rateUnavailable: [missing] }],
+                buckets: [{ bucket: 'us_equity', bucketId: null, marketValue: null, percent: null, currencyCode: 'USD', rateUnavailable: [missing] }],
                 totalMarketValue: null, excludedBrokerageCash: null, rateUnavailable: [missing],
             },
         });
@@ -220,5 +220,55 @@ describe('Investments: a residue smaller than the printed figure', () => {
         renderHome();
 
         expect(within(await figure('Unrealized gain')).getByText('(-0.01%)')).toBeInTheDocument();
+    });
+});
+
+describe('Investments: the allocation', () => {
+    it('asks the allocation by the report\'s grouping name, as of today', async () => {
+        const s = stub();
+        renderHome();
+
+        expect(await within(await panel()).findByText('Us equity')).toBeInTheDocument();
+        const asked = s.callsTo('GET', /\/reports\/allocation$/).at(-1)!.search;
+        expect(asked.get('grouping')).toBe('AssetClass');
+        expect(asked.has('dimension')).toBe(false);
+        expect(asked.get('today')).toBe('2026-03-12');
+    });
+
+    it.each([
+        ['region', 'Region'], ['vehicle', 'Vehicle'], ['account', 'Account'],
+    ])('asks the %s setting as grouping=%s, and names an account bucket as it is named', async (setting, grouping) => {
+        const s = stub({
+            prefs: layoutWith({ investments: { settings: { allocation: setting } } }),
+            allocation: { buckets: [{ bucket: 'my_brokerage', bucketId: null, marketValue: 1_000, percent: 100, currencyCode: 'USD', rateUnavailable: [] }] },
+        });
+        renderHome();
+
+        const p = await panel();
+        expect(await within(p).findByText(setting === 'account' ? 'my_brokerage' : 'My brokerage')).toBeInTheDocument();
+        expect(s.callsTo('GET', /\/reports\/allocation$/).at(-1)!.search.get('grouping')).toBe(grouping);
+    });
+
+    it('keeps the server\'s order across currencies, and scales every bar to the largest share', async () => {
+        // By account each brokerage's value is its own currency's; the server ranks the rows
+        // by what they are worth together. The yen brokerage's own figure is the larger.
+        stub({
+            prefs: layoutWith({ investments: { settings: { allocation: 'account' } } }),
+            allocation: {
+                buckets: [
+                    { bucket: 'Brokerage A', bucketId: 'acct-brokerage', marketValue: 500_000, percent: 88.2, currencyCode: 'USD', rateUnavailable: [] },
+                    { bucket: 'Yen Brokerage', bucketId: 'acct-yen', marketValue: 10_000_000, percent: 11.8, currencyCode: 'JPY', rateUnavailable: [] },
+                ],
+            },
+        });
+        renderHome();
+
+        const p = await panel();
+        await within(p).findByText('Yen Brokerage');
+        const rows = within(p).getAllByRole('listitem');
+        expect(rows.map((r) => r.querySelector('span')?.textContent)).toEqual(['Brokerage A', 'Yen Brokerage']);
+        const widths = rows.map((r) => parseFloat((r.querySelector('.bg-accent') as HTMLElement).style.width));
+        expect(widths[0]).toBe(100);
+        expect(widths[1]).toBeCloseTo((11.8 / 88.2) * 100, 2);
     });
 });

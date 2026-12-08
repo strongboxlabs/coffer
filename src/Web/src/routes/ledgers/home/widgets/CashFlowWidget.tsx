@@ -111,6 +111,9 @@ const allValued = (xs: readonly (number | null)[]): xs is number[] => xs.every((
 function CashFlowChart({ result, thisMonth }: { result: ReportResult; thisMonth: string }) {
     const home = useHome();
     const periods = result.periodTotals.map((p) => p.period);
+    // The server fills every month of a bounded window, so this is a window with none:
+    // nothing to draw, and no first or last month to name under the axis.
+    if (periods.length === 0) return <p className="text-sm text-text-muted">No months to chart in this window.</p>;
     const currency = result.currencyCode;
     const income = periods.map((p) => cell(result, p, 'income'));
     const expense = periods.map((p) => cell(result, p, 'expense'));

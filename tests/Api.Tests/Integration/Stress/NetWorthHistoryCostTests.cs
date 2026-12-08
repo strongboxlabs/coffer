@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http.Json;
 
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 
 using Xunit.Abstractions;
@@ -122,18 +124,34 @@ public sealed class NetWorthHistoryCostTests : DatabaseTest
     /// What the home screen's net-worth reads cost: the overview with and without a
     /// <c>since</c> comparison, and the thirteen-point series its net-worth widget asks
     /// for, at four times the default bank volume, at that volume with the quiet accounts
-    /// a long-lived ledger gathers (<see cref="LongLivedAccounts"/>), and at the deep
-    /// investment shape.
+    /// a long-lived ledger gathers (<see cref="LongLivedAccounts"/>), the same with every
+    /// opening balance dated, and at the deep investment shape.
     /// </summary>
     /// <remarks>
-    /// Run with the session's <c>statement_timeout</c> at the API's command timeout, so
+    /// <para>Run with the session's <c>statement_timeout</c> at the API's command timeout, so
     /// a read that would time out in the app fails here rather than finishing slowly.
     /// The agreement checks hold on any hardware: the comparison equals the series'
-    /// point at the month-end, and the series' last point equals the overview.
+    /// point at the month-end, and the series' last point equals the overview.</para>
+    /// <para><c>4x-funded</c> is <c>4x-long-lived</c> with a start date on every account
+    /// that has an opening balance, set through the account editor's PATCH, as an account
+    /// created through the form carries one: the busy seeded banks from the first day of
+    /// their stream, the quiet ones years later. Each is then a funded opening balance, and
+    /// the overview's comparison and the series read when it arrives
+    /// (<see cref="OpeningBalanceArrival"/>), whose statement reads every leg of the
+    /// accounts it is given (<see cref="NeededFxPairs.FirstLivePostingInstantByAccountAsync"/>).
+    /// The arrivals are also timed on their own: bounded by the comparison's month-end, as
+    /// the home screen asks, and exact for every funded account, which reads them all.</para>
+    /// <para>Measured with every arrival read exact, as first written, the same harness
+    /// printed overview+since 1344 ms and the series 1376 ms, the arrivals 648 ms of each,
+    /// over 27 funded accounts holding about half of the ledger's legs. Bounded by the
+    /// earliest instant asked, which every one of those start dates precedes: overview+since
+    /// 768 ms, the series 789 ms, the arrivals at the month-end no statement, and every
+    /// arrival exact still 613 ms.</para>
     /// </remarks>
     [Theory]
     [InlineData("4x-default")]
     [InlineData("4x-long-lived")]
+    [InlineData("4x-funded")]
     [InlineData("deep")]
     public async Task The_home_screen_net_worth_reads_print_their_cost(string shape)
     {
@@ -142,7 +160,8 @@ public sealed class NetWorthHistoryCostTests : DatabaseTest
             : StressLedger.Scale.Default with { BankTxns = StressLedger.Scale.Default.BankTxns * 4 };
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var seeded = await StressLedger.SeedAsync(Db, ledger, scale);
-        if (shape == "4x-long-lived") await LongLivedAccounts.AddAsync(ledger);
+        if (shape is "4x-long-lived" or "4x-funded") await LongLivedAccounts.AddAsync(ledger);
+        if (shape == "4x-funded") await DateEveryOpeningBalanceAsync(ledger);
 
         await using var db = Db.NewDbContext();
         await db.Database.OpenConnectionAsync();
@@ -181,11 +200,84 @@ public sealed class NetWorthHistoryCostTests : DatabaseTest
         _output.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"home-load {shape}: seed {seeded.TotalSeconds:F1}s; overview {plainMs:F0} ms; overview+since {sinceMs:F0} ms; net-worth series ({series.Points.Count} points) {seriesMs:F0} ms (median of 3, warm)"));
 
+        // The arrival statement alone, over the accounts the overview values, as both
+        // readers pass them.
+        if (shape == "4x-funded")
+        {
+            var valued = await db.Accounts.AsNoTracking()
+                .Where(a => a.LedgerId == ledger.LedgerId && a.AccountType != "category"
+                            && !db.Accounts.Any(o => o.LedgerId == ledger.LedgerId && o.HoldingsAccountId == a.Id))
+                .Select(a => new { a.Id, a.HoldingsAccountId, a.OpeningBalance, a.OpenedOn })
+                .ToListAsync();
+            var accounts = valued
+                .Select(a => new OpeningBalanceAccount(a.Id, a.HoldingsAccountId, a.OpeningBalance, a.OpenedOn))
+                .ToList();
+            var funded = accounts.Where(a => OpeningBalanceArrival.IsFunded(a.OpeningBalance, a.OpenedOn)).ToList();
+            var fundedIds = funded
+                .SelectMany(a => a.HoldingsAccountId is { } holdings ? [a.Id, holdings] : new[] { a.Id })
+                .ToList();
+            var fundedLegs = await db.TxnLegs.AsNoTracking().CountAsync(l => fundedIds.Contains(l.AccountId));
+            var ledgerLegs = await db.TxnLegs.AsNoTracking().CountAsync(l => l.LedgerId == ledger.LedgerId);
+            // As the overview's comparison asks, bounded by its month-end; and exact for
+            // every balance, as the returns engine reads its brokerages', here over every
+            // funded account, the most the statement is ever given.
+            var monthEnd = ScheduledBoundary.LastCountedInstant(since);
+            var (bounded, boundedMs) = await TimeAsync(() =>
+                OpeningBalanceArrival.ArrivalsAsync(db, ledger.LedgerId, accounts, monthEnd, CancellationToken.None));
+            var (exact, exactMs) = await TimeAsync(() =>
+                OpeningBalanceArrival.ArrivalsAsync(db, ledger.LedgerId, accounts, null, CancellationToken.None));
+            _output.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"home-load {shape}: arrivals at the month-end {boundedMs:F1} ms; every arrival exact {exactMs:F1} ms, "
+                + $"over {funded.Count} funded accounts ({fundedLegs:N0} of the ledger's {ledgerLegs:N0} legs) (median of 3, warm)"));
+
+            // Vacuity: every busy seeded bank and every quiet account with a balance is
+            // funded, and each has an arrival either way, which answers the month-end alike.
+            Assert.True(funded.Count > 5, $"funded accounts: {funded.Count}");
+            Assert.Equal(funded.Count, exact.Count);
+            Assert.Equal(funded.Count, bounded.Count);
+            Assert.All(funded, a => Assert.Equal(
+                OpeningBalanceArrival.HasArrived(exact, a.Id, monthEnd),
+                OpeningBalanceArrival.HasArrived(bounded, a.Id, monthEnd)));
+        }
+
         Assert.Equal(13, series.Points.Count);
         Assert.Contains(series.Points, p => p.NetWorth != 0m);
         var comparison = withSince.Comparison!;
         Assert.False(comparison.NoHistory);
         Assert.Equal(comparison.NetWorth.Then, series.Points.Single(p => DateOnly.FromDateTime(p.AsOf) == since).NetWorth);
         Assert.Equal(plain.NetWorth, series.Points[^1].NetWorth);
+    }
+
+    /// <summary>
+    /// A start date on every valued account of <paramref name="ledger"/> that has an opening
+    /// balance, through the account editor's PATCH: the seeded banks from the first day of
+    /// their stream, every other one from the start of 2020.
+    /// </summary>
+    private async Task DateEveryOpeningBalanceAsync(SyntheticLedger ledger)
+    {
+        List<Guid> withBalance;
+        await using (var db = Db.NewDbContext())
+            withBalance = await db.Accounts.AsNoTracking()
+                .Where(a => a.LedgerId == ledger.LedgerId && a.AccountType != "category" && !a.IsSystem
+                            && a.OpeningBalance != 0m)
+                .Select(a => a.Id)
+                .ToListAsync();
+        var banks = Enumerable.Range(1, 5).Select(n => StressLedger.BankId(ledger.LedgerId, n)).ToHashSet();
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={await ledger.IssueSessionCookieAsync()}");
+        client.Timeout = TimeSpan.FromMinutes(5);
+        foreach (var id in withBalance)
+        {
+            var openedOn = banks.Contains(id) ? new DateOnly(StressLedger.BaseYear, 1, 1) : new DateOnly(2020, 1, 1);
+            using var patched = await client.SendAsync(
+                new HttpRequestMessage(HttpMethod.Patch, $"/api/ledgers/{ledger.LedgerId}/accounts/{id}")
+                {
+                    Content = JsonContent.Create(new UpdateAccountRequest { OpenedOn = openedOn }),
+                });
+            Assert.True(patched.IsSuccessStatusCode,
+                $"patch: {(int)patched.StatusCode} {await patched.Content.ReadAsStringAsync()}");
+        }
     }
 }

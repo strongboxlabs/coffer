@@ -75,7 +75,7 @@ public static class BudgetTools
 
         var window = windowMonths ?? BudgetProgressRepository.DefaultWindowMonths;
         if (window < 1)
-            throw new ArgumentException("windowMonths must be at least 1.", nameof(windowMonths));
+            throw new McpRefusalException("windowMonths must be at least 1.");
 
         var dto = await repository
             .GetAsync(ledgerId, monthStartUtc, window, cancellationToken)
@@ -116,8 +116,7 @@ public static class BudgetTools
 
         if (!DateTime.TryParseExact(month, "yyyy-MM", CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
-            throw new ArgumentException(
-                $"month must be formatted yyyy-MM (got '{month}').", nameof(month));
+            throw new McpRefusalException($"month must be formatted yyyy-MM (got '{month}').");
 
         return new DateOnly(parsed.Year, parsed.Month, 1);
     }

@@ -23,6 +23,7 @@ import { formatCurrency, roundToMinorUnits } from '@/lib/money';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { cn } from '@/lib/cn';
 import { fitTextareaHeight, refitOnWidthChange } from '@/lib/fitTextareaHeight';
+import { taxDateToRequest } from '@/lib/taxDate';
 import type {
     AccountSummary,
     CreateTransactionRequest,
@@ -186,8 +187,8 @@ export type TxnRowMode =
           memo: string | null;
           checkNumber: string | null;
           postedAt: string;
-          /** Tax / transaction date to seed the editor's Tax date field, or null
-           *  when the row has none.
+          /** The ENTERED tax date to seed the editor's Tax date field, or null
+           *  when none was entered. Never the implied date (the posted date).
            *
            *  REQUIRED, not optional, on purpose: the editor sends transactedAt on
            *  every save, so a caller that forgot to seed it would silently CLEAR a
@@ -318,6 +319,10 @@ interface TxnRowEditCommonProps {
      * draws it; a split has no one Amount for it to describe.
      */
     amountNote?: string | null;
+    /** Show the Tax date field. Defaults to true. The reminder series editor
+     *  turns it off: a template carries no tax date, and an occurrence takes
+     *  its own when it is posted. Off, a save sends no tax date. */
+    taxDate?: boolean;
 }
 
 // The header grid, shared by the one-split and split layouts. In the register
@@ -549,6 +554,7 @@ export function TxnRowEdit({
     hints = true,
     onSecondAmountSideChange,
     amountNote = null,
+    taxDate = true,
 }: TxnRowEditProps) {
     const pendingProps = usePendingButtonProps();
     const dialog = layout === 'dialog';
@@ -987,12 +993,11 @@ export function TxnRowEdit({
         if (mode.kind === 'new') {
             const body: CreateTransactionRequest = {
                 postedAt: `${postedAt}T00:00:00.000Z`,
-                // Blank means "no distinct tax date", which mig 189 stores as the
-                // posted date — NOT null. Both date columns are NOT NULL, and
-                // since mig 230 the server rejects an explicit null on either
-                // rather than ignoring it. Same value on both paths so create and
-                // patch cannot drift.
-                transactedAt: `${transactedAt.length === 0 ? postedAt : transactedAt}T00:00:00.000Z`,
+                // The tax date as entered: blank is "not entered", sent as null
+                // and stored NULL, never the posted date. One helper on both
+                // paths so create and patch cannot drift. A hidden field sends
+                // none.
+                transactedAt: taxDate ? taxDateToRequest(transactedAt) : null,
                 payee: payee.trim().length === 0 ? null : payee.trim(),
                 checkNumber:
                     checkNumber.trim().length === 0 ? null : checkNumber.trim(),
@@ -1013,8 +1018,11 @@ export function TxnRowEdit({
             checkNumber:
                 checkNumber.trim().length === 0 ? null : checkNumber.trim(),
             postedAt: `${postedAt}T00:00:00.000Z`,
-            // See the create path: blank is the posted date, never null.
-            transactedAt: `${transactedAt.length === 0 ? postedAt : transactedAt}T00:00:00.000Z`,
+            // Sent on every save, like payee. The seed carries the entered value
+            // (same-day included) or '', so an untouched save resends what is
+            // stored, and an emptied field sends null, which clears it. A hidden
+            // field leaves the key out, which leaves the stored value alone.
+            ...(taxDate ? { transactedAt: taxDateToRequest(transactedAt) } : {}),
             postings: {
                 sourceAccountId: mode.sourceAccountId,
                 items,
@@ -1116,6 +1124,27 @@ export function TxnRowEdit({
               style: undefined,
           }
         : { className: 'grid items-start gap-x-2 px-3 py-2', style: { gridTemplateColumns: cols } };
+
+    // The Tax date caption and control, rendered in both layouts. Hidden in the
+    // reminder series editor (`taxDate`), whose template carries none.
+    const taxDateField = taxDate ? (
+        <>
+            <FieldLabel htmlFor={taxDateId} className={slot.taxCaption}>
+                Tax date
+            </FieldLabel>
+            <div className={cn(slot.taxControl, 'flex min-w-0')}>
+                <DateField
+                    bare
+                    label="Tax date"
+                    id={taxDateId}
+                    value={transactedAt}
+                    onChange={setTransactedAt}
+                    pending={isSaving}
+                    hint="Blank = same as posted"
+                />
+            </div>
+        </>
+    ) : null;
 
     // Declared once and rendered in BOTH layouts. Inside the single-posting arm
     // only, a split row's candidates query would fire, the server answer, the data
@@ -1355,20 +1384,7 @@ export function TxnRowEdit({
                     {/* Rows 3 and 4 — Tax date, Memo and Tags: captions, then
                         controls; rows 4 and 5 in a dialog with a second amount
                         and the rounded note (DIALOG_SLOT_SECOND_NOTED). */}
-                    <FieldLabel htmlFor={taxDateId} className={slot.taxCaption}>
-                        Tax date
-                    </FieldLabel>
-                    <div className={cn(slot.taxControl, 'flex min-w-0')}>
-                        <DateField
-                            bare
-                            label="Tax date"
-                            id={taxDateId}
-                            value={transactedAt}
-                            onChange={setTransactedAt}
-                            pending={isSaving}
-                            hint="Blank = same as posted"
-                        />
-                    </div>
+                    {taxDateField}
                     {/* This side's memo. While it inherits, the field is empty
                         and shows the other side's as placeholder, behind the
                         same marker the register draws. */}
@@ -1568,20 +1584,7 @@ export function TxnRowEdit({
                     The Memo caption is wider than the Payee column at the
                     column's floor. It wraps there; the captions row is
                     bottom-aligned, so the controls stay in one line. */}
-                <FieldLabel htmlFor={taxDateId} className={slot.taxCaption}>
-                    Tax date
-                </FieldLabel>
-                <div className={cn(slot.taxControl, 'flex min-w-0')}>
-                    <DateField
-                        bare
-                        label="Tax date"
-                        id={taxDateId}
-                        value={transactedAt}
-                        onChange={setTransactedAt}
-                        pending={isSaving}
-                        hint="Blank = same as posted"
-                    />
-                </div>
+                {taxDateField}
                 <FieldLabel htmlFor={headerMemoId} className={cn(slot.memoCaption, 'min-w-0')}>
                     Memo (whole transaction)
                 </FieldLabel>

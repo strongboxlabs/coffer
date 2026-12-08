@@ -184,7 +184,8 @@ be.
 
 The repository token (fine-grained, Contents: read) is held by the app (D5) and by the host as a
 0600 file. The registry token (classic, `read:packages` only) is held by the host only, in a
-0600 file set with `app-upgrades.sh set-token`. Both files live in `upgrades/secrets/` under the
+0600 file set with `app-upgrades.sh set-token` (both at once, or one with `set-token repo` or
+`set-token registry`). Both files live in `upgrades/secrets/` under the
 install directory (mode 0700), and the updater passes them to `upgrade.sh` for the run only.
 Neither is mounted into a container or placed in `.env`, argv, logs or status. `docker login`
 saves the registry login where docker keeps its config, so a run with a stored token gets a Docker
@@ -228,7 +229,8 @@ now are.
   a decision (the start) still rests on a release read in that same call.
 - **A result is for the page that watched it.** The success card, and a failure that changed
   nothing, appear on the page that saw the run; the success card offers a reload, since that page
-  is the old version of the app. A failure that changed the install shows while the host is
+  is the old version of the app, and says that any other Coffer tab left open is too and needs
+  one (no other tab is told). A failure that changed the install shows while the host is
   blocked. No result hides the release card or Check now. A finish seen by polling asks for the
   gear and the tab dots again.
 

@@ -82,6 +82,32 @@ describe('AccountsManagementPage', () => {
         expect(within(card).queryByText(/to review/)).not.toBeInTheDocument();
     });
 
+    it('shows each account\'s balance in its row', async () => {
+        vi.spyOn(apiModule, 'fetchLedgerOverview').mockResolvedValue({
+            currencyCode: 'USD',
+            accountGroups: [
+                {
+                    accountType: 'bank', subtotal: 1500, rateUnavailable: [],
+                    accounts: [{ id: 'a1', name: 'Checking', accountType: 'bank', currencyCode: 'USD', balance: 1500, isActive: true, rateUnavailable: [] }],
+                },
+                {
+                    accountType: 'credit_card', subtotal: null, accounts: [
+                        { id: 'card', name: 'Travel Card', accountType: 'credit_card', currencyCode: 'USD', balance: null, isActive: true, rateUnavailable: [{ from: 'EUR', to: 'USD', on: '2026-12-01' }] as never },
+                    ],
+                    rateUnavailable: [{ from: 'EUR', to: 'USD', on: '2026-12-01' }] as never,
+                },
+            ],
+        } as never);
+        renderPage();
+        const checking = (await screen.findByText('Checking')).closest('li')!;
+        expect(await within(checking).findByText('$1,500.00')).toBeInTheDocument();
+        // A balance that needs a missing rate reads "no rate"; the heading carries no figure.
+        const card = screen.getByText('Travel Card').closest('li')!;
+        expect(within(card).getByText('no rate')).toBeInTheDocument();
+        const banking = screen.getByRole('heading', { level: 3, name: /^Banking/ }).parentElement!;
+        expect(within(banking).queryByText('$1,500.00')).not.toBeInTheDocument();
+    });
+
     it('names each account as a link to its register', async () => {
         renderPage();
         const link = await screen.findByRole('link', { name: 'Checking' });

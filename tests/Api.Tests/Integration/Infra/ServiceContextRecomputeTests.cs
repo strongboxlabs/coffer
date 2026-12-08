@@ -61,7 +61,6 @@ public sealed class ServiceContextRecomputeTests : DatabaseTest
             var header = TxnHeaderRow.NewTransaction(headerId, ledger.LedgerId, checking.Id);
             header.Payee = "Market";
             header.PostedAt = postedAt;
-            header.TransactedAt = postedAt;
             db.AddHeader(header, createdAt: postedAt);
             db.Add(new TxnLegRow
             {
@@ -84,8 +83,9 @@ public sealed class ServiceContextRecomputeTests : DatabaseTest
 
             // No explicit recompute call anywhere in this test. That absence IS the
             // assertion — the interceptor has to do it on save. The save takes the ledger
-            // write lock first (migration 275), as every writer that recomputes does.
-            await db.SaveChangesUnderLedgerLockAsync(ledger.LedgerId);
+            // write lock first (migration 275), as every writer that recomputes does, and
+            // then opens a create's balance guard (ADR-0119), as every create does.
+            await db.SaveCreatedUnderGuardAsync(ledger.LedgerId);
         }
 
         await using var read = Db.NewServiceDbContext();
@@ -149,7 +149,6 @@ public sealed class ServiceContextRecomputeTests : DatabaseTest
             header.Action = "buy";
             header.Payee = "buy";
             header.PostedAt = postedAt;
-            header.TransactedAt = postedAt;
             db.AddHeader(header, createdAt: postedAt);
             db.Add(new TxnLegRow
             {
@@ -175,7 +174,7 @@ public sealed class ServiceContextRecomputeTests : DatabaseTest
                 PostingRole = "security",
             });
 
-            await db.SaveChangesUnderLedgerLockAsync(ledger.LedgerId);
+            await db.SaveCreatedUnderGuardAsync(ledger.LedgerId);
         }
 
         await using var read = Db.NewServiceDbContext();

@@ -45,7 +45,7 @@ import type {
     RegisterEntry,
 } from '@/lib/types';
 
-import { formatLedgerDate } from '@/lib/dates';
+import { formatLedgerDate, todayInputValue } from '@/lib/dates';
 
 import { PortfolioBar, HoldingsTable, type AccountView } from '../../HoldingsPanel';
 import { ACTION_LAYOUTS } from '../../investment-edit/actionLayout';
@@ -834,13 +834,16 @@ export function InvestmentRegisterPage() {
                 // warmed that header; a quick on-demand fetch otherwise). This
                 // also fixes a latent bug — the old on-account legs map omitted
                 // the off-account category / transfer / fee legs.
+                //
+                // No tax date is copied: a copy is a new event, and a reminder
+                // template carries none (an occurrence takes its own at Post or
+                // skip). The bank register's Duplicate copies none either.
                 const draftFromRow = async () =>
                     legsToDraft(
                         action,
                         accountId,
                         {
                             postedAt: target.postedAt,
-                            transactedAt: target.transactedAt,
                             payee: target.payee,
                             // A duplicate copies what this register shows as
                             // the copy's own, tags included.
@@ -859,7 +862,9 @@ export function InvestmentRegisterPage() {
                     shortcutHint: '⌘D',
                     onSelect: () => {
                         void (async () => {
-                            setDuplicateDraft(await draftFromRow());
+                            // Dated today, as the bank register's Duplicate is:
+                            // the copy records a new event, not the source's.
+                            setDuplicateDraft({ ...(await draftFromRow()), postedAt: todayInputValue() });
                             startCreate();
                         })();
                     },
@@ -869,6 +874,13 @@ export function InvestmentRegisterPage() {
                     label: 'Create reminder',
                     onSelect: () => {
                         void (async () => {
+                            // The reminder is this register's. A transfer of shares
+                            // read from its destination keeps its source in the draft
+                            // (named as "From"), but the server stores no transfer of
+                            // shares as a series (a one-time move), so the reminder
+                            // saves only once its action is changed, and the draft's
+                            // brokerage then follows the action to this register
+                            // (ADR-0119 D14), the account the dialog names.
                             setReminderFromInvestment({
                                 sourceAccountId: accountId,
                                 draft: await draftFromRow(),

@@ -54,6 +54,31 @@ describe('stubFetch', () => {
         expect(await response.json()).toEqual([]);
         expect(takeEmptySegmentRequests()).toEqual([]);
     });
+
+    it('answers with a response a handler built whole, for a refusal that is not ProblemDetails', async () => {
+        stubFetch().on('POST', /\/reports\/saved$/, () => new Response(
+            JSON.stringify({ error: 'name must not be blank.' }),
+            { status: 400, headers: { 'Content-Type': 'application/json' } },
+        ));
+
+        const response = await fetch('/api/ledgers/l1/reports/saved', { method: 'POST' });
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: 'name must not be blank.' });
+    });
+
+    it('holds a request while its handler\'s promise is unsettled, and answers what it settles to', async () => {
+        let answer!: (pins: unknown[]) => void;
+        stubFetch().on('GET', /\/reports\/pins$/, () => new Promise<unknown[]>((resolve) => { answer = resolve; }));
+
+        let settled = false;
+        const pending = fetch('/api/ledgers/l1/reports/pins').then((r) => { settled = true; return r.json(); });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(settled).toBe(false);
+
+        answer([{ catalogKey: 'transactions' }]);
+        expect(await pending).toEqual([{ catalogKey: 'transactions' }]);
+    });
 });
 
 // A test that installs a fetch of its own replaces the environment's, and the

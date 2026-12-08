@@ -175,8 +175,8 @@ public sealed class TransactionsRepository
         // -- Originals seed (FU-024, migration 230) --------------------
         // Payee, memo and amount come from the seed; ledger_id, posted_at,
         // transacted_at and check_number are read off the header row just
-        // inserted, so the sidecar holds the header's WRITTEN values (the
-        // NOT NULL transacted_at fallback above included) — the same whole-row
+        // inserted, so the sidecar holds the header's WRITTEN values (a same-day
+        // td stored as NULL, EnteredTaxDate, included) — the same whole-row
         // snapshot HeaderOriginals.CaptureAsync takes in the API. The amount is
         // the one written to the originating account's legs, so the flag that
         // marks a rounded import is false (ADR-0114 D15). The join keys on the
@@ -390,6 +390,21 @@ public sealed class TransactionsRepository
         return await _connection.ExecuteScalarAsync<int>(command).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// The tax date a Moneydance row stores (ADR-0116): its <c>td</c> only when it
+    /// falls on another UTC calendar day than the posted date, otherwise NULL (not
+    /// entered). Moneydance fills <c>td</c> with a copy of <c>dt</c> on almost every
+    /// transaction and hides it when the two match, so a same-day <c>td</c> is not an
+    /// entry; storing it would show a tax date nobody typed. The raw <c>td</c> stays in
+    /// <c>provider_raw_payload</c>. Applied here, at the one write every mapper's rows
+    /// go through, with the same UTC-day rule migration 305 applied to existing rows.
+    /// </summary>
+    internal static DateTime? EnteredTaxDate(DateTimeOffset? transactedAt, DateTimeOffset postedAt) =>
+        transactedAt is { } td
+        && DateOnly.FromDateTime(td.UtcDateTime) != DateOnly.FromDateTime(postedAt.UtcDateTime)
+            ? td.UtcDateTime
+            : null;
+
     private static object BuildHeaderUnnestParameters(
         IReadOnlyList<TxnHeaderRow> rows, int offset, int length)
     {
@@ -424,10 +439,7 @@ public sealed class TransactionsRepository
             payees[i]               = row.Payee;
             memos[i]                = row.Memo;
             postedAts[i]            = row.PostedAt.UtcDateTime;
-            // NOT NULL since mig 189. MD sets `td` on almost every txn, but
-            // reminder-derived rows carry none — those store the posted date,
-            // which is what "no distinct tax date" means.
-            transactedAts[i]        = (row.TransactedAt ?? row.PostedAt).UtcDateTime;
+            transactedAts[i]        = EnteredTaxDate(row.TransactedAt, row.PostedAt);
             checkNumbers[i]         = row.CheckNumber;
             isPendings[i]           = row.IsPending;
             isHiddens[i]            = row.IsHidden;

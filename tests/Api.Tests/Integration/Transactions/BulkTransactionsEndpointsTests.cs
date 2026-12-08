@@ -434,10 +434,10 @@ public sealed class BulkTransactionsEndpointsTests : DatabaseTest
             // The feed row carries needs_review=true (awaiting acceptance) so
             // the test proves the soft-hide also clears it (ADR-0052 D3).
             await db.Database.ExecuteSqlInterpolatedAsync($@"
-                INSERT INTO txn_headers (id, ledger_id, origin, provider_key, payee, posted_at, transacted_at, external_id, created_at, needs_review,
+                INSERT INTO txn_headers (id, ledger_id, origin, provider_key, payee, posted_at, external_id, created_at, needs_review,
                                          originating_account_id)
-                VALUES (gen_random_uuid(), {seed.Ledger.LedgerId}, 'manual',        NULL,        'mine',     '2026-02-01','2026-02-01', NULL,    '2026-02-01', false, {bank}),
-                       (gen_random_uuid(), {seed.Ledger.LedgerId}, 'online_import', 'simplefin', 'feed-row', '2026-02-02','2026-02-02', 'ext-1', '2026-02-02', true,  {bank});");
+                VALUES (gen_random_uuid(), {seed.Ledger.LedgerId}, 'manual',        NULL,        'mine',     '2026-02-01', NULL,    '2026-02-01', false, {bank}),
+                       (gen_random_uuid(), {seed.Ledger.LedgerId}, 'online_import', 'simplefin', 'feed-row', '2026-02-02', 'ext-1', '2026-02-02', true,  {bank});");
         }
 
         // Add legs to each so the resolved view has rows (not strictly
@@ -635,7 +635,7 @@ public sealed class BulkTransactionsEndpointsTests : DatabaseTest
             postedAt: postedAt,
             payee: "split-one-category");
         var dividendHeader = await ledger.AddInvestmentDividendAsync(
-            brokerage.Id, brokerage.HoldingsAccountId!.Value, security, category.Id, 2m, postedAt);
+            brokerage.Id, security, category.Id, 2m, postedAt);
 
         // Every category leg passes the posting-count test, so this test tells
         // that rule from the register's.
@@ -724,7 +724,7 @@ public sealed class BulkTransactionsEndpointsTests : DatabaseTest
             postedAt: day1,
             payee: "split-row");
         var dividendHeader = await ledger.AddInvestmentDividendAsync(
-            brokerage.Id, brokerage.HoldingsAccountId!.Value, security, category.Id, 2m, day5);
+            brokerage.Id, security, category.Id, 2m, day5);
         var (childPlainLeg, _) = await ledger.AddTransactionPairAsync(bank.Id, child.Id, -3m, day2, payee: "child-plain-row");
         var childPlainHeader = await ledger.ResolveHeaderIdAsync(childPlainLeg);
         var (_, childSplitHeader) = await ledger.AddMultiSplitAsync(
@@ -908,20 +908,23 @@ public sealed class BulkTransactionsEndpointsTests : DatabaseTest
         // Reconciliation status is the account's own leg (ADR-0082), so a row the
         // register shows read-only is still the register's to clear. A select-all
         // and an explicit selection of the same rows set the same legs: every leg
-        // on the category, of the editable row and the read-only split alike, and
-        // none on the bank.
+        // on account A, of the editable row and the read-only split alike, and
+        // none on account B or the category. Only a real account is reconciled
+        // (ADR-0119 D6), so the read-only row is a split entered from account B
+        // with two lines on A.
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var bank = await ledger.AddBankAccountAsync("account-A");
-        var category = await ledger.AddCategoryAsync("category-B");
+        var other = await ledger.AddBankAccountAsync("account-B");
+        var category = await ledger.AddCategoryAsync("category-C");
         var postedAt = new DateTime(2026, 3, 1, 12, 0, 0, DateTimeKind.Utc);
         var (plainLeg, _) = await ledger.AddTransactionPairAsync(
             bank.Id, category.Id, -7m, postedAt, payee: "plain");
         var plainHeader = await ledger.ResolveHeaderIdAsync(plainLeg);
         var (_, splitHeader) = await ledger.AddMultiSplitAsync(
-            primaryAccountId: bank.Id,
-            legs: new[] { (category.Id, -10m), (category.Id, -5m) },
+            primaryAccountId: other.Id,
+            legs: new[] { (bank.Id, -10m), (bank.Id, -5m) },
             postedAt: postedAt,
-            payee: "split-one-category");
+            payee: "split-from-B");
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, ledger);
@@ -937,36 +940,40 @@ public sealed class BulkTransactionsEndpointsTests : DatabaseTest
                 .OrderBy(id => id)
                 .ToArrayAsync();
         }
-        Guid[] categoryLegs;
+        Guid[] ownLegs;
         await using (var db = Db.NewDbContext())
         {
-            categoryLegs = await db.TxnLegs.AsNoTracking()
-                .Where(l => l.AccountId == category.Id)
+            ownLegs = await db.TxnLegs.AsNoTracking()
+                .Where(l => l.AccountId == bank.Id)
                 .Select(l => l.Id)
                 .OrderBy(id => id)
                 .ToArrayAsync();
+            // The split is read-only on A's register: its lines there are the case under test.
+            Assert.True(await db.TxnLegs.AsNoTracking()
+                .Where(l => l.HeaderId == splitHeader && l.AccountId == bank.Id)
+                .AllAsync(l => l.NotesIsReadOnly == true));
         }
-        Assert.Equal(3, categoryLegs.Length);
+        Assert.Equal(3, ownLegs.Length);
 
         var all = await client.PostAsJsonAsync(url, new
         {
-            selection = new { kind = "all", accountId = category.Id, statusFilter = "all", selectedAt = DateTime.UtcNow.AddSeconds(1) },
+            selection = new { kind = "all", accountId = bank.Id, statusFilter = "all", selectedAt = DateTime.UtcNow.AddSeconds(1) },
             status = "cleared",
-            accountId = category.Id,
+            accountId = bank.Id,
         });
         Assert.Equal(HttpStatusCode.OK, all.StatusCode);
         var fromSelectAll = await ClearedAsync();
 
-        var explicitSelection = new { kind = "explicit", accountId = category.Id, headerIds = new[] { plainHeader, splitHeader } };
-        var reset = await client.PostAsJsonAsync(url, new { selection = explicitSelection, status = "uncleared", accountId = category.Id });
+        var explicitSelection = new { kind = "explicit", accountId = bank.Id, headerIds = new[] { plainHeader, splitHeader } };
+        var reset = await client.PostAsJsonAsync(url, new { selection = explicitSelection, status = "uncleared", accountId = bank.Id });
         Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
         Assert.Empty(await ClearedAsync());
 
-        var chosen = await client.PostAsJsonAsync(url, new { selection = explicitSelection, status = "cleared", accountId = category.Id });
+        var chosen = await client.PostAsJsonAsync(url, new { selection = explicitSelection, status = "cleared", accountId = bank.Id });
         Assert.Equal(HttpStatusCode.OK, chosen.StatusCode);
         var fromExplicit = await ClearedAsync();
 
-        Assert.Equal(categoryLegs, fromExplicit);
+        Assert.Equal(ownLegs, fromExplicit);
         Assert.Equal(fromExplicit, fromSelectAll);
     }
 

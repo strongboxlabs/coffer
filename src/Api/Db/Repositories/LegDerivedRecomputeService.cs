@@ -58,6 +58,14 @@ public sealed class LegDerivedRecomputeService
         IEnumerable<(Guid AccountId, DateTime FromPostedAt)> affected,
         CancellationToken cancellationToken = default)
     {
+        // Inside a deferring scope the accounts are collected, each from its earliest
+        // instant, and recomputed once at its end (DerivedRecomputeDeferral).
+        if (_db.DeferredRecompute is { } deferred)
+        {
+            deferred.AddBalances(affected);
+            return;
+        }
+
         // The recompute is idempotent per (account, anchor). Coalescing
         // duplicates here lets writers append affected pairs liberally
         // (e.g. once per leg) without performance cost; the dedupe

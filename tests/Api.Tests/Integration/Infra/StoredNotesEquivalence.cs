@@ -133,7 +133,7 @@ internal static class StoredNotesEquivalence
                     .ToDictionary(g => Key(g.Key), g => -g.Sum(x => x.Amount), StringComparer.Ordinal);
                 var actual = await repo.SummarizeAsync(new Contracts.ReportSpec
                 {
-                    LedgerId = ledgerId, TagId = tag.Id, Measure = Contracts.ReportMeasure.Net, GroupBy = groupBy,
+                    LedgerId = ledgerId, TagIds = [tag.Id], Measure = Contracts.ReportMeasure.Net, GroupBy = groupBy,
                 });
                 CompareCells($"report by {groupBy} with tag {tag.Name}", expected, actual, differences);
                 checks++;
@@ -162,6 +162,7 @@ internal static class StoredNotesEquivalence
         {
             var lines = oracle.Lines(r => oracle.ListingLeg(r, scope))
                 .Where(x => !x.IsHidden && x.IsMergedInto == null)
+                .Select(oracle.AsListed)
                 .ToList();
             // Each scope as the listing reaches it: one account, one category, or the ledger.
             var scopes = scope switch
@@ -175,7 +176,10 @@ internal static class StoredNotesEquivalence
                     .OrderByDescending(g => g.Count()).ThenBy(g => g.Key).Take(sample.Scopes)
                     .Select(g => (Name: $"category {g.Key.ToString()[..8]}", Account: (Guid?)null, Category: (Guid?)g.Key,
                         Lines: g.ToList())).ToList(),
-                _ => [(Name: "ledger", Account: null, Category: null, Lines: lines.Where(x => x.AccountType != "category").ToList())],
+                // When the query gives no account, the accounts a person reads: no category
+                // and no brokerage's Holdings account.
+                _ => [(Name: "ledger", Account: null, Category: null,
+                    Lines: lines.Where(x => x.AccountType != "category" && !oracle.HoldingsAccounts.Contains(x.AccountId)).ToList())],
             };
             var scopedTags = scope == ListingScope.Ledger ? tags : tags.Take(sample.ScopedTags).ToList();
             foreach (var s in scopes)
@@ -192,7 +196,12 @@ internal static class StoredNotesEquivalence
                 }
                 foreach (var text in Texts(lines))
                 {
-                    var expected = s.Lines.Where(x => Has(x.Payee, text) || Has(x.Memo, text) || Has(x.HeaderMemo, text));
+                    // What the listing's search matches: the payee, the memos the line shows,
+                    // the check number, the account on its other side by its own name, and the
+                    // tags in play.
+                    var expected = s.Lines.Where(x => Has(x.Payee, text) || Has(x.Memo, text) || Has(x.HeaderMemo, text)
+                                                      || Has(x.CheckNumber, text) || Has(x.CounterpartyName, text)
+                                                      || x.InPlay.Any(t => Has(t, text)));
                     var actual = await ListAllAsync(repo, new Contracts.TransactionQuery
                     {
                         LedgerId = ledgerId, AccountId = s.Account, CategoryId = s.Category, Text = text,
@@ -408,12 +417,38 @@ internal sealed class NotesOracle
 {
     private NotesOracle(
         IReadOnlyList<Row> rows, IReadOnlyDictionary<Guid, LegNotes.Computed> byLeg,
-        IReadOnlyDictionary<Guid, string> tags, IReadOnlyDictionary<Guid, LegFacts> facts)
+        IReadOnlyDictionary<Guid, string> tags, IReadOnlyDictionary<Guid, LegFacts> facts,
+        IReadOnlyDictionary<Guid, Guid> holdingsOf, IReadOnlyDictionary<Guid, string> accountNames)
     {
         Rows = rows;
         ByLeg = byLeg;
         Tags = tags;
         _facts = facts;
+        _holdingsOf = holdingsOf;
+        _accountNames = accountNames;
+        HoldingsAccounts = holdingsOf.Values.ToHashSet();
+    }
+
+    /// <summary>Each brokerage's Holdings account.</summary>
+    private readonly IReadOnlyDictionary<Guid, Guid> _holdingsOf;
+
+    /// <summary>Each of the ledger's accounts' own name (not its path).</summary>
+    private readonly IReadOnlyDictionary<Guid, string> _accountNames;
+
+    /// <summary>The ledger's brokerages' Holdings accounts, which a listing given no account never lists.</summary>
+    public IReadOnlySet<Guid> HoldingsAccounts { get; }
+
+    /// <summary>
+    /// The line as a listing names its other side: none on a brokerage's line against its own
+    /// Holdings account, which the brokerage's register does not name either; any other line,
+    /// the Holdings account's own among them, names the view row's.
+    /// </summary>
+    public Line AsListed(Line line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+        return _holdingsOf.TryGetValue(line.AccountId, out var holdings) && line.CounterpartyAccountId == holdings
+            ? line with { CounterpartyAccountId = null }
+            : line;
     }
 
     /// <summary>The facts the rule's own construction (<see cref="StoredNotes.Facts"/>) builds for each leg.</summary>
@@ -436,11 +471,14 @@ internal sealed class NotesOracle
         string? Payee, string? CheckNumber, string Status, bool IsPending, bool NeedsReview, Guid? SecurityId,
         string? SecurityTicker, decimal? Quantity, decimal? UnitPrice, string? DerivedAction, int HeaderTotalPostings);
 
-    /// <summary>One view row presented from a perspective's leg, with what the filters read.</summary>
+    /// <summary>One view row presented from a perspective's leg, with what the filters read.
+    /// <paramref name="CounterpartyName"/> is the own name of the account on the row's other
+    /// side, as the text search reads it, whether or not the line names that side.</summary>
     internal sealed record Line(
         Guid LegId, Guid HeaderId, Guid AccountId, string AccountType, string? CategoryKind, decimal Amount,
         DateTime PostedAt, bool IsHidden, Guid? IsMergedInto, Guid? CounterpartyAccountId,
-        string? CounterpartyAccountType, string? Payee, string? Memo, string? HeaderMemo, IReadOnlyList<string> InPlay);
+        string? CounterpartyAccountType, string? Payee, string? Memo, string? HeaderMemo, IReadOnlyList<string> InPlay,
+        string? CheckNumber, string? CounterpartyName);
 
     public static async Task<NotesOracle> LoadAsync(AppDbContext db, Guid ledgerId)
     {
@@ -473,6 +511,9 @@ internal sealed class NotesOracle
         var holdingsOf = await db.Accounts.AsNoTracking()
             .Where(a => a.LedgerId == ledgerId && a.HoldingsAccountId != null)
             .ToDictionaryAsync(a => a.Id, a => a.HoldingsAccountId!.Value);
+        var accountNames = await db.Accounts.AsNoTracking()
+            .Where(a => a.LedgerId == ledgerId)
+            .ToDictionaryAsync(a => a.Id, a => a.Name);
         var facts = new Dictionary<Guid, LegFacts>();
         foreach (var h in await db.TxnHeaders.AsNoTracking().Where(h => h.LedgerId == ledgerId)
                      .Select(h => new { h.Id, h.Action, h.OriginatingAccountId }).ToListAsync())
@@ -481,7 +522,7 @@ internal sealed class NotesOracle
                 [.. legs[h.Id].Select(l => new NotesLegInput(l.Id, l.AccountId, l.PostingIndex, null, []))]);
             foreach (var f in StoredNotes.Facts(input, holdingsOf)) facts[f.LegId] = f;
         }
-        return new NotesOracle(rows, byLeg, tags, facts);
+        return new NotesOracle(rows, byLeg, tags, facts, holdingsOf, accountNames);
     }
 
     /// <summary>A report reads the posting's real account's leg; with another category, its own, or the other one when grouped on it.</summary>
@@ -566,7 +607,8 @@ internal sealed class NotesOracle
             var n = ByLeg[leg].Notes;
             yield return new Line(r.LegId, r.HeaderId, r.AccountId, r.AccountType, r.CategoryKind, r.Amount, r.PostedAt,
                 r.IsHidden, r.IsMergedInto, r.CounterpartyAccountId, r.CounterpartyAccountType, r.Payee, n.Memo, n.HeaderMemo,
-                Names(leg, t => t.InPlay));
+                Names(leg, t => t.InPlay), r.CheckNumber,
+                r.CounterpartyAccountId is { } other ? _accountNames.GetValueOrDefault(other) : null);
         }
     }
 

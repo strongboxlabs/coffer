@@ -130,6 +130,20 @@ public sealed class CsvGenericFileProviderTests
     }
 
     [Fact]
+    public async Task A_row_sends_no_tax_date()
+    {
+        // A delimited export carries one date and the mapping has no tax-date column, so
+        // nothing was entered (ADR-0116 D5). Ingest also stores a same-day tax date as
+        // NULL, which would hide a provider that sent the posted date, so the provider's
+        // own output is the place this is decided.
+        var result = await ParseAsync(CardIssuerMapping, CardIssuerFile());
+
+        Assert.Empty(result.Errors);
+        Assert.Equal(4, result.Transactions.Count);
+        Assert.All(result.Transactions, t => Assert.Null(t.TransactedAt));
+    }
+
+    [Fact]
     public async Task A_currency_symbol_and_padding_do_not_reach_the_ledger()
     {
         var result = await ParseAsync(CardIssuerMapping, CardIssuerFile());

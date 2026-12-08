@@ -46,6 +46,8 @@ import {
     CategoryMoveDialog,
     CategoryRenameDialog,
 } from './CategoryDialogs';
+import { categoryMergeSummaryText } from './mergeSummary';
+import { invalidateSavedReports } from '../reports/useSavedReport';
 
 /**
  * Normalize a category's raw signed total to a positive-natural display
@@ -149,6 +151,15 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
         invalidateHomeReads(queryClient, ledgerId);
         void queryClient.invalidateQueries({ queryKey: ['register', ledgerId] });
     };
+    // A merge also repoints every saved report filtered on the merged-away category
+    // (ADR-0104 D3), so the saved reports and the rail's pins, which carry each report's
+    // spec, are read again, as after a tag merge. A pin left holding the old category
+    // would open its report filtered on one that takes no postings, and a Save from
+    // there would write it back over the repoint.
+    const onMergeSaved = () => {
+        onSaved();
+        void invalidateSavedReports(queryClient, ledgerId);
+    };
 
     type DialogState =
         | { kind: 'create'; presetKind?: string; presetParentId?: string | null }
@@ -156,6 +167,8 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
         | { kind: 'move'; node: CategoryNode }
         | { kind: 'merge'; node: CategoryNode };
     const [dialog, setDialog] = useState<DialogState | null>(null);
+    // The confirmation of the last merge, until the next merge replaces it.
+    const [mergeNotice, setMergeNotice] = useState<string | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<CategoryNode | null>(null);
     const [deactivating, setDeactivating] = useState<CategoryNode | null>(null);
     const rowMenu = useRowMenu<CategoryNode>();
@@ -272,6 +285,11 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                 pending={loading}
             />
 
+            {mergeNotice !== null ? (
+                <p role="status" className="rounded border border-border bg-surface-muted/40 px-2 py-1 text-xs text-text-muted">
+                    {mergeNotice}
+                </p>
+            ) : null}
             {/* Reactivating asks nothing, so it has no dialog to say it failed in. */}
             {setActive.isError && setActive.variables?.active === true ? (
                 <ActionError message={errorMessage(setActive.error, 'Could not reactivate the category.')} />
@@ -358,7 +376,8 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                     node={dialog.node}
                     accounts={accounts}
                     onClose={() => setDialog(null)}
-                    onSaved={onSaved}
+                    onSaved={onMergeSaved}
+                    onMerged={(summary) => setMergeNotice(categoryMergeSummaryText(summary))}
                 />
             ) : null}
 

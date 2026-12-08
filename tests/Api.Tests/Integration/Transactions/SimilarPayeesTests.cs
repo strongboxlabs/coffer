@@ -74,11 +74,11 @@ public sealed class SimilarPayeesTests : DatabaseTest
         // dedup scopes by the anchor row's provider_key.
         await db.Database.ExecuteSqlInterpolatedAsync($@"
             INSERT INTO txn_headers
-                (id, ledger_id, origin, provider_key, external_id, payee, posted_at, transacted_at, created_at, needs_review,
+                (id, ledger_id, origin, provider_key, external_id, payee, posted_at, created_at, needs_review,
                  originating_account_id)
             VALUES
                 ({headerId}, {ledger.LedgerId}, {origin}, {providerKey}, {headerId.ToString()}, {curatedPayee ?? bankPayee},
-                 {postedAt},{postedAt}, {postedAt}, {needsReview}, {bankAccountId});
+                 {postedAt}, {postedAt}, {needsReview}, {bankAccountId});
             INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index, amount)
             VALUES
                 ({bankLegId},          {headerId}, {ledger.LedgerId}, {bankAccountId},          0, {amount}),
@@ -96,8 +96,8 @@ public sealed class SimilarPayeesTests : DatabaseTest
             // mark (ADR-0114 D15).
             await db.Database.ExecuteSqlInterpolatedAsync($@"
                 INSERT INTO txn_header_originals
-                    (header_id, ledger_id, payee, posted_at, transacted_at, amount, rounded_at_import)
-                VALUES ({headerId}, {ledger.LedgerId}, {bankPayee}, {postedAt}, {postedAt}, {amount}, false);");
+                    (header_id, ledger_id, payee, posted_at, amount, rounded_at_import)
+                VALUES ({headerId}, {ledger.LedgerId}, {bankPayee}, {postedAt}, {amount}, false);");
         }
         // Raw SQL reaches no writer: store the presentation as the upgrade's backfill does.
         await ledger.RecomputeNotesAsync(headerId);

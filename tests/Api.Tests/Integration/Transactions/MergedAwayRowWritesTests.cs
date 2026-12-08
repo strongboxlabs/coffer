@@ -329,10 +329,6 @@ public sealed class MergedAwayRowWritesTests : DatabaseTest
         await AssertAbsentAsync("POST approve", loser, id => client.PostAsync($"{url}/{id}/approve", null));
         await AssertAbsentAsync("DELETE", loser, id => client.DeleteAsync($"{url}/{id}"));
         await AssertAbsentAsync("GET merge-candidates", loser, id => client.GetAsync($"{url}/{id}/merge-candidates"));
-        // The sale is found, so the answer is about the purchase named.
-        Assert.Contains("in-kind-transfer-buy-not-found", await AssertAbsentAsync("POST in-kind convert", loser,
-            id => client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/in-kind-transfers/convert",
-                new ConvertInKindTransferRequest { SellHeaderId = sale, BuyHeaderId = id })), StringComparison.Ordinal);
         // The bank routes that take either shape, and the editor's leg read.
         var bank = $"/api/ledgers/{ledger.LedgerId}/transactions";
         await AssertAbsentAsync("GET legs", loser, id => client.GetAsync($"{bank}/{id}/legs"));
@@ -340,23 +336,29 @@ public sealed class MergedAwayRowWritesTests : DatabaseTest
             new SetReconStatusRequest { Status = "cleared", AccountId = brokerage.Id }));
         await AssertAbsentAsync("bank DELETE", loser, id => client.DeleteAsync($"{bank}/{id}"));
 
+        // The in-kind convert (an MCP tool) answers a merged-away buy as it answers an unknown
+        // one, and changes nothing.
         var before = await StateAsync(loser);
-        string unknown, merged;
+        InKindConversionResult unknown, merged;
         await using (var db = Db.NewServiceFactory().Create())
-            unknown = (await McpWriteTools.ConvertInKindTransfer(McpTestGuard.Writable(),
-                new InvestmentTransactionsRepository(db, TimeProvider.System), ledger.LedgerId, sale, Guid.NewGuid())).Error ?? "";
+            unknown = await McpWriteTools.ConvertInKindTransfer(McpTestGuard.Writable(),
+                new InvestmentTransactionsRepository(db, TimeProvider.System), ledger.LedgerId, sale, [Guid.NewGuid()]);
         await using (var db = Db.NewServiceFactory().Create())
-            merged = (await McpWriteTools.ConvertInKindTransfer(McpTestGuard.Writable(),
-                new InvestmentTransactionsRepository(db, TimeProvider.System), ledger.LedgerId, sale, loser)).Error ?? "";
-        Assert.Equal(unknown, merged);
-        Assert.Equal("BuyNotFound", merged);
+            merged = await McpWriteTools.ConvertInKindTransfer(McpTestGuard.Writable(),
+                new InvestmentTransactionsRepository(db, TimeProvider.System), ledger.LedgerId, sale, [loser]);
+        Assert.Equal(unknown.Refusal, merged.Refusal);
+        Assert.Equal(InKindConversionRefusals.BuyNotFound, merged.Refusal);
         Assert.Equal(before, await StateAsync(loser));
 
         // The anchor: each reaches the live winner. The in-kind pair is found and refused
-        // for its quantities, not as unknown.
-        var convert = await client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/in-kind-transfers/convert",
-            new ConvertInKindTransferRequest { SellHeaderId = sale, BuyHeaderId = winner });
-        Assert.Contains("in-kind-transfer-not-a-valid-pair", await convert.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        // for what it is (a merge left the winner's line reconciling), not as unknown.
+        await using (var db = Db.NewServiceFactory().Create())
+        {
+            var convert = await McpWriteTools.ConvertInKindTransfer(McpTestGuard.Writable(),
+                new InvestmentTransactionsRepository(db, TimeProvider.System), ledger.LedgerId, sale, [winner]);
+            Assert.NotNull(convert.Refusal);
+            Assert.NotEqual(InKindConversionRefusals.BuyNotFound, convert.Refusal);
+        }
         await AssertReachesAsync("PATCH", await client.PatchAsJsonAsync($"{url}/{winner}", PatchBuy(brokerage.Id, security, day, 10m, 10m)));
         await AssertReachesAsync("POST approve", await client.PostAsync($"{url}/{winner}/approve", null));
         await AssertReachesAsync("GET legs", await client.GetAsync($"{bank}/{winner}/legs"));

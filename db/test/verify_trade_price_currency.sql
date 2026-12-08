@@ -110,8 +110,8 @@ BEGIN
 
     -- CASE 1 — a buy on the euro brokerage's holdings account, which kept the dollar code.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
-         VALUES (v_h_buy, v_ledger, 'manual', 'buy', 'buy', v_day, v_day, v_day);
+                             posted_at, created_at)
+         VALUES (v_h_buy, v_ledger, 'manual', 'buy', 'buy', v_day, v_day);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_buy, v_ledger, v_euro_h, 0,
@@ -160,15 +160,15 @@ BEGIN
     -- CASE 3 — one security bought on one day in both brokerages, the pound one later by
     -- seq: the day is the pound execution's, in pounds.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
-         VALUES (v_h_first, v_ledger, 'manual', 'buy', 'buy', v_day, v_day, v_day);
+                             posted_at, created_at)
+         VALUES (v_h_first, v_ledger, 'manual', 'buy', 'buy', v_day, v_day);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_first, v_ledger, v_euro_h, 0,
                  300.00, v_both, 10, 30.00, 'security');
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
-         VALUES (v_h_second, v_ledger, 'manual', 'buy', 'buy', v_day, v_day, v_day);
+                             posted_at, created_at)
+         VALUES (v_h_second, v_ledger, 'manual', 'buy', 'buy', v_day, v_day);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_second, v_ledger, v_pound_h, 0,
@@ -196,8 +196,8 @@ BEGIN
     -- CASE 4 — a fetch and a manual price in dollars on a euro trade's day are not
     -- compared, and the writer leaves them as they are.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
-         VALUES (v_h_owned, v_ledger, 'manual', 'buy', 'buy', v_day, v_day, v_day);
+                             posted_at, created_at)
+         VALUES (v_h_owned, v_ledger, 'manual', 'buy', 'buy', v_day, v_day);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_owned, v_ledger, v_euro_h, 0,
@@ -240,8 +240,8 @@ BEGIN
 
     -- CASE 6 — a line on an account no brokerage names takes that account's currency.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
-         VALUES (v_h_alone, v_ledger, 'manual', 'buy', 'buy', v_day, v_day, v_day);
+                             posted_at, created_at)
+         VALUES (v_h_alone, v_ledger, 'manual', 'buy', 'buy', v_day, v_day);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_alone, v_ledger, v_bare, 0,
@@ -256,8 +256,8 @@ BEGIN
     -- A holdings account two brokerages name, in JPY and CAD: CAD, the first in ordinal
     -- order, for the rule, the writer and the checker.
     INSERT INTO txn_headers (id, ledger_id, origin, action, payee,
-                             posted_at, transacted_at, created_at)
-         VALUES (v_h_shared, v_ledger, 'manual', 'buy', 'buy', v_day, v_day, v_day);
+                             posted_at, created_at)
+         VALUES (v_h_shared, v_ledger, 'manual', 'buy', 'buy', v_day, v_day);
     INSERT INTO txn_legs (id, header_id, ledger_id, account_id, posting_index,
                           amount, security_id, quantity, unit_price, posting_role)
          VALUES (gen_random_uuid(), v_h_shared, v_ledger, v_shared_h, 0,

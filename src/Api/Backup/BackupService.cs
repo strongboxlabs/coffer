@@ -509,6 +509,16 @@ public sealed class BackupService
         {
             MigrationRunner.Run(connectionString, migrationsDirectory, logger);
         }
+        catch (MigrationRunner.InstallTooOldException ex)
+        {
+            // A backup from before 0.128.0 would run, on its transactions and unguarded,
+            // migrations that rewrite transaction money (ADR-0119 D9): it is brought forward
+            // on the last release that takes it, never here.
+            throw new BackupException(
+                "This backup was taken by a version of Coffer older than 0.128.0, the oldest this release "
+                + "brings forward. Restore it on Coffer 0.145.0, start it once so it finishes its own upgrade, "
+                + "then upgrade to this release. Nothing was changed.", ex);
+        }
         catch (Exception ex) when (ex is not BackupException and not OperationCanceledException)
         {
             throw new BackupException($"the backup could not be migrated to this version: {ex.Message}", ex);

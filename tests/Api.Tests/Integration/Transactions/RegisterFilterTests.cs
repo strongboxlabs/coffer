@@ -356,6 +356,106 @@ public sealed class RegisterFilterTests : DatabaseTest
     }
 
     [Fact]
+    public async Task Repeated_category_and_tag_values_are_ORd_and_different_dimensions_are_ANDd()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var acct = await ledger.AddBankAccountAsync("checking");
+        var groceries = await ledger.AddCategoryAsync("Groceries");
+        var dining = await ledger.AddCategoryAsync("Dining");
+        var travel = await ledger.AddCategoryAsync("Travel");
+        var (marketLeg, _) = await ledger.AddTransactionPairAsync(acct.Id, groceries.Id, 40m, Day(2026, 1, 10), "market");
+        var (cafeLeg, _) = await ledger.AddTransactionPairAsync(acct.Id, dining.Id, 25m, Day(2026, 1, 11), "cafe");
+        var (hotelLeg, _) = await ledger.AddTransactionPairAsync(acct.Id, travel.Id, 90m, Day(2026, 1, 12), "hotel");
+        await ledger.AddLegTagAsync(marketLeg, "Alpha");
+        await ledger.AddLegTagAsync(cafeLeg, "Beta");
+        await ledger.AddLegTagAsync(hotelLeg, "Gamma");
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        async Task<string[]> PayeesAsync(string query) =>
+            [.. (await client.GetFromJsonAsync<RegisterPage>(
+                $"/api/ledgers/{ledger.LedgerId}/transactions?account_id={acct.Id}&limit=100{query}"))!
+                .Entries.Select(e => e.Txn!.Payee!).Order()];
+
+        // One value still works.
+        Assert.Equal(["market"], await PayeesAsync($"&category_id={groceries.Id}"));
+        Assert.Equal(["cafe"], await PayeesAsync("&tag=Beta"));
+        // Two values in one dimension are OR'd.
+        Assert.Equal(["cafe", "market"], await PayeesAsync($"&category_id={groceries.Id}&category_id={dining.Id}"));
+        Assert.Equal(["cafe", "market"], await PayeesAsync("&tag=Alpha&tag=Beta"));
+        // Blank and repeated tags are ignored.
+        Assert.Equal(["market"], await PayeesAsync("&tag=Alpha&tag=%20&tag=Alpha"));
+        // Two dimensions are AND'd.
+        Assert.Equal(["market"], await PayeesAsync(
+            $"&category_id={groceries.Id}&category_id={dining.Id}&tag=Alpha&tag=Gamma"));
+        Assert.Empty(await PayeesAsync($"&category_id={travel.Id}&tag=Alpha&tag=Beta"));
+        // The rail and the counts see the same set as the page.
+        var buckets = await client.GetFromJsonAsync<List<IndexBucketDto>>(
+            $"/api/ledgers/{ledger.LedgerId}/transactions/index-buckets?account_id={acct.Id}&tag=Alpha&tag=Beta");
+        Assert.Equal(2, buckets!.Sum(b => b.Count));
+        var counts = (await client.GetFromJsonAsync<RegisterStatusCounts>(
+            $"/api/ledgers/{ledger.LedgerId}/transactions/status-counts?account_id={acct.Id}&tag=Alpha&tag=Beta&today=2026-07-13"))!;
+        Assert.Equal(2, counts.All);
+    }
+
+    [Fact]
+    public async Task Repeated_security_ids_are_ORd()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("brokerage");
+        var other = await ledger.AddBankAccountAsync("checking");
+        var etfa = await ledger.AddSecurityAsync("ETFA", ticker: "ETFA");
+        var etfb = await ledger.AddSecurityAsync("ETFB", ticker: "ETFB");
+        var etfc = await ledger.AddSecurityAsync("ETFC", ticker: "ETFC");
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        foreach (var (id, day) in new[] { (etfa, 10), (etfb, 11), (etfc, 12) })
+        {
+            var buy = await client.PostAsJsonAsync(
+                $"/api/ledgers/{ledger.LedgerId}/investment-transactions",
+                new CreateInvestmentTransactionRequest
+                {
+                    BrokerageAccountId = brokerage.Id, PostedAt = Day(2026, 1, day), Action = "buy",
+                    SecurityId = id, Shares = 10m, Price = 100m, Amount = 1000m,
+                });
+            Assert.Equal(HttpStatusCode.Created, buy.StatusCode);
+        }
+        await ledger.AddTransactionPairAsync(brokerage.Id, other.Id, 500m, Day(2026, 1, 13), "cash deposit");
+
+        async Task<int> CountAsync(string query) =>
+            (await client.GetFromJsonAsync<RegisterPage>(
+                $"/api/ledgers/{ledger.LedgerId}/transactions?account_id={brokerage.Id}&limit=100{query}"))!
+                .Entries.Count;
+
+        var one = await CountAsync($"&security_id={etfa}");
+        var two = await CountAsync($"&security_id={etfa}&security_id={etfb}");
+        var three = await CountAsync($"&security_id={etfa}&security_id={etfb}&security_id={etfc}");
+        Assert.True(one > 0);
+        Assert.Equal(one * 2, two);
+        Assert.Equal(one * 3, three);
+    }
+
+    [Fact]
+    public void Fingerprint_is_order_independent_and_one_value_differs_from_none()
+    {
+        Guid a = Guid.Parse("00000000-0000-0000-0000-00000000000a");
+        Guid b = Guid.Parse("00000000-0000-0000-0000-00000000000b");
+
+        Assert.Equal(
+            new RegisterFilter(SecurityIds: [a, b], Tags: ["x", "y"], CategoryIds: [b, a]).Fingerprint,
+            new RegisterFilter(SecurityIds: [b, a], Tags: ["y", "x"], CategoryIds: [a, b]).Fingerprint);
+        Assert.NotEqual(RegisterFilter.None.Fingerprint, new RegisterFilter(SecurityIds: [a]).Fingerprint);
+        Assert.NotEqual(new RegisterFilter(SecurityIds: [a]).Fingerprint, new RegisterFilter(SecurityIds: [a, b]).Fingerprint);
+        Assert.NotEqual(new RegisterFilter(SecurityIds: [a]).Fingerprint, new RegisterFilter(CategoryIds: [a]).Fingerprint);
+        // An empty list is no filter, not "matches nothing".
+        Assert.False(new RegisterFilter(SecurityIds: [], Tags: [], CategoryIds: []).IsActive);
+        Assert.Equal(string.Empty, new RegisterFilter(Tags: []).Fingerprint);
+    }
+
+    [Fact]
     public async Task Filter_pages_across_the_cursor_returning_all_matches_and_no_non_matches()
     {
         var ledger = await SyntheticLedger.CreateAsync(Db);

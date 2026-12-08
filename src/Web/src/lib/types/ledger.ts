@@ -57,7 +57,9 @@ export interface ConsistencyMismatch {
      *  A `quote_currency` row carries 0 in `stored`, `expected` and `diff`; what
      *  differs is in `field`, in words. In a repair's `notRepaired` the reason is the
      *  code saying why the row was left: the Yahoo lookup's (`fetch-failed`,
-     *  `rate-limited`, `currency-unknown`, …) or `quote-symbol-not-public`. */
+     *  `rate-limited`, `currency-unknown`, …) or `quote-symbol-not-public`; a
+     *  `category_amounts` repair's `rate-unavailable`, with `field` naming each missing
+     *  exchange rate a later transfer of shares needs. */
     reason?: string | null;
     /** Whether the transaction `headerId` names is hidden (ADR-0072 D1): its register
      *  shows it only in the Hidden view, where its link opens. Set by `category_amounts`

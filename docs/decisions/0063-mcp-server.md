@@ -9,9 +9,10 @@
   `find_in_kind_transfer_candidates`, allocation `dimension` + look-through, and
   tax_status / classification fields on the list tools. A later read-surface pass
   added fail-loud enum params (an unknown value errors with the valid list instead
-  of silently defaulting), `list_upcoming_reminders`, `list_tags`, and a tag filter
+  of silently defaulting; the list reaches the client only since the 2026-11-25
+  amendment), `list_upcoming_reminders`, `list_tags`, and a tag filter
   on `list_transactions` / `transaction_summary`.
-* Amended by: [ADR-0105](0105-a-cookie-alone-is-not-enough.md) (consent from a server-held ticket, `form_post` removed, the redirect rule enforced); [ADR-0108](0108-memo-and-tags-per-side.md) (memo and tags are read as a register shows them); [ADR-0109](0109-overview-is-an-attention-first-home.md), 2026-11-06 (`transaction_summary` returns what `GET /reports/summary` returns: the display currency, and with `topN` the drawn rows and the rest); [ADR-0104](0104-reports-are-a-place-you-go.md), 2026-11-09 (`returns_series`, and an in-kind transfer valued at market in `returns`); [ADR-0114](0114-benchmarks-and-currency-conversion.md), 2026-11-13 (`returns_series` takes a `benchmark`; every figure that combines accounts converts into the ledger's reporting currency, and `mixedCurrency` is gone); [ADR-0104](0104-reports-are-a-place-you-go.md), 2026-11-21 (`returns_series`' money-weighted figure is the 12 months ending at each point, `mwrTrailingYear`)
+* Amended by: [ADR-0105](0105-a-cookie-alone-is-not-enough.md) (consent from a server-held ticket, `form_post` removed, the redirect rule enforced); [ADR-0108](0108-memo-and-tags-per-side.md) (memo and tags are read as a register shows them); [ADR-0109](0109-overview-is-an-attention-first-home.md), 2026-11-06 (`transaction_summary` returns what `GET /reports/summary` returns: the display currency, and with `topN` the drawn rows and the rest); [ADR-0104](0104-reports-are-a-place-you-go.md), 2026-11-09 (`returns_series`, and an in-kind transfer valued at market in `returns`); [ADR-0114](0114-benchmarks-and-currency-conversion.md), 2026-11-13 (`returns_series` takes a `benchmark`; every figure that combines accounts converts into the ledger's reporting currency, and `mixedCurrency` is gone); [ADR-0104](0104-reports-are-a-place-you-go.md), 2026-11-21 (`returns_series`' money-weighted figure is the 12 months ending at each point, `mwrTrailingYear`); [ADR-0104](0104-reports-are-a-place-you-go.md) and [ADR-0085](0085-reporting-ignores-is-active.md), 2026-11-24 (`returns_series` reads `toUtc` as an exclusive end, as `returns` does; `net_worth_history` at a point before the end of the server's UTC today, and `allocation` at a past `asOfUtc`, hold a dated opening balance only from its arrival; `net_worth_history`'s `toUtc` stays inclusive); [ADR-0104](0104-reports-are-a-place-you-go.md) and [ADR-0117](0117-a-figure-opens-its-transactions.md), 2026-11-25 (`transaction_summary` takes the report's ranges, filters, date basis and comparison, and resolves a sliding window with no caller's date at the register's boundary; `list_transactions` takes the same filters, `kinds` and `dateBasis`, and its lines carry the tax date entered and the one used; `list_saved_reports` and `run_saved_report`, which pages a Transactions report by offset; an enumerated parameter takes only its names, and every one it takes is in its description; a refusal the caller can correct, the write path's included, reaches the model as its message; `list_transactions` adds a legacy `payee` or `tagId` to its list, as the spec reader adds a `tagId`, and pages by offset, never a cursor; a `list_transactions` line against the brokerage's own Holdings account names no other side, and a category's line carries the paying account's status, none between two categories; and, 2026-11-26, `list_transactions` with no `accountId` lists no leg on a Holdings account unless `accountIds` names it, as the Transactions report lists none); [ADR-0118](0118-investment-balance-and-loan-reports.md), 2026-11-28 (`run_saved_report` runs every report kind; the investment tools take `accountIds` and refuse an account that is not a brokerage; `realized_gains` splits by tax treatment and lists sales; `investment_income` groups by category and says "(no security)"; both stop at today; `returns_series` follows a group and returns its summary; the net worth tools leave out an account not counted in net worth; `loan_schedule` is new); [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md), 2026-12-02 (the in-kind convert is the `convert_in_kind_transfer` write tool, taking a sale, its buys and a dry run, and the REST convert route is removed; `find_in_kind_transfer_candidates` lists each sale's buys, the cash on each side and whether the pair converts; a write aimed at a conversion's rows is refused as `in-kind-row-locked`, and a guard refusal reaches the model in its own words)
 * Date: 2026-06-25 (v1); 2026-06-26 (v2 slice)
 * Related: ADR-0013 (WebAuthn auth — reused for OAuth login/consent), ADR-0020
   (RLS / `app.user_id` — the real authorization boundary), ADR-0027/0029
@@ -204,7 +205,11 @@ every money figure carries a currency code (USD today, D6 forward-compat; since
 2026-11-03 the account's own, see D6).
 
 Shared list convention: `limit` default 200 / max 500, **keyset cursor** (opaque,
-stable under the chosen sort) with `hasMore` + `nextCursor`.
+stable under the chosen sort) with `hasMore` + `nextCursor`. *(Corrected 2026-11-25: that
+is not what was built. `list_transactions` takes `offset`, a count of lines to skip, and
+returns `offset` and `hasMore`; there is no cursor and no `nextCursor`, and its description
+says so. `run_saved_report`, added that day, pages a Transactions report the same way, 100
+lines at a time; see the amendment of that date.)*
 
 **Tools**
 
@@ -270,7 +275,8 @@ stable under the chosen sort) with `hasMore` + `nextCursor`.
    time-weighted index (100 at the first invested point, not annualised), the covered
    days, the cumulative gain and the money-weighted return to date. It is the chain
    `returns` computes, over flow instants only, with period ends read as marks, so the
-   last point equals `returns`' time-weighted growth. A point with no figure is null
+   last point equals `returns`' time-weighted growth (for the same `fromUtc` and `toUtc`
+   when the window's last day is no later than today; amended 2026-11-24, below). A point with no figure is null
    with a reason code, and a consumer must not read it as zero or carry the previous
    value; the money-weighted return is null with a reason until 365 days are covered.
    Each account is its own series, in its own currency; the ledger-wide series is in the
@@ -278,6 +284,27 @@ stable under the chosen sort) with `hasMore` + `nextCursor`.
    each instant's rate before the chain runs (amended 2026-11-13, ADR-0114 D7). A day interval is refused, as is a request
    for more than 600 period ends in one series (400). The read runs in one repeatable-read
    snapshot. `returns` and `returns_cost_estimate` are unchanged.
+
+   *(Amended 2026-11-24, ADR-0104 D5 and D6.)* `returns_series` reads its window's edges as
+   `returns` does (the window's edges, below): `fromUtc` is an inclusive start and `toUtc`
+   an exclusive end, so the last point is the portfolio at the last instant before `toUtc`,
+   and a posting, dividend or price dated at `toUtc` belongs to the next window. A calendar
+   year, `toUtc` the next year's first instant, therefore has 12 month ends, not 13, the
+   last at the last instant of 31 December. With no `toUtc` the window ends at now, the end
+   of the caller's today as the register counts it, which is itself counted. The result's
+   `to` is the last instant the series counts, its last period end: the instant before an
+   explicit end, or now when that is earlier. For a window whose last day is no later than
+   today, the last point equals `returns`' time-weighted growth for the same `fromUtc` and
+   `toUtc`. A window that ends later stops at now, while `returns` values its end itself,
+   and so also counts what is dated between today and that end, scheduled rows included.
+   A window whose `fromUtc` and `toUtc` are both after now has the earlier of the two as
+   its one and only point, and as the result's `to`; so does one whose `toUtc` equals its
+   `fromUtc`. A `fromUtc` after now with no `toUtc` is read as the window from now to it,
+   so its one point is now. (Since [ADR-0118](0118-investment-balance-and-loan-reports.md)
+   D2, a window that opens after now, with a `toUtc` or none, has no point and a null
+   `summary`.) An explicit `toUtc` was read as the last instant counted, so
+   the last point counted what was dated at it, and a calendar year had a 13th point at
+   the next year's first instant.
 
    *(Amended 2026-11-21, ADR-0104 D6.)* The money-weighted figure is `mwrTrailingYear`,
    the money-weighted return of the 12 months ending at each point: what `returns` gives
@@ -332,7 +359,12 @@ stable under the chosen sort) with `hasMore` + `nextCursor`.
    returns.endValue` holds when both value the same instant: with no instant given,
    the end of the caller's today; for a returns window with an explicit `toUtc`,
    which is exclusive, the instant one microsecond before it, where that window's
-   end is valued. Without it, two reports could
+   end is valued. *(Amended 2026-11-24: at an `asOfUtc` before now, a brokerage whose
+   dated non-zero opening balance has not arrived holds no cash and needs no rate, as
+   `returns` values it, so the identity holds there. At now, and at a later instant before
+   that balance arrives, it has one exception, a funded balance that has not arrived by
+   now, set out in the 2026-11-24 amendment below.)*
+   Without it, two reports could
    disagree on those totals with nothing in either response to explain it. It
    further reports `undecomposedMultiAssets`: a `multi_asset` security with no
    `security_components` cannot be looked through, so a portfolio held mostly
@@ -371,6 +403,23 @@ stable under the chosen sort) with `hasMore` + `nextCursor`.
    longer counts the currency move on a foreign brokerage's balance before that balance
    arrived. A balance with no start date has no day it arrived and is held at every
    instant.
+
+   *(Amended 2026-11-24, ADR-0085.)* The same rule, now one shared helper
+   (`OpeningBalanceArrival`), also decides `net_worth_history` (item 10), the overview's
+   net worth on the past day it compares with (`GET /overview?since`), and `allocation` at
+   an `asOfUtc` before now: an account whose balance has not arrived holds nothing at that
+   instant and needs no rate there. A current figure still counts every balance as the
+   register shows it, a start date after today included: `net_worth`, `list_accounts`,
+   `account_portfolio`, `allocation` at or after now, and the history's point at the end
+   of today, which holds every account and so stays the overview's figure. `returns` and
+   `returns_series` apply the rule at every instant, now included, because the balance is
+   a contribution there, dated at its arrival, and a balance held without the contribution
+   that brings it in would read as gain. So the identity `totalMarketValue +
+   excludedBrokerageCash == returns.endValue` has one exception, at now and at a later
+   instant before the arrival: a brokerage whose funded opening balance has not arrived by
+   now (its start date is after today, and no posting by today brought it in) has that
+   balance in `excludedBrokerageCash`, as `net_worth` counts it, but not in
+   `returns.endValue`. ADR-0085's 2026-11-24 amendment lists every reader and why.
 
    **The window's edges.** `fromUtc` is inclusive and `toUtc` exclusive, compared
    at the microsecond, timestamptz's resolution. An explicit window's start is
@@ -435,12 +484,18 @@ stable under the chosen sort) with `hasMore` + `nextCursor`.
    ledger's reporting currency, and a figure that needs a missing rate is null with
    `rateUnavailable`; there is no `mixedCurrency`. It
    passes no local date, so a sliding window resolves against the clock, as
-   before. Its description says how to read them.)*
+   before. Its description says how to read them.)* *(Amended 2026-11-25: with no local
+   date a sliding window now ends where the register's Scheduled rows begin on the
+   server's UTC date, as ADR-0104 D5 has always said; and the tool takes the report's
+   ranges, filters, date basis and comparison. See the amendment of that date.)*
 7. `list_transactions(ledgerId, accountId?, categoryId?, payeeId?, minAmount?, maxAmount?, text?, direction=inflow|outflow|all, fromUtc?, toUtc?, sort{field=date|amount|absAmount,dir}, limit, cursor?)`
    — line-level drill over `resolved_transactions`. No forced date window.
    *(2026-10-27: each line's memo and tags are read as one register shows them;
    see the amendment of that date. 2026-11-03: each line also carries `legId`, its
-   own leg, and `currencyCode`, the currency its amount is in; see D6.)*
+   own leg, and `currencyCode`, the currency its amount is in; see D6. 2026-11-25: it
+   pages by `offset`, not `cursor`, as the correction above says, and takes the
+   report's filters, `kinds` and `dateBasis`; with no `accountId` it lists no leg on a
+   brokerage's Holdings account (2026-11-26); see the amendment of that date.)*
 8. `list_accounts(ledgerId, includeCategories=false, includeInactive=false, type?)`
    — catalog + **Overview-consistent** balances (investment = cash + holdings MV),
    `parentId` tree, `class` (asset|liability|none), and `taxStatus` (ADR-0066:
@@ -459,6 +514,16 @@ stable under the chosen sort) with `hasMore` + `nextCursor`.
     at 600 points (widen the interval over long ranges). Track-2 historical
     valuations; the same feeder unlocks `returns` TWR (item 5). Computed live —
     the ADR-0008 materialized view stays deferred.
+
+    *(Amended 2026-11-24.)* `toUtc` stays inclusive, deliberately unchanged: the final
+    point is at `toUtc` itself and counts anything dated at it, unlike the range tools
+    (`transaction_summary`, `returns`, `returns_series`), which read an exclusive end. So
+    `toUtc` the next year's first instant gives a calendar year 13 monthly points, the
+    last at that instant. An account whose dated non-zero opening balance has not arrived
+    by a point (item 5, the 2026-11-21 and 2026-11-24 amendments) holds nothing there and
+    needs no rate there. MCP sends no caller's date, so the server's UTC today stands in:
+    the point at or after the end of that day holds every account, as `net_worth` does,
+    and earlier points apply the rule. The window is not clamped to now.
 
 **Enablement (D8):** `system_settings` table (migration 147, key/value,
 admin-writable), `mcp.enabled` default false; effective gate = `Api:Mcp:Enabled`
@@ -540,3 +605,180 @@ reads. Every read tool reads the stored presentation, the same values the regist
 
 The write side (`set_transaction_tags` requiring `accountId`) is ADR-0081's amendment of
 this date.
+
+## Amendment — 2026-11-25: the report's settings, saved reports, and parameters that take only their names (ADR-0104, ADR-0117)
+
+The app's reports gained ranges, filters, a tax-date basis, comparison and saved-report
+details ([ADR-0104](0104-reports-are-a-place-you-go.md) D3 to D5, amended the same day, and
+[ADR-0117](0117-a-figure-opens-its-transactions.md)). The tools take the same settings, so a
+question asked in the app can be asked here. `transaction_summary` names each as the stored
+spec names it but for three: its period is `timeBucket` where the spec's is `bucket`, and its
+fixed bounds are `fromUtc` and `toUtc` where the spec's are `from` and `to`. One default
+differs too: an absent `dateMode` is `static` there and a sliding window in a stored spec, as
+its bullet below says. A saved report itself runs through `run_saved_report`, which reads its
+spec as the app does.
+
+- **`transaction_summary`** adds `dateMode` (`static`, the default, or `sliding`),
+  `windowCount`, `windowUnit`, `windowAlign` and `windowComplete` for a sliding window,
+  `dateBasis` (`posted` or `tax`), `compare` (`previousPeriod` or `previousYear`), and the
+  filters `accountIds`, `categoryIds`, `payees`, `noPayee`, `tagIds`, `untagged`, `minAmount`,
+  `maxAmount`, `text` and `cleared`, with the app's meaning. `tagId` stays, as a legacy alias
+  for one more tag, added to `tagIds` when both are given, as the one spec reader adds a
+  stored `tagId` (and as `list_transactions` does, below). With no dates it keeps its fixed all-time range, as it always has, rather
+  than the app's last 12 months: changing that would silently change the answer to every
+  existing call; a sliding window's absent settings take the app's (12, months, aligned)
+  (settled by Claude, 2026-11-25). A window setting on a fixed range, or dates on a sliding
+  one, is refused rather than ignored. It returns the server's figures beside each group:
+  `periodCount`, `averageTotal`, each group's `average` and `percent`, and with a comparison
+  `previous` and each group's `previous`, `change`, `changePercent` and `isNew`, with
+  `previousOnly` on a group with money only in the compared window and
+  `previousRateUnavailable` where the compared window's figure needed a missing rate; "new"
+  and a null `changePercent` are judged at the currency's minor units, and a range open at its
+  end is counted to date in both windows (ADR-0104 D4 and D5). Its description says how the
+  top-N cut keeps or folds a group with money only in the compared window. With no caller's
+  date a sliding window ends where the register's Scheduled rows begin on the server's UTC
+  date (ADR-0104 D5), where it ended at the clock's instant.
+- **`list_transactions`** adds `accountIds`, `categoryIds` (each with its subcategories),
+  `payees`, `noPayee`, `tagIds`, `untagged`, `cleared`, `kinds` (`expense`, `income`,
+  `transfer`; absent lists every line, adjustment lines too) and `dateBasis`, each read from
+  the line as the Transactions report reads its lines. `text` now matches what the register's
+  search matches, as written (no wildcards): payee, the memo the line is shown with and its
+  `transactionMemo`, check number, the other side's account or category name, and the tags in
+  play; it matched payee and memo, with `%` and `_` as wildcards. Each line carries
+  `transactedAt` (the tax date entered, or null) and `taxDate` (the one used,
+  [ADR-0116](0116-tax-date-entered-vs-implied.md)). A brokerage's line against its own
+  Holdings account carries `counterpartyAccountId` and `counterpartyAccountName` null, as the
+  brokerage's register names no other side and as the Transactions report's line does (one
+  shared condition). With no `accountId`, it lists only the accounts `list_accounts` lists
+  with `includeInactive`, as the Transactions report reads its lines
+  (`AccountsRepository.NotAHoldingsSibling`): never a leg on a brokerage's Holdings account
+  unless `accountIds` names it, where it listed that leg as a line of its own, on an account
+  `list_accounts` does not list, beside the brokerage's line. Every investment event with a
+  leg there has one on its brokerage, carrying the same tags, so each is still listed, on the
+  brokerage, and the description says so (settled by Claude, 2026-11-26). An `accountId`
+  that names a Holdings account still lists that register. Each line's `status` is the real
+  account's leg's, as `cleared` reads it:
+  the line's own, or on a category's line (a category as `accountId`) that of the account
+  that paid it, and null on a posting between two categories, where every category line read
+  the category leg's own `uncleared` (defect, fixed here). The tool's description says what
+  both hold. `payee` and `tagId` stay as legacy
+  aliases, each added to `payees` or `tagIds` (a line matches any of them), as the one spec
+  reader and `transaction_summary` add a legacy `tagId`, so the three read the pair alike.
+  Their descriptions now say so, and the tool's no longer lists `payee` among the filters
+  that must all hold, which read as if a call giving both forms needed a line to match both
+  (defect, fixed here). It stays on its own
+  listing rather than the Transactions report's: that one reads only real accounts and every
+  line from its own side, and every surface that serves it pages at most 100 lines, which
+  would change what `accountId` (a category's register too), `limit` (up to 500) and a
+  transfer's line return to existing callers (settled by Claude, 2026-11-25).
+- **`list_saved_reports`** (new, read) lists the saved reports the caller can see in a ledger,
+  their own and those shared with it, as RLS decides for the app: `id`, `name`,
+  `description`, `kind` (`income-and-expenses`, `transactions` or `returns`), `shared`,
+  `mine`, and `subtitle`, the sentence the report's card shows, null when the stored spec
+  cannot be read. `kind` is the kind the report is stored as, read from its `kind` key, even
+  when the rest of its spec cannot be read, as the app's card reads it.
+- **`run_saved_report`** (new, read) runs one by id with the settings the app runs it with: the
+  one default set for an absent key (ADR-0104 D5), and a Returns report's own. It returns the
+  report's `id`, `name`, `kind` and `subtitle` and one of `summary` (as `transaction_summary`
+  gives it), `returns` (the series, with a benchmark the ledger no longer holds answered as the
+  app answers it) or `lines`. For a Transactions report it takes `offset` (0 by default) and
+  returns up to 100 of the report's lines from there, in the report's own order, with
+  `offset`, `limit` and `hasMore`, and its description says to call it again with the offset
+  moved on by the lines returned while `hasMore` holds (ADR-0117 D5). It pages itself rather
+  than pointing at `list_transactions`, whose listing orders, filters and presents lines
+  differently, so its later pages would not continue the report. A negative offset is
+  refused, and so is an offset on a report of another kind, which runs whole. A report the
+  caller cannot see, and one whose spec cannot be read, are refused with a message.
+- **A refusal the caller can correct reaches the model as its message** (defect, fixed here).
+  The SDK passes the client only a generic error for any exception but its own, so until now
+  each refusal below arrived as "An error occurred invoking" the tool, without the valid
+  values the fail-loud parameters promise, and the model could not tell what to change. A
+  refusal is now its own exception (`McpRefusalException`), and the audit filter answers it,
+  and the reporting code's own refusal (`ReportRequestException`), with an error result whose
+  text is the message, audited as an error: a value an enumerated
+  parameter does not take, a setting that does not apply to the rest of the call, a saved
+  report not found or unreadable, the read tools' other refusals of what they were sent
+  (`account_portfolio`, `budget_progress`, `returns_series`, `allocation`), and the write
+  path's refusals: writes switched off and a read-only token (`McpWriteGuard`, at the top of
+  every write tool), and a caller who cannot write to the ledger or a write that does not
+  name its `ledgerId` (`McpLedgerWriteAuthFilter`, before the tool runs). Each write refusal
+  is made where it was and nothing is written; only what the client reads, and how the
+  refusal is recorded, changed: its audit row is finalized `error` with the text, as every
+  refusal's is, where it held the exception, and it is logged at Warning, where it was
+  logged as a fault. The access refusal reads the same for a viewer and for a caller with no
+  grant on the ledger, so it never says whether the ledger exists; it named a viewer for both
+  (settled by Claude, 2026-11-25). Any other fault stays the SDK's generic error, since its
+  message can name internals; so does a write refused because no authorizer is registered
+  to ask, a fault of the host rather than of the call. `McpRefusalTextTests` holds each text
+  on the wire, through `/mcp`, with the write left undone, the audit row and the log level.
+- **An enumerated parameter takes only its names**, in any case: a number, which `Enum.TryParse`
+  read as a value, and a comma-separated list are refused, and the error lists the accepted
+  names. A parameter that takes fewer values than its type has takes only those:
+  `net_worth_history` and `returns_series` take `interval` month, quarter or year, where `none`
+  was read as months and `day` was refused deeper in, and `investment_income` takes `timeBucket`
+  none, month, quarter or year, where `day` was answered in months. Every value a parameter
+  accepts is named in its description, which `transaction_summary`'s left `tag`,
+  `categoryKind` and `day` out of; `McpEnumDescriptionCatalogTests` fails on a parsed value a
+  description does not name (defect, fixed here).
+- **`merge_category`** says in its description that a merge repoints saved reports filtered
+  on the merged-away category and that `dryRun` does not preview it, and its result counts
+  the saved reports that now filter on the target, as `merge_tags`' does: those the caller
+  can see, never another member's private ones.
+
+## Amendment — 2026-11-28: every report kind, several accounts, gains by tax treatment, and the loan schedule (ADR-0118)
+
+The app's reports gained seven kinds, an As of date, Returns for a group of brokerages, a
+loan schedule and an account left out of net worth
+([ADR-0118](0118-investment-balance-and-loan-reports.md)). The tools follow, so a question
+asked in the app can be asked here.
+
+- **`run_saved_report`** runs every kind, each returning exactly what its endpoint returns
+  for the stored spec with no caller's date: `netWorth`, `balances`, `portfolio`,
+  `allocation`, `gains`, `investmentIncome` (the summary's shape) and `loanSchedule`, beside
+  `summary`, `returns` and `lines`; Returns runs for the spec's accounts, with each account's
+  line when the spec says so. An As of preset resolves on the server's UTC date, and the
+  description says so. A run the reporting code refuses is answered "The saved report
+  '<name>' cannot be run: " and the reason. **`list_saved_reports`** names all ten kinds,
+  and each subtitle is the card's sentence, with the accounts, securities and loan it names
+  read for every kind and an As of preset's day resolved on the server's UTC date.
+- **Several accounts.** `holdings_snapshot`, `allocation`, `investment_income`,
+  `realized_gains`, `returns`, `returns_series` and `returns_cost_estimate` take
+  `accountIds`, any of the ledger's brokerages, none meaning all; the old `accountId` stays,
+  added to the list. More than 1000 ids are refused. An id that is not one of the ledger's
+  brokerages (a holdings sibling, a bank account, another ledger's, an unknown id) is
+  refused with a message, where `holdings_snapshot` accepted a sibling and every tool
+  answered an unknown id with nothing (settled by Claude, 2026-11-28). One brokerage chosen
+  puts the answer in its currency; several, in the reporting currency.
+- **`holdings_snapshot`** rows carry `pricedFrom` (`close`, `trade` or `cost`, the weakest
+  across brokerages).
+- **`allocation`** rows carry `bucketId`, the security's or the brokerage's id under those
+  groupings, and a security row is one security, where two with the same label were one row
+  (ADR-0118 D16). The chosen brokerages' cash is the cash it names.
+- **`realized_gains`** takes `taxTreatments` (`taxable`, `taxDeferred`, `taxFree`, `other`,
+  `notSet`), each sale counted under its brokerage's tax treatment, no tax status `notSet`
+  and never taxable ([ADR-0066](0066-account-tax-status.md), amended the same day); its rows
+  name the treatments among their sales; `includeSales` adds each sale with its lots, term
+  and treatment, newest first, a security's sales adding up to its row exactly (the oldest
+  takes the rounding rest of a converted figure, ADR-0118 D4), so every sale to the totals.
+- **`investment_income`** groups by `category` too, the category each payment was booked
+  to, and names a payment with no security "(no security)", where it said "(misc income)".
+- **Both stop at today.** With no `toUtc`, or one later than the register's Scheduled
+  boundary on the server's UTC date, `realized_gains` and `investment_income` stop there, so
+  a scheduled sale or payment is not counted (ADR-0118 D16).
+- **`returns`, `returns_cost_estimate` and `returns_series`** follow a group of brokerages as
+  one portfolio: money or shares moved between two of them is no flow, and from any other
+  account it is money in or out (ADR-0118 D10). A group is scope `accounts`, its line
+  listing its `accountIds`; the roster of accounts is the ledger's alone. `returns_series`
+  takes `showEachAccount` (the old `includeAccounts` still read: either on adds the lines)
+  and returns `summary`, the combined line's figures over its window.
+- **`net_worth`** leaves an account not counted in net worth out of every total but
+  `investmentsValue`, and lists it in its breakdown with `countsInNetWorth: false`.
+  **`net_worth_history`** leaves it out of every point, names it in `excludedAccounts`, and
+  gives each point `assets`, `liabilities` and `change`, with `previous`, the point before
+  the first; its `toUtc` stays inclusive and its `interval` month, quarter or year.
+  **`list_accounts`** carries `countsInNetWorth`.
+- **`loan_schedule`** (new, read) lists a loan's payments still to come, every row, as the
+  Loan schedule report does (ADR-0118 D11); with no `loanAccountId`, the ledger's first loan
+  by name.
+- **`set_account_counts_in_net_worth`** (new, write, audited) and the `merge_securities`
+  repoint of saved reports are [ADR-0068](0068-mcp-write-surface.md)'s, amended the same day.

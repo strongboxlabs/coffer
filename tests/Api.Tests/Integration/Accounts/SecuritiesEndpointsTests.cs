@@ -563,4 +563,153 @@ public sealed class SecuritiesEndpointsTests : DatabaseTest
         Assert.Equal(10m, page.Items[0].Quantity);
         Assert.Equal(1, page.TotalCount);
     }
+
+    // ---- Share decimals (ADR-0120) -------------------------------------------------
+
+    private static string SharesCode(JsonElement body) => body.GetProperty("code").GetString()!;
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(12)]
+    public async Task Create_stores_share_decimals_and_both_reads_return_them(int places)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var response = await client.PostAsJsonAsync(
+            $"/api/ledgers/{ledger.LedgerId}/securities",
+            new CreateSecurityRequest { Name = "Fund A", ShareDecimals = places });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("securityId").GetGuid();
+
+        var detail = await client.GetFromJsonAsync<SecurityDetailDto>($"/api/ledgers/{ledger.LedgerId}/securities/{id}");
+        Assert.Equal(places, detail!.ShareDecimals);
+        var list = await client.GetFromJsonAsync<List<SecuritySummaryDto>>($"/api/ledgers/{ledger.LedgerId}/securities");
+        Assert.Equal(places, Assert.Single(list!).ShareDecimals);
+        await using var db = Db.NewDbContext();
+        Assert.Equal(places, await db.Securities.AsNoTracking().Where(s => s.Id == id).Select(s => s.ShareDecimals).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Create_without_share_decimals_keeps_four()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var response = await client.PostAsJsonAsync(
+            $"/api/ledgers/{ledger.LedgerId}/securities", new { name = "Fund A" });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("securityId").GetGuid();
+
+        var detail = await client.GetFromJsonAsync<SecurityDetailDto>($"/api/ledgers/{ledger.LedgerId}/securities/{id}");
+        Assert.Equal(4, detail!.ShareDecimals);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(13)]
+    public async Task Create_rejects_share_decimals_outside_zero_to_twelve(int places)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var response = await client.PostAsJsonAsync(
+            $"/api/ledgers/{ledger.LedgerId}/securities",
+            new CreateSecurityRequest { Name = "Fund A", ShareDecimals = places });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal("security-share-decimals-invalid",
+            SharesCode(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement));
+        await using var db = Db.NewDbContext();
+        Assert.Equal(0, await db.Securities.AsNoTracking().CountAsync(s => s.LedgerId == ledger.LedgerId));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(12)]
+    public async Task Patch_sets_share_decimals_on_any_security_and_leaves_them_when_omitted(int places)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var sec = await ledger.AddSecurityAsync(name: "Fund A", ticker: "FNDA", shareDecimals: 6);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var url = $"/api/ledgers/{ledger.LedgerId}/securities/{sec}";
+
+        // Omitted: untouched.
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await client.PatchAsJsonAsync(url, new PatchSecurityRequest { Name = "Fund A2" })).StatusCode);
+        Assert.Equal(6, (await client.GetFromJsonAsync<SecurityDetailDto>(url))!.ShareDecimals);
+
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await client.PatchAsJsonAsync(url, new PatchSecurityRequest { ShareDecimals = places })).StatusCode);
+        Assert.Equal(places, (await client.GetFromJsonAsync<SecurityDetailDto>(url))!.ShareDecimals);
+        var list = await client.GetFromJsonAsync<List<SecuritySummaryDto>>($"/api/ledgers/{ledger.LedgerId}/securities");
+        Assert.Equal(places, Assert.Single(list!).ShareDecimals);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(13)]
+    public async Task Patch_rejects_share_decimals_outside_zero_to_twelve_and_changes_nothing(int places)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var sec = await ledger.AddSecurityAsync(name: "Fund A", ticker: "FNDA", shareDecimals: 6);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var url = $"/api/ledgers/{ledger.LedgerId}/securities/{sec}";
+
+        var response = await client.PatchAsJsonAsync(url, new PatchSecurityRequest { Name = "Renamed", ShareDecimals = places });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal("security-share-decimals-invalid",
+            SharesCode(JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement));
+        var detail = await client.GetFromJsonAsync<SecurityDetailDto>(url);
+        Assert.Equal(6, detail!.ShareDecimals);
+        Assert.Equal("Fund A", detail.Name);
+    }
+
+    /// <summary>A trade of <paramref name="security"/> the Moneydance import wrote, with the
+    /// header flags a test sets afterwards (the API entity reads no import-source field, so
+    /// the seed helper writes the marker).</summary>
+    private async Task AddImportedTradeAsync(SyntheticLedger ledger, Guid brokerage, Guid holdings, Guid security,
+        bool hidden = false)
+    {
+        var legId = await ledger.AddInvestmentBuyAsync(
+            brokerage, holdings, security, 1m, 100m, new DateTime(2026, 3, 2, 12, 0, 0, DateTimeKind.Utc),
+            importSource: "moneydance_export");
+        if (!hidden) return;
+        await using var db = Db.NewDbContext();
+        var headerId = await db.TxnLegs.Where(l => l.Id == legId).Select(l => l.HeaderId).SingleAsync();
+        var header = await db.TxnHeaders.SingleAsync(h => h.Id == headerId);
+        header.IsHidden = true;
+        await db.SaveChangesUnderLedgerLockAsync(ledger.LedgerId);
+    }
+
+    [Fact]
+    public async Task Detail_says_a_security_has_Moneydance_imported_trades_only_for_a_live_trade_leg()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage A");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var typed = await ledger.AddSecurityAsync("Fund A", "FNDA");
+        var imported = await ledger.AddSecurityAsync("Fund B", "FNDB");
+        var hiddenOnly = await ledger.AddSecurityAsync("Fund C", "FNDC");
+        await AddImportedTradeAsync(ledger, brokerage.Id, holdings, imported);
+        await AddImportedTradeAsync(ledger, brokerage.Id, holdings, hiddenOnly, hidden: true);
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        async Task<bool> FlagAsync(Guid id) => (await client.GetFromJsonAsync<SecurityDetailDto>(
+            $"/api/ledgers/{ledger.LedgerId}/securities/{id}"))!.HasMoneydanceImportedTrades;
+
+        Assert.False(await FlagAsync(typed));
+        Assert.True(await FlagAsync(imported));
+        Assert.False(await FlagAsync(hiddenOnly));
+    }
 }

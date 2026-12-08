@@ -46,6 +46,8 @@ public sealed partial class StoredNotesTestSeedTests
             "rewinds a database staged before migration 260 to each importer vintage, for 264's data steps",
         ["tests/Importer.Moneydance.Tests/Db/Migration263InKindSaleTests.cs"] =
             "replays an earlier release's post-import step on a database staged before migration 260, for 263's in-kind rebuild",
+        ["tests/Api.Tests/Integration/Schema/Migration305UpgradeTests.cs"] =
+            "stages the schema before migration 305 and inserts headers with no legs, which have no stored presentation",
         ["tests/Api.Tests/Integration/Infra/TxnHeaderSeed.cs"] =
             "inserts a header with no legs, which has no stored presentation",
         ["tests/Api.Tests/Integration/Transactions/StoredNotesConsistencyTests.cs"] =
@@ -64,6 +66,9 @@ public sealed partial class StoredNotesTestSeedTests
         ["tests/Api.Tests/Integration/Infra/StressLedger.cs"] = "SeedLedgerAsync",
         ["tests/Api.Tests/Integration/Transactions/StoredNotesBackfillTests.cs"] =
             "The_backfill_stores_what_the_rule_computes_and_converges_after_a_partial_run",
+        ["tests/Api.Tests/Integration/Schema/Migration309UpgradeTests.cs"] = "SeedAsync",
+        ["tests/Api.Tests/Integration/Schema/Migration312UpgradeTests.cs"] = "SeedAsync",
+        ["tests/Api.Tests/Integration/Schema/Migration313UpgradeTests.cs"] = "SeedAsync",
     };
 
     /// <summary>

@@ -61,8 +61,14 @@ public sealed partial class RlsCatalogTests : DatabaseTest
         ["current_app_user_is_admin"] =
             "reads users.is_admin for policies; a definer so the check cannot recurse into users' own policy",
         ["saved_reports_repoint_tag"] =
-            "rewrites saved_reports.spec.tagId across members on a tag merge, after the caller's "
-            + "owner/editor grant check",
+            "rewrites the merged-away tag in saved_reports.spec.tagIds across members on a tag "
+            + "merge, after the caller's owner/editor grant check",
+        ["saved_reports_repoint_category"] =
+            "rewrites the merged-away category in saved_reports.spec.categoryIds across members on "
+            + "a category merge, after the caller's owner/editor grant check",
+        ["saved_reports_repoint_security"] =
+            "rewrites the merged-away security in saved_reports.spec.securityIds across members on "
+            + "a security merge, after the caller's owner/editor grant check",
     };
 
     /// <summary>
@@ -71,7 +77,8 @@ public sealed partial class RlsCatalogTests : DatabaseTest
     /// one that changes other members' rows may not. Which definers write is read from
     /// their SQL too, so a writing definer declared as a reading one fails.
     /// </summary>
-    private static readonly HashSet<string> WritingDefiners = ["saved_reports_repoint_tag"];
+    private static readonly HashSet<string> WritingDefiners =
+        ["saved_reports_repoint_tag", "saved_reports_repoint_category", "saved_reports_repoint_security"];
 
     /// <summary>
     /// A statement that writes rows, or a dynamic statement, which could: in a definer's

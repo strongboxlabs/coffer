@@ -1,3 +1,5 @@
+import { Fragment } from 'react';
+
 import { PATH_SEPARATOR, fullGroupName, type GroupNameParts } from './groupLabel';
 
 /**
@@ -24,11 +26,22 @@ export function GroupName({ parts, wrap = false }: { parts: GroupNameParts; wrap
     if (parts.parents.length === 0) {
         return <span className="min-w-0 truncate" title={full}>{parts.leaf}</span>;
     }
+    // On paper the name wraps rather than being cut (index.css prints it as one run of
+    // text), and a <wbr> after each separator is where it breaks; on screen the parts
+    // are nowrap, so it changes nothing there.
     return (
         <span className="flex min-w-0" title={full} data-group-path>
-            <span className="min-w-0 truncate">{parts.parents.join(PATH_SEPARATOR)}</span>
+            <span className="min-w-0 truncate">
+                {parts.parents.map((parent, i) => (
+                    <Fragment key={i}>
+                        {i > 0 ? <>{PATH_SEPARATOR}<wbr /></> : null}
+                        {parent}
+                    </Fragment>
+                ))}
+            </span>
             <span className="max-w-full shrink-0 truncate">
                 {PATH_SEPARATOR}
+                <wbr />
                 {parts.leaf}
             </span>
         </span>

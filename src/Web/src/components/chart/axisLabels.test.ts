@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { LABEL_SPACINGS, hideLabelBelow, hideLastBelow, labelLength, labelSpacings } from './axisLabels';
+import { LABEL_SPACINGS, hideLabelBelow, hideLastBelow, labelLength, labelSpacings, sparseLabelCells } from './axisLabels';
 
 /** The labels drawn when the columns call for spacing `k`. */
 const drawnAt = (count: number, k: number) =>
@@ -88,6 +88,95 @@ describe('hideLastBelow', () => {
                 expect(value(hideLastBelow(length, n)), `${length} over ${n}`).toBeGreaterThanOrEqual(needed - 1e-9);
             }
         }
+    });
+});
+
+/** Year labels over `n` monthly columns, the first column being month `firstMonth` (0 = January): what axisLabelsFor makes. */
+const yearLabels = (n: number, firstMonth = 0) =>
+    Array.from({ length: n }, (_, i) => ((firstMonth + i) % 12 === 0 ? String(1990 + Math.floor((firstMonth + i) / 12)) : ''));
+
+/** The ch a hide class needs its container to reach (`@max-[Xch]` hides below X). */
+const thresholdCh = (cls: string) => (cls === '' ? 0 : Number(/@max-\[([\d.]+)ch\]\/period/.exec(cls)![1]));
+
+/** The labels of a sparse axis drawn when each COLUMN is `columnCh` wide, as the browser would pick them. */
+const drawnSparse = (labels: string[], columnCh: number) => {
+    const sparse = sparseLabelCells(labels)!;
+    const len = labelLength(labels);
+    return sparse.cells.filter((c) => c.span * columnCh >= thresholdCh(hideLabelBelow(len, c.widest))).map((c) => c.index);
+};
+
+describe('sparse labels (a year at each January over monthly columns)', () => {
+    it('the dense rule hid them: a year at every 12th column thins as the 12th label, and its column is too narrow', () => {
+        // The cause, kept as a fact about labelSpacings: 375 columns, a label at 12, 24, ...
+        const dense = labelSpacings(375);
+        expect(dense[12]).toBe(4);
+        expect(dense[24]).toBe(8);
+        // At the page's width a column is about 0.6ch; a year at spacing 4 needs 1.25ch.
+        expect(thresholdCh(hideLabelBelow(4, dense[12]!))).toBeGreaterThan(0.6);
+    });
+
+    it('is recognised only when blanks sit between two or more labels', () => {
+        expect(sparseLabelCells(['2020', '2021', '2022'])).toBeNull();
+        expect(sparseLabelCells(['2020', '', '', ''])).toBeNull();
+        expect(sparseLabelCells(['', '', ''])).toBeNull();
+        expect(sparseLabelCells(yearLabels(30))).not.toBeNull();
+    });
+
+    it('gives each label a cell from its column to the next label, the first from column 0', () => {
+        const { cells } = sparseLabelCells(yearLabels(30, 5))!; // labels at 7 and 19
+        expect(cells.map((c) => [c.index, c.start, c.span])).toEqual([[7, 0, 19], [19, 19, 11]]);
+    });
+
+    it('at the page width (375 months, ~0.6ch a column, 7ch a year) draws every year', () => {
+        const labels = yearLabels(375);
+        const years = labels.flatMap((l, i) => (l === '' ? [] : [i]));
+        // Except a final year of one column (this one is January alone): its own cell
+        // is too small for it, and it is not drawn rather than overlap the year before.
+        expect(drawnSparse(labels, 0.6)).toEqual(years.slice(0, -1));
+        expect(drawnSparse(yearLabels(372), 0.6)).toEqual(years.slice(0, -1));
+    });
+
+    it('at half that width draws every second year, evenly spaced from the first, none overlapping', () => {
+        const labels = yearLabels(375);
+        const drawn = drawnSparse(labels, 0.3);
+        expect(drawn.length).toBeGreaterThanOrEqual(14);
+        expect(drawn.length).toBeLessThanOrEqual(17);
+        const gaps = drawn.slice(1, -1).map((d, j) => d - drawn[j]!);
+        expect(new Set(gaps).size).toBe(1);
+        expect(gaps[0]).toBe(24);
+        for (let j = 1; j < drawn.length; j++) expect((drawn[j]! - drawn[j - 1]!) * 0.3).toBeGreaterThanOrEqual(5 - 1e-9);
+        expect(drawn[0]).toBe(0);
+    });
+
+    it('draws every year while each year has room, and never overlaps at any width', () => {
+        const labels = yearLabels(36);
+        const years = labels.flatMap((l, i) => (l === '' ? [] : [i]));
+        expect(drawnSparse(labels, 2)).toEqual(years); // 24ch a year
+        for (const columnCh of [0.05, 0.1, 0.2, 0.3, 0.45, 0.6, 1, 2]) {
+            const drawn = drawnSparse(labels, columnCh);
+            // The last year's cell is a full one, so it is the plot-edge last label: kept
+            // clear of the first by the axis's width (hideLastBelow), not by its cell.
+            const inner = drawn.slice(0, -1);
+            for (let j = 1; j < inner.length; j++) {
+                // Centres sit at least a label and a gap apart.
+                expect((inner[j]! - inner[j - 1]!) * columnCh, `${columnCh}ch`).toBeGreaterThanOrEqual(5 - 1e-9);
+            }
+        }
+    });
+
+    it('treats a part final year as an ordinary label that must fit its own cell, not as the plot-edge last', () => {
+        const part = sparseLabelCells(yearLabels(25))!; // Jan of year 3 is the last column
+        const lastCell = part.cells.at(-1)!;
+        expect(lastCell.span).toBe(1);
+        expect(lastCell.edgeLast).toBe(false);
+        expect(lastCell.widest).toBe(1);
+        const whole = sparseLabelCells(yearLabels(48))!; // a full last year
+        expect(whole.cells.at(-1)!.edgeLast).toBe(true);
+        expect(whole.cells.at(-1)!.widest).toBe(Infinity);
+    });
+
+    it('leaves dense lists as they were', () => {
+        expect(labelSpacings(13)).toEqual([Infinity, 1, 2, 1, 4, 1, 2, 1, 2, 1, 1, 1, Infinity]);
     });
 });
 

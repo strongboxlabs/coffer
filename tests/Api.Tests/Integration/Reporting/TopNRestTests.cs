@@ -474,7 +474,7 @@ public sealed class TopNRestTests : DatabaseTest
         client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
         var body = await client.GetFromJsonAsync<JsonElement>(
             $"/api/ledgers/{ledger.LedgerId}/reports/summary?measure=Spending&groupBy=Category&bucket=Month"
-            + "&from=2026-01-01T00:00:00Z&to=2026-04-01T00:00:00Z&topN=1");
+            + "&dateMode=Static&from=2026-01-01T00:00:00Z&to=2026-04-01T00:00:00Z&topN=1");
         Assert.Equal("USD", body.GetProperty("currencyCode").GetString());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("total").ValueKind);
         var rest = body.GetProperty("rest");

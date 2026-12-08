@@ -13,7 +13,7 @@ import {
 import { InvestmentRegisterPage } from './InvestmentRegisterPage';
 import { NO_NOTES } from '@/lib/annotations/rowNotesFixture';
 import * as apiModule from '@/lib/api';
-import { formatLedgerDateLong } from '@/lib/dates';
+import { formatLedgerDate, formatLedgerDateLong } from '@/lib/dates';
 import type {
     AccountSummary,
     InvestmentRow,
@@ -375,24 +375,39 @@ describe('InvestmentRegisterPage', () => {
         expect(screen.queryByTitle('No action')).not.toBeInTheDocument();
     });
 
-    it('omits the tax-date line when the tax date is the posted day', async () => {
-        // The common case by far — mig 189 stores transacted_at = posted_at rather
-        // than null, so without this filter every row would carry a redundant line.
-        const txn = makeTxn({
+    it('shows an entered tax date on the posted day, and no line where none was entered', async () => {
+        // The stored tax date is the entered one: a same-day value was typed and
+        // shows; null is "not entered" and draws nothing. Each row is told apart
+        // by its own check number and posted day.
+        const entered = makeTxn({
             id: 't1',
+            headerId: '00000000-0000-0000-0000-000000000ac1',
+            checkNumber: '4031',
             postedAt: '2026-05-01T12:00:00Z',
             transactedAt: '2026-05-01T12:00:00Z',
         });
+        const none = makeTxn({
+            id: 't2',
+            headerId: '00000000-0000-0000-0000-000000000ac2',
+            checkNumber: '4032',
+            postedAt: '2026-05-03T12:00:00Z',
+            transactedAt: null,
+        });
         vi.spyOn(apiModule, 'fetchRegister').mockResolvedValue({
-            entries: [entryOf(txn)],
+            entries: [entryOf(entered), entryOf(none)],
             cursorForOlder: null,
             cursorForNewer: null,
         });
 
         renderPage();
 
-        await screen.findByText(/^ETFA/);
-        expect(screen.queryByText(/^tax /)).not.toBeInTheDocument();
+        const enteredRow = (await screen.findByText('4031')).closest('[role="row"]') as HTMLElement;
+        const noneRow = screen.getByText('4032').closest('[role="row"]') as HTMLElement;
+        expect(within(enteredRow).getByText(/^tax /)).toHaveTextContent(formatLedgerDate('2026-05-01T12:00:00Z'));
+        // Anchored on the row's own date, so the absence is of a rendered row's line.
+        expect(within(noneRow).getByText(formatLedgerDate('2026-05-03T12:00:00Z'))).toBeInTheDocument();
+        expect(within(noneRow).queryByText(/^tax /)).toBeNull();
+        expect(screen.getAllByText(/^tax /)).toHaveLength(1);
     });
 
     it('clicking the status badge cycles the recon status optimistically', async () => {
@@ -920,6 +935,45 @@ describe('InvestmentRegisterPage', () => {
             name: /^Action$/,
         });
         expect((actionSelect as HTMLSelectElement).value).toBe('buy');
+    });
+
+    it('dates a Duplicate today with a blank tax date, as the bank register does', async () => {
+        // The copy is a new event: neither the source's posted date nor its
+        // entered tax date carries over.
+        const txn = makeTxn({
+            id: 't1',
+            postedAt: '2026-05-01T12:00:00Z',
+            transactedAt: '2026-04-28T12:00:00Z',
+        });
+        vi.spyOn(apiModule, 'fetchRegister').mockResolvedValue({
+            entries: [entryOf(txn)],
+            cursorForOlder: null,
+            cursorForNewer: null,
+        });
+        vi.spyOn(apiModule, 'fetchSecurities').mockResolvedValue([]);
+        vi.spyOn(apiModule, 'fetchFrequentCounterparties').mockResolvedValue({
+            accounts: [],
+            categories: [],
+        });
+        vi.spyOn(apiModule, 'fetchHeaderLegs').mockResolvedValue([txn]);
+        // Today is pinned to a day that is neither the source's posted date nor its
+        // tax date, so keeping either would fail, and no run can cross midnight.
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+        try {
+            renderPage();
+
+            const row = (await screen.findByText(/^ETFA · Index ETF A$/)).closest('[role="row"]') as HTMLElement;
+            fireEvent.contextMenu(row);
+            const user = userEvent.setup();
+            await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /^Duplicate/ }));
+
+            const editor = await screen.findByRole('row', { name: /new investment transaction/i });
+            expect(within(editor).getByLabelText('Date')).toHaveValue('2026-06-15');
+            expect(within(editor).getByLabelText('Tax date (optional)')).toHaveValue('');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     // ── A split's lines seen from this account ──────────────────────

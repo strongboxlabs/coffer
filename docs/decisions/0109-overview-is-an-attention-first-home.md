@@ -23,7 +23,13 @@
   shared by Post or skip, the series editor and Review, gains a track for a transfer's
   second amount; extended 2026-11-16, D15: figures print at their currency's places, a
   security's unrealized gain is money at its minor units, and a To review row an import
-  rounded shows the bank's figure in a muted second line, as does its Review… editor)
+  rounded shows the bank's figure in a muted second line, as does its Review… editor);
+  amended 2026-11-24 (D8: a dated opening balance counts at a past day only from when it
+  arrives, so the month-end comparison leaves out an account whose balance has not
+  arrived, as the net-worth history's point does, and the history's point at the end of
+  today holds every account, so it is still the headline; allocation's reconciliation
+  with returns has one exception, a brokerage whose funded opening balance has not
+  arrived by now, until it arrives)
 * Date: 2026-10-31
 * Related: [0021](0021-ui-layout-and-principles.md) (layout and chrome),
   [0023](0023-ui-ux-interaction-conventions.md) (§H, sign colour),
@@ -301,10 +307,15 @@ the application context, so row-level security stays the backstop.
   it equals the history's point for that day; before the ledger's first dated fact it
   is flagged `noHistory` instead. Anything else is 422 `overview-since-invalid`. The
   portfolio gains its cash and whether it spans currencies; each account says whether
-  it is open.
+  it is open. *(Amended 2026-11-24: an account whose dated opening balance has not
+  arrived by the end of that day is left out, as the history's point leaves it out; see
+  the amendment of that date below.)*
 - **`GET /reports/net-worth-history`** carries the display currency in place of a fixed
   one, a `noHistory` flag per point, and `today`, which ends the series at the
-  overview's "now", so its last point equals the headline.
+  overview's "now", so its last point equals the headline. *(Amended 2026-11-24: a point
+  before the end of today leaves out an account whose dated opening balance has not
+  arrived, and the point at the end of today holds every account, so the last point is
+  still the headline; see the amendment of that date below.)*
 - **`GET /reports/summary`** takes `today` as a request parameter, never part of a saved
   report's spec, and resolves a sliding window at the register's Scheduled boundary.
   Results carry per-period and per-group totals, taken before top-N, so no figure on
@@ -805,7 +816,10 @@ it fell into the start value and no window's return counted it. Now:
 
 An allocation therefore reconciles with a window that has an explicit end at the
 instant before that end; with no instant given, both value the end of `today`, as
-before.
+before. *(Amended 2026-11-24: but for a brokerage whose funded opening balance has not
+arrived by the end of `today`, which from then until it arrives is in the allocation's
+cash and not in the returns end value; see
+[ADR-0085](0085-reporting-ignores-is-active.md)'s amendment of that date.)*
 
 **`GET /overview` `portfolio` adds `currencyCode`**: the display currency of the
 investment accounts alone, by D8's one derivation, beside its `mixedCurrency`. A
@@ -1274,3 +1288,30 @@ charted, has no figure for Other or draws no combined line, or that nothing conv
   row its entries already carry.
 - **Review… shows the same sentence.** The editor that Review… opens on such a row
   carries the sentence as its Amount field's description.
+
+## Amendment, 2026-11-24 — an opening balance counts from when it arrives (D8)
+
+The as-of cash read answers an instant before an account's first posting with its opening
+balance, so a non-zero opening balance counted at every net-worth history point before
+that posting, before the account's start date too, and in the overview's net worth on the
+past day it compares with, which migration 259 defines as the history's point there. An
+account in another currency could also make such a point need a rate for a day before it
+held anything. Both reads now apply the one rule the returns engine applies,
+`OpeningBalanceArrival`, which [ADR-0085](0085-reporting-ignores-is-active.md)'s
+amendment of this date states with every
+reader that applies it and every one that does not: a non-zero opening balance with a start
+date (`opened_on`) arrives at 00:00 UTC on that date, or at the account's (or its holdings
+sibling's) first live posting when that is earlier, and before it the account holds
+nothing. An opening balance with no start date is held at every instant, as before.
+
+- **`GET /overview?since`**: at the comparison's past day, an account whose balance has not
+  arrived by the end of that day is left out, adding nothing and needing no rate, as the
+  history's point for that day leaves it out, so the comparison still equals that point.
+  Today's figures are current balances, as the register shows them, and keep every account.
+- **`GET /reports/net-worth-history`**: each point before the end of the caller's today,
+  the last instant the register counts, leaves out an account whose balance has not
+  arrived by then, and declares no rate for it there. The point at that instant holds
+  every account, one whose start date is after today included, as the headline does, so
+  the last point is still the headline. With no date (MCP) the end of the server's UTC
+  today takes that place: a point there or later holds every account, as MCP `net_worth`
+  does, and earlier points apply the rule (ADR-0063, item 10).

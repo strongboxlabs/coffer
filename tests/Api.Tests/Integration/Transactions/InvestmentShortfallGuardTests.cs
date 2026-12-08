@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Tests.Integration.Infra;
+using Coffer.Domain.Money;
 
 namespace Coffer.Api.Tests.Integration.Transactions;
 
@@ -62,7 +63,7 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
 
     private static async Task<HttpResponseMessage> PostAsync(
         HttpClient client, Seed s, string action, decimal shares, DateTime postedAt,
-        Guid? transferAccountId = null) =>
+        Guid? transferAccountId = null, decimal price = 10m) =>
         await client.PostAsJsonAsync(
             $"/api/ledgers/{s.Ledger.LedgerId}/investment-transactions",
             new CreateInvestmentTransactionRequest
@@ -72,15 +73,15 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
                 Action = action,
                 SecurityId = s.SecurityId,
                 Shares = shares,
-                Price = 10m,
+                Price = price,
                 TransferAccountId = transferAccountId,
             });
 
     private static async Task<Guid> CreateAsync(
         HttpClient client, Seed s, string action, decimal shares, DateTime postedAt,
-        Guid? transferAccountId = null)
+        Guid? transferAccountId = null, decimal price = 10m)
     {
-        var resp = await PostAsync(client, s, action, shares, postedAt, transferAccountId);
+        var resp = await PostAsync(client, s, action, shares, postedAt, transferAccountId, price);
         Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
         using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
         return doc.RootElement.GetProperty("headerId").GetGuid();
@@ -88,7 +89,7 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
 
     private static async Task<HttpResponseMessage> PatchAsync(
         HttpClient client, Seed s, Guid headerId, string action, decimal shares,
-        DateTime postedAt, Guid? transferAccountId = null, string? payee = null) =>
+        DateTime postedAt, Guid? transferAccountId = null, string? payee = null, decimal price = 10m) =>
         await client.PatchAsJsonAsync(
             $"/api/ledgers/{s.Ledger.LedgerId}/investment-transactions/{headerId}",
             new PatchInvestmentTransactionRequest
@@ -98,7 +99,7 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
                 Action = action,
                 SecurityId = s.SecurityId,
                 Shares = shares,
-                Price = 10m,
+                Price = price,
                 TransferAccountId = transferAccountId,
                 Payee = payee,
             });
@@ -146,8 +147,19 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
         Assert.Equal(10m, await HeldAsync(s));
     }
 
-    [Fact]
-    public async Task A_sale_on_a_since_closed_position_can_still_be_edited()
+    /// <summary>The open lot the preview shows for a whole position <paramref name="p"/>:
+    /// exactly its count, at a cost that carries its stored basis back.</summary>
+    private static void AssertWholePosition(Boundary.Position p, InvestmentLotDto lot)
+    {
+        Assert.Equal(p.Quantity, lot.Quantity);
+        Assert.InRange(
+            CurrencyMinorUnits.RoundAwayFromZero(lot.Quantity * lot.UnitCost, "USD"),
+            p.Basis - p.Tolerance, p.Basis + p.Tolerance);
+    }
+
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task A_sale_on_a_since_closed_position_can_still_be_edited(Boundary.Position p)
     {
         // An old SellXfr on a position that has since been sold out, opened to
         // change where the cash went. A preview that asks about TODAY reports
@@ -157,24 +169,23 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
         await using var _ = factory;
         using var __ = client;
 
-        await CreateAsync(client, s, "buy", 10m, Day(1, 10));
-        var sale = await CreateAsync(client, s, "sellx", -10m, Day(2, 1), s.CheckingId);
+        await CreateAsync(client, s, "buy", p.Quantity, Day(1, 10), price: p.BuyPrice);
+        var sale = await CreateAsync(client, s, "sellx", -p.Quantity, Day(2, 1), s.CheckingId, p.SellPrice);
 
-        var resp = await PatchAsync(client, s, sale, "sellx", -10m, Day(2, 1), s.SavingsId);
+        var resp = await PatchAsync(client, s, sale, "sellx", -p.Quantity, Day(2, 1), s.SavingsId, price: p.SellPrice);
         Assert.Equal(HttpStatusCode.NoContent, resp.StatusCode);
 
         // Today, nothing is open — which is true, and is the wrong question.
         var lotsUrl = $"/api/ledgers/{s.Ledger.LedgerId}/accounts/{s.BrokerageId}"
             + $"/securities/{s.SecurityId}/lots";
-        var today = await client.GetFromJsonAsync<List<InvestmentLotDto>>(lotsUrl);
-        Assert.Empty(today!);
+        var today = await client.GetFromJsonAsync<OpenLotsDto>($"{lotsUrl}?detail=true");
+        Assert.Empty(today!.Lots);
 
         // As of the sale, without the sale: the whole lot it actually met.
         var asOf = Uri.EscapeDataString(Day(2, 1).ToString("O"));
-        var met = await client.GetFromJsonAsync<List<InvestmentLotDto>>(
-            $"{lotsUrl}?as_of={asOf}&exclude_header_id={sale}");
-        var lot = Assert.Single(met!);
-        Assert.Equal(10m, lot.Quantity);
+        var met = await client.GetFromJsonAsync<OpenLotsDto>(
+            $"{lotsUrl}?detail=true&as_of={asOf}&exclude_header_id={sale}");
+        AssertWholePosition(p, Assert.Single(met!.Lots));
     }
 
     [Fact]
@@ -241,8 +252,9 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
         Assert.Equal("investment-txn-insufficient-shares", await CodeAsync(resp));
     }
 
-    [Fact]
-    public async Task The_lot_preview_for_an_old_sale_shows_what_that_sale_met_not_today()
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task The_lot_preview_for_an_old_sale_shows_what_that_sale_met_not_today(Boundary.Position p)
     {
         // The false warning: a since-closed position has no open lots TODAY, so the
         // editor's preview of its old sale said "No open lots" and "exceeds open
@@ -251,16 +263,17 @@ public sealed class InvestmentShortfallGuardTests : DatabaseTest
         var (s, client, factory) = await SeedAsync();
         await using var _ = factory;
         using var __ = client;
-        await CreateAsync(client, s, "buy", 10m, Day(1, 10));
-        var sale = await CreateAsync(client, s, "sellx", -10m, Day(2, 1), s.CheckingId);
+        await CreateAsync(client, s, "buy", p.Quantity, Day(1, 10), price: p.BuyPrice);
+        var sale = await CreateAsync(client, s, "sellx", -p.Quantity, Day(2, 1), s.CheckingId, p.SellPrice);
         var lots = $"/api/ledgers/{s.Ledger.LedgerId}/accounts/{s.BrokerageId}/securities/{s.SecurityId}/lots";
 
-        var today = await client.GetFromJsonAsync<List<InvestmentLotDto>>(lots);
-        var then = await client.GetFromJsonAsync<List<InvestmentLotDto>>(
-            $"{lots}?as_of={Uri.EscapeDataString(Day(2, 1).ToString("O"))}&exclude_header_id={sale}");
+        var today = await client.GetFromJsonAsync<OpenLotsDto>($"{lots}?detail=true");
+        var then = await client.GetFromJsonAsync<OpenLotsDto>(
+            $"{lots}?detail=true&as_of={Uri.EscapeDataString(Day(2, 1).ToString("O"))}&exclude_header_id={sale}");
 
-        Assert.Empty(today!);
-        Assert.Equal(10m, Assert.Single(then!).Quantity);
+        Assert.Empty(today!.Lots);
+        AssertWholePosition(p, Assert.Single(then!.Lots));
+        Assert.False(then.MayDiffer);
     }
 
     [Fact]

@@ -1,6 +1,6 @@
 # 0111 — Structure: accounts, categories and tags are one page
 
-* Status: Accepted (amends 0021, 0050, 0068, 0069, 0077, 0104); D3 and D5 amended 2026-11-04 (the owner's answer is the hook's; the review count counts register entries; a category's figures are in the ledger's display currency); amended 2026-11-13 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (D5: a category's total converts into the reporting currency)
+* Status: Accepted (amends 0021, 0050, 0068, 0069, 0077, 0104); D3 and D5 amended 2026-11-04 (the owner's answer is the hook's; the review count counts register entries; a category's figures are in the ledger's display currency); amended 2026-11-13 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (D5: a category's total converts into the reporting currency); D8 amended 2026-11-25 by [ADR-0104](0104-reports-are-a-place-you-go.md) D3 (a category merge moves saved reports' filters and says how many); D6 amended 2026-11-25 by [ADR-0117](0117-a-figure-opens-its-transactions.md) D5 (a tag's page names no other side on a brokerage's buy or sell) and by [ADR-0063](0063-mcp-server.md) (its search matches what a register's search matches); D5 and D6 amended 2026-11-26 by [ADR-0117](0117-a-figure-opens-its-transactions.md) D5 (with no account chosen, the page and its count read no leg on a brokerage's Holdings account)
 * Date: 2026-11-03
 * Related: [0017](0017-account-discriminator.md) (a category's kind is disclosed, never enforced),
   [0021](0021-ui-layout-and-principles.md) (layout, Rules 9 and 10),
@@ -80,7 +80,7 @@ Every tab is built from the same parts:
 - **A toolbar:** search, "Show inactive" where the list has an inactive state (accounts and
   categories, not tags), and one "+ New" button. Categories lose the one-button-per-kind
   arrangement; the kind is a field in the dialog.
-- **A row:** name, badges, secondary text, one count, an amount (categories), then the kebab.
+- **A row:** name, badges, secondary text, one count, an amount (accounts and categories), then the kebab.
   The name opens the register for accounts and categories, and the tag's transactions for
   tags. The count and the amount are always there, empty where a tab has nothing for them (the
   amount is held open from a medium screen up), so the count sits the same distance from the
@@ -120,7 +120,9 @@ Every tab is built from the same parts:
 ### D5 — Counts
 
 Accounts show the entries waiting for review in each account's register, which the list
-already carries; balances stay in the rail. Categories show their transactions and total. A
+already carries. *(Amended 2026-12-03: each account row also shows its current balance, in the
+account's own currency, read from the overview the home screen uses; a balance that needs a
+missing rate reads "no rate". The type headings carry no subtotal.)* Categories show their transactions and total. A
 category has no currency of its own, since its lines carry the paying account's
 ([ADR-0109](0109-overview-is-an-attention-first-home.md) D9), so every category's total is
 formatted in the ledger's display currency, the one the budget month, the home screen and
@@ -147,7 +149,11 @@ The count is the distinct transactions the tag is in play on a line of: read fro
 presentation (`txn_leg_note_tags`), the one place that says which tags a line shows once its
 own tags, the ones it inherits from its category side, and a split's transaction-level ones are
 resolved. So it is the number of transactions the tag's own page lists (D6), and it cannot say
-more than the page can show. A line with no tags of its own shows its category side's, so those
+more than the page can show. *(Amended 2026-11-26, [ADR-0117](0117-a-figure-opens-its-transactions.md)
+D5: it reads the accounts the page lists, so a leg on a brokerage's Holdings account is not
+counted on its own. Every investment event with such a leg has one on its brokerage carrying
+the same tags, so this changes no count of what the app writes; it keeps the count's
+definition the page's.)* A line with no tags of its own shows its category side's, so those
 count; a tag a line's own tags hide (the category side's, when the money line has tags of its
 own) is not counted, nor is a hidden or merged-away transaction or a reminder's template, which
 no register shows. The stored figure stays on the tag as `usageCount`, because "nothing points at
@@ -166,6 +172,11 @@ to it. The page offers the owner or editor the tag's own edit dialog, and a merg
 says what it did on that page rather than moving to the list, which could not know a merge was
 made here. A tag that no longer exists (deleted, or merged into another) is said so, with the
 way back to the list; a tag whose read failed says so and offers to try again.
+*(Since 2026-11-25 the search matches what a register's search matches, as written: payee,
+memo, check number, the other side's name and the tags in play, with `%` and `_` no longer
+wildcards; the page reads through the listing whose `text` changed that day
+([ADR-0063](0063-mcp-server.md), amended 2026-11-25). Its box is the register's: "Search…",
+named Search transactions, its title naming payee, memo, check #, category and tag.)*
 
 A row is a **register line**, not a transaction: the line an account's register shows the tag
 on (ADR-0077, ADR-0108), read from its own side. A transfer tagged on both sides is a line in
@@ -173,8 +184,20 @@ each account, and one whose sides carry different tags of their own is a line un
 the register that shows it, so the page agrees with every register it links to. The ledger-wide
 listing the budget and MCP use reads both lines of a transfer from the sending side; this page
 asks the query to read each from its own (`PresentFromOwnLeg`), which changes nothing for them.
+*(Since 2026-11-25 the budget's drill-down reads the report's line engine instead
+([ADR-0117](0117-a-figure-opens-its-transactions.md) D3); MCP's `list_transactions` and this page
+stay on the listing.)*
 The count beside the tag's name (D5) counts transactions; the page lists lines, each with its
-account. Its "Other tags" column names the tags in play for the line besides this one.
+account. Its "Other tags" column names the tags in play for the line besides this one. Its
+Category column names the account or category on the line's other side and stays empty where
+the line names none: a brokerage's buy or sell, against its own Holdings account, names no
+other side, as the brokerage's register names none (2026-11-25,
+[ADR-0117](0117-a-figure-opens-its-transactions.md) D5). The page draws no clearing status.
+With no account chosen it lists no leg on a brokerage's Holdings account, which the sidebar
+does not list, where it listed that leg as a row of its own, beside the brokerage's, whose
+payee opened that account's register. Every investment event with such a leg has one on its
+brokerage carrying the same tags, so none leaves the page; an `account_id` that names a
+Holdings account still lists that register (2026-11-26, ADR-0117 D5).
 
 The register is per account and a report is a total. A list that reads across accounts already
 exists in the budget's drill-down, by category, and the reporting query behind it (and behind the
@@ -197,7 +220,12 @@ month the destination now holds one, and a target that arrived on the destinatio
 it, for any month a category above the destination holds one. The merge dialog says
 so once a destination is chosen, and the response carries `budgetTargetsMoved` (the source's
 targets the destination kept) and `budgetTargetsDropped` so a caller does not have to infer it;
-the MCP tool reports them too. A preview does not read them, and says zero.
+the MCP tool reports them too. A preview does not read them, and says zero. *(Amended
+2026-11-25, [ADR-0104](0104-reports-are-a-place-you-go.md) D3: the merge also moves every saved
+report's filter on the merged category to the destination; the response carries
+`savedReportsRepointed`, the ones the merging person can see, and a preview says zero for it
+too. Once the merge is done the Categories tab says what moved, and how many saved reports now
+filter on the destination, in the words the Tags tab uses for a tag merge.)*
 
 Reactivating the merged-away category brings back an empty one: nothing records what moved, so
 nothing moves back, and the dialog, the API and the MCP tool say so. The kinds may differ. A

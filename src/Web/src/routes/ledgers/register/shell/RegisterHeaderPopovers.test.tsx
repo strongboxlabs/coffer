@@ -173,18 +173,18 @@ describe.each(CASES.filter((c) => c.name !== 'Filter'))('the register\'s $name m
 describe('the register\'s Filter popover around its lists', () => {
     const filter = CASES.find((c) => c.name === 'Filter')!;
 
-    it('stays open on the Escape that closes the tag suggestions, and closes on the next', async () => {
+    it('stays open on the Escape that closes the tag list, and closes on the next', async () => {
         const user = userEvent.setup();
         const { parentEscapes } = renderRegister(filter.popover);
         await selectARowAndOpen(user, filter);
-        const tag = screen.getByRole('combobox', { name: 'Filter by tag' });
+        const tag = screen.getByRole('searchbox', { name: 'Search tags' });
         act(() => tag.focus());
         await user.keyboard('wo');
-        expect(screen.getByRole('listbox')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'work' })).toBeInTheDocument();
 
         await user.keyboard('{Escape}');
 
-        expect(screen.queryByRole('listbox')).toBeNull();
+        expect(screen.queryByRole('checkbox', { name: 'work' })).toBeNull();
         expect(filter.isOpen()).toBe(true);
         expect(tag).toHaveFocus();
 

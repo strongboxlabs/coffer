@@ -126,6 +126,51 @@ public sealed class TransactionsRepositoryTests : DatabaseTest
         Assert.Contains(42.50m,  legAmounts);
     }
 
+    /// <summary>
+    /// The tax date the bulk insert stores (ADR-0116): a <c>td</c> only when it falls on
+    /// another UTC calendar day than the posted date, otherwise NULL (not entered).
+    /// Moneydance copies <c>dt</c> into <c>td</c> on almost every transaction, so a
+    /// same-day one is not an entry. The day is the UTC day, whatever offset the value
+    /// carries.
+    /// </summary>
+    [Theory]
+    // td, as an ISO instant with offset, or null; whether it is stored.
+    [InlineData(null, false)]
+    [InlineData("2024-01-15T12:00:00+00:00", false)]   // the same instant
+    [InlineData("2024-01-15T00:00:00+00:00", false)]   // the same UTC day, midnight
+    [InlineData("2024-01-15T23:59:59+00:00", false)]   // the same UTC day, its last second
+    [InlineData("2024-01-14T23:59:59+00:00", true)]    // the UTC day before
+    [InlineData("2024-01-15T20:00:00-05:00", true)]    // the 15th locally, the 16th in UTC
+    [InlineData("2024-01-16T01:00:00+05:00", false)]   // the 16th locally, the 15th in UTC
+    [InlineData("2023-12-29T00:00:00+00:00", true)]    // another year
+    public async Task BulkUpsert_stores_a_td_only_when_it_is_on_another_utc_day(string? td, bool stored)
+    {
+        await using var connection = Db.OpenConnection();
+
+        var accountsRepo = new AccountsRepository(connection);
+        var bankId = await accountsRepo.UpsertByExternalIdAsync(Bank("md-bank", "Checking"));
+        var groceryId = await accountsRepo.UpsertByExternalIdAsync(Category("md-cat", "expense", "Groceries"));
+
+        var posted = new DateTimeOffset(2024, 1, 15, 12, 0, 0, TimeSpan.Zero);
+        var (header, origin, counterpart) = MakeEvent(bankId, groceryId, "md-txn-td", -42.50m, posted);
+        DateTimeOffset? transacted = td is null
+            ? null
+            : DateTimeOffset.Parse(td, System.Globalization.CultureInfo.InvariantCulture);
+        header = header with { TransactedAt = transacted };
+
+        var txnsRepo = new TransactionsRepository(connection);
+        await using (var tx = await connection.BeginTransactionAsync())
+        {
+            await txnsRepo.BulkUpsertAsync(new[] { header }, new[] { origin, counterpart });
+            await LegNotes.RecomputeLedgerOnAsync(tx, TestLedger.Id, default);
+            await tx.CommitAsync();
+        }
+
+        var persisted = await connection.ExecuteScalarAsync<DateTime?>(
+            "SELECT transacted_at FROM txn_headers WHERE id = @id;", new { id = header.Id });
+        Assert.Equal(stored ? transacted!.Value.UtcDateTime : null, persisted?.ToUniversalTime());
+    }
+
     [Fact]
     public async Task BulkUpsert_writes_reconciliation_per_leg_not_fanned_across_accounts()
     {

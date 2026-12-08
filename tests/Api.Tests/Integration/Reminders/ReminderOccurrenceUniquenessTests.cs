@@ -232,7 +232,6 @@ public sealed class ReminderOccurrenceUniquenessTests : DatabaseTest
         var header = TxnHeaderRow.NewOccurrence(Guid.NewGuid(), ledgerId, sourceAccountId);
         header.Payee = "Rent";
         header.PostedAt = slot.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
-        header.TransactedAt = slot.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
         header.RecurringTransactionId = seriesId;
         header.OccurrenceDate = slot;
         db.AddHeader(header, createdAt: slot.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));

@@ -42,6 +42,57 @@ export function labelSpacings(count: number): number[] {
     });
 }
 
+/** One drawn label of a sparse axis, and the columns it is centred over. */
+export interface LabelCell {
+    /** The label's index in `labels`. */
+    index: number;
+    /** First column of its cell (the first label's cell starts at column 0). */
+    start: number;
+    /** Columns in its cell: up to the next label, or to the axis's end. */
+    span: number;
+    /** The widest spacing, in LABELS, at which it is drawn (Infinity: every one). */
+    widest: number;
+    /** Drawn at the plot's edge like a dense axis's last label (hideLastBelow, LAST_INSIDE). */
+    edgeLast: boolean;
+}
+
+/**
+ * The layout of a SPARSE axis: labels with blanks between them (a year at each
+ * January over monthly columns). Thinning by the raw column index treats every
+ * column as a label, so a year, 12 columns on, was thinned as the 12th label and
+ * its few-pixel column hid it. Here each non-blank label owns a cell, from its
+ * column to the next label's, and thins by powers of two in LABEL units, from the
+ * first, exactly as a dense axis does in columns: the cell is the container the
+ * thresholds read. Null for a dense axis (no blanks) or one with fewer than two
+ * labels, which keep the per-column layout.
+ *
+ * The first cell takes the columns before the first label. A final cell shorter
+ * than the others (a part year) is not a plot-edge last label: it is thinned like
+ * any label, drawn only where its own cell holds it, so it never meets the one
+ * before it.
+ */
+export function sparseLabelCells(labels: readonly string[]): { cells: LabelCell[]; edgeCount: number } | null {
+    const at = labels.flatMap((l, i) => (l === '' ? [] : [i]));
+    const m = at.length;
+    if (m < 2 || m === labels.length) return null;
+    const total = labels.length;
+    const startOf = (j: number) => (j === 0 ? 0 : at[j]!);
+    const span = (j: number) => (j === m - 1 ? total : at[j + 1]!) - startOf(j);
+    // The step between labels, read off the gaps between the inner ones; with none
+    // to read (two labels), assume a part year.
+    const step = m >= 3 ? Math.max(...at.slice(1, m - 1).map((s, j) => at[j + 2]! - s)) : Infinity;
+    const partial = span(m - 1) < step;
+    const widest = labelSpacings(m);
+    if (partial) widest[m - 1] = 1;
+    const cells = at.map((index, j) => ({
+        index, start: startOf(j), span: span(j), widest: widest[j]!, edgeLast: j === m - 1 && !partial,
+    }));
+    // hideLastBelow assumes equal cells; a wider first cell puts its label nearer
+    // the last, which is the same as having fewer cells.
+    const edgeCount = Math.min(m, Math.max(2, Math.floor(total / cells[0]!.span)));
+    return { cells, edgeCount };
+}
+
 /**
  * Hides a label while its column is narrower than its text and a one-character
  * gap, divided by the widest spacing it is drawn at: `ch` in a container query is

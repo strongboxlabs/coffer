@@ -409,6 +409,9 @@ public sealed class Migration301UpgradeTests : DatabaseTest
         await SeedAsync(cs);
 
         UpgradeRehearsal.Apply(cs, work, Mig301);
+        // The check and the repair are today's code, which reads today's schema: the rest
+        // of the upgrade runs too, as an upgrade from before 301 would run it.
+        UpgradeRehearsal.RunStaged(cs, UpgradeRehearsal.StageAll(work));
 
         await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseNpgsql(cs).Options);
         var consistency = new LedgerConsistencyRepository(

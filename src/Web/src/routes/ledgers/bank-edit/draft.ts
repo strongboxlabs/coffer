@@ -1,4 +1,5 @@
 import { toDateInputValue, todayInputValue } from '@/lib/dates';
+import { seedTaxDate } from '@/lib/taxDate';
 
 import { emptyDraft, prefillToDraft, seedToDraft, type PostingDraft } from './postingDraft';
 import type { NotesBaseline } from './notesBody';
@@ -54,31 +55,13 @@ export function seedPostedAt(mode: TxnRowMode): string {
 }
 
 /**
- * Empty string means "not set", which the payloads send as null. Deliberately
- * NOT defaulted to the posted date: writing transactedAt == postedAt on every
- * transaction would make the column meaningless and would permanently silence
- * taxDateSubLabel's noise filter, which only renders a second line when the two
- * dates differ.
+ * The entered tax date, or '' when none was entered; a new transaction (a
+ * Duplicate, a reminder occurrence) starts blank. Never defaulted to the posted
+ * date, and an entered value on the posted day is seeded like any other: a save
+ * sends '' as null, so blanking it here would clear it (see lib/taxDate.ts).
  */
 export function seedTransactedAt(mode: TxnRowMode): string {
-    if (mode.kind === 'new' || !mode.transactedAt) return '';
-    const tax = toDateInputValue(mode.transactedAt);
-    // Same noise filter the register's taxDateSubLabel uses: a tax date on the
-    // same calendar day as the posted date carries no information, so show the
-    // field empty rather than echoing the posted date back. The Moneydance
-    // importer sets transacted_at on EVERY row, so without this every imported
-    // transaction would open with a redundant tax date filled in.
-    //
-    // Compared through toDateInputValue on BOTH sides, never as raw strings.
-    // Two ISO stamps for one calendar day are rarely byte-identical, and a raw
-    // `===` would still pass the existing same-day test — which feeds identical
-    // strings — while being wrong for every real pair.
-    //
-    // Consequence, accepted: saving such a row untouched normalises the stored
-    // value to null. Nothing is lost — same-day and null render identically and
-    // mean the same thing — and it moves the data toward the cleaner of two
-    // equivalent representations.
-    return tax === toDateInputValue(mode.postedAt) ? '' : tax;
+    return mode.kind === 'new' ? '' : seedTaxDate(mode.transactedAt);
 }
 
 /**

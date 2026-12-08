@@ -26,12 +26,6 @@ namespace Coffer.Api.Db.Repositories;
 /// </remarks>
 public sealed class OverviewRepository
 {
-    // Net-worth-relevant account types — the shared definition (also drives the
-    // assets/liabilities subtotals). Categories and the holdings-sibling shadow
-    // accounts fall outside both sets (and the sibling is excluded explicitly).
-    private static readonly string[] AssetTypes = AccountClassifier.AssetTypes;
-    private static readonly string[] LiabilityTypes = AccountClassifier.LiabilityTypes;
-
     private readonly AppDbContext _db;
     private readonly AccountBalancesRepository _balances;
     private readonly InvestmentReportingRepository _investmentReporting;
@@ -61,8 +55,9 @@ public sealed class OverviewRepository
     /// its date: migration 259 defines a current value on a past date as the
     /// history's valuation at the end of that day, so the figure equals the
     /// net-worth history's point for <paramref name="since"/>, converted at that day's
-    /// rate as the history's point is. Assets and liabilities are not compared; nothing
-    /// shows their change.</para>
+    /// rate as the history's point is. An account whose opening balance had not arrived by
+    /// the end of that day holds nothing then, in both (<see cref="OpeningBalanceArrival"/>).
+    /// Assets and liabilities are not compared; nothing shows their change.</para>
     /// <para>Before the ledger's first dated fact there is no history, and the change
     /// is null rather than the whole net worth (<see cref="LedgerHistoryStart"/>).</para>
     /// </remarks>
@@ -106,20 +101,15 @@ public sealed class OverviewRepository
         Guid ledgerId, DateOnly? today, DateOnly? ratedOn, IReadOnlyList<IReadOnlyCollection<Guid>> sets,
         CancellationToken cancellationToken)
     {
-        // 1) Net-worth-relevant accounts. The type filter excludes categories;
-        //    the NOT EXISTS excludes holdings-sibling shadow accounts (same
-        //    exclusion AccountsRepository uses) — their value folds into the
-        //    owning brokerage below, never counted standalone. is_active is
-        //    deliberately NOT filtered (ADR-0085): net worth reflects real value,
-        //    so a closed account still holding value must count. is_active is a
+        // 1) Every real account (NetWorthScope): not a category, not a holdings sibling,
+        //    whose value folds into the owning brokerage below, never counted standalone.
+        //    is_active is deliberately NOT filtered (ADR-0085): net worth reflects real
+        //    value, so a closed account still holding value must count. is_active is a
         //    UI-surfacing flag, not a valuation gate; a closed-and-zeroed account
-        //    contributes 0 regardless.
-        var accounts = await _db.Accounts.AsNoTracking()
-            .Where(a => a.LedgerId == ledgerId
-                        && (AssetTypes.Contains(a.AccountType)
-                            || LiabilityTypes.Contains(a.AccountType))
-                        && !_db.Accounts.Any(o =>
-                            o.LedgerId == ledgerId && o.HoldingsAccountId == a.Id))
+        //    contributes 0 regardless. An account left out of net worth is read too: the
+        //    type subtotals (the sidebar's) keep it; only net worth, assets and
+        //    liabilities leave it out (FU-113, ADR-0118 D6).
+        var accounts = await NetWorthScope.RealAccounts(_db, ledgerId)
             .Select(a => new
             {
                 a.Id,
@@ -128,9 +118,33 @@ public sealed class OverviewRepository
                 a.CurrencyCode,
                 a.HoldingsAccountId,
                 a.IsActive,
+                a.CountsInNetWorth,
+                a.OpeningBalance,
+                a.OpenedOn,
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
+
+        // 1b) On the comparison's past day, the accounts whose opening balance had arrived
+        //     by the end of it (OpeningBalanceArrival). The balance read below answers an
+        //     account with no posting by then with its opening balance, before its start
+        //     date too; the net-worth history's point for the same day values such an
+        //     account at nothing, and this figure is that point (migration 259). So it is
+        //     left out: it adds nothing and needs no rate. ratedOn is set for that day
+        //     alone; today's figures are current balances, which the register shows, and
+        //     keep every account.
+        if (ratedOn is { } valuedOn)
+        {
+            // The one instant asked bounds the read: only an account started after that
+            // day can have had nothing then, so only its postings are read.
+            var endOfDay = ScheduledBoundary.LastCountedInstant(valuedOn);
+            var arrivals = await OpeningBalanceArrival.ArrivalsAsync(
+                    _db, ledgerId,
+                    accounts.Select(a => new OpeningBalanceAccount(a.Id, a.HoldingsAccountId, a.OpeningBalance, a.OpenedOn)),
+                    earliestAsked: endOfDay, cancellationToken)
+                .ConfigureAwait(false);
+            accounts = [.. accounts.Where(a => OpeningBalanceArrival.HasArrived(arrivals, a.Id, endOfDay))];
+        }
 
         // 2) Current cash balance per account, from the shared balance source.
         //    activeOnly: false — net worth includes every real account regardless
@@ -185,7 +199,8 @@ public sealed class OverviewRepository
                         .Add(held, currencies.OfPositionsOn(sibling), at)
                         .Result;
                 }
-                return new OverviewRow(a.Id, a.Name, a.AccountType, a.CurrencyCode, a.IsActive, cash, balance);
+                return new OverviewRow(
+                    a.Id, a.Name, a.AccountType, a.CurrencyCode, a.IsActive, a.CountsInNetWorth, cash, balance);
             })
             .ToList();
 
@@ -199,7 +214,10 @@ public sealed class OverviewRepository
         }
 
         // 6) Group by type with subtotals; totals; net worth (a straight sum,
-        //    liabilities already negative).
+        //    liabilities already negative). A type's subtotal keeps every account, as the
+        //    sidebar shows it; net worth, assets and liabilities sum only the accounts that
+        //    count in net worth (FU-113). The investments value and the portfolio roll-up
+        //    keep every brokerage: they are not net worth figures.
         var groups = enriched
             .GroupBy(a => a.AccountType)
             .Select(g =>
@@ -212,16 +230,19 @@ public sealed class OverviewRepository
                         .ThenBy(a => a.Id)
                         .Select(a => new OverviewAccountDto(
                             a.Id, a.Name, a.AccountType, a.CurrencyCode, a.Balance.Amount, a.IsActive,
-                            a.Balance.Unavailable))
+                            a.Balance.Unavailable, a.CountsInNetWorth))
                         .ToList(),
                     subtotal.Unavailable);
             })
             .OrderBy(g => TypeOrder(g.AccountType))
             .ToList();
 
-        var totalAssets = Combined(enriched.Where(a => AssetTypes.Contains(a.AccountType)), a => a.Balance);
-        var totalLiabilities = Combined(enriched.Where(a => LiabilityTypes.Contains(a.AccountType)), a => a.Balance);
-        var netWorth = Combined(enriched, a => a.Balance);
+        var counted = NetWorthScope.Counted(enriched).ToList();
+        var totalAssets = Combined(
+            counted.Where(a => AccountClassifier.AssetTypes.Contains(a.AccountType)), a => a.Balance);
+        var totalLiabilities = Combined(
+            counted.Where(a => AccountClassifier.LiabilityTypes.Contains(a.AccountType)), a => a.Balance);
+        var netWorth = Combined(counted, a => a.Balance);
         var investments = enriched.Where(a => a.AccountType == "investment").ToList();
         var investmentsValue = Combined(investments, a => a.Balance);
 
@@ -333,11 +354,12 @@ public sealed class OverviewRepository
     /// <summary>One account of the overview: its cash, and its balance in its own
     /// currency (cash plus its positions, converted into it).</summary>
     private sealed record OverviewRow(
-        Guid Id, string Name, string AccountType, string CurrencyCode, bool IsActive,
-        decimal Cash, Converted Balance);
+        Guid Id, string Name, string AccountType, string CurrencyCode, bool IsActive, bool CountsInNetWorth,
+        decimal Cash, Converted Balance) : ICountsInNetWorth;
 
-    // Display order for the account-type groups (mirrors the old Hub order).
-    private static int TypeOrder(string type) => type switch
+    /// <summary>Display order for the account-type groups (mirrors the old Hub order); the
+    /// Account balances report groups by type in the same order.</summary>
+    internal static int TypeOrder(string type) => type switch
     {
         "bank" => 0,
         "cash" => 1,

@@ -13,6 +13,10 @@ import { vi } from 'vitest';
  * An unrouted request answers 404 and is recorded, so a test that forgot a
  * route sees it in `unrouted` instead of rendering against nothing.
  *
+ * A handler answers with a body (JSON, 200), `undefined` (204), a `problem(...)`
+ * (ProblemDetails), or a `Response` it built whole, for a refusal whose body has
+ * another shape; or with a promise of any of these, to hold the request in flight.
+ *
  * A request whose path has an empty segment is refused, and the test that sent
  * it fails (see {@link refuseEmptyPathSegment}).
  */
@@ -145,8 +149,12 @@ export function stubFetch(): FetchStub {
                 headers: { 'Content-Type': 'application/problem+json' },
             });
         }
-        const result = route.handler(call);
+        const answer = route.handler(call);
+        // A handler may hold its answer (a request still in flight) with a promise.
+        const result = answer instanceof Promise ? await answer : answer;
         if (result === undefined) return new Response(null, { status: 204 });
+        // A response written whole, for a refusal whose body is not ProblemDetails.
+        if (result instanceof Response) return result;
         if (result instanceof StubProblem) {
             return new Response(JSON.stringify({
                 title: 'Refused',

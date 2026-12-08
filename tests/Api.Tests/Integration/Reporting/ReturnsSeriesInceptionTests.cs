@@ -47,14 +47,14 @@ public sealed class ReturnsSeriesInceptionTests : DatabaseTest
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
-            ledger.LedgerId, accountId, includeAccounts, from, to, interval, Later);
+            ledger.LedgerId, accountId is { } one ? [one] : null, includeAccounts, from, to, interval, Later);
     }
 
     private async Task<ReturnsResult> ScalarSinceInceptionAsync(SyntheticLedger ledger, Guid? accountId, DateTime end)
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-            ledger.LedgerId, accountId, fromUtc: null, toUtc: null, nowUtc: end);
+            ledger.LedgerId, accountId is { } one ? [one] : null, fromUtc: null, toUtc: null, nowUtc: end);
     }
 
     [Fact]
@@ -64,7 +64,8 @@ public sealed class ReturnsSeriesInceptionTests : DatabaseTest
         var end = EndOfDay(2024, 12, 31);
 
         var scalar = await ScalarSinceInceptionAsync(ledger, null, end);
-        var result = await SeriesAsync(ledger, null, false, null, end);
+        // The end is exclusive: the series counts through the last instant before 2025.
+        var result = await SeriesAsync(ledger, null, false, null, Utc(2025, 1, 1));
 
         // The scalar's own anchor: the first external flow.
         Assert.Equal(Utc(2024, 2, 14), scalar.StartDate);
@@ -154,7 +155,7 @@ public sealed class ReturnsSeriesInceptionTests : DatabaseTest
         await using (var db = Db.NewDbContext())
         {
             year = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-                ledger.LedgerId, series.AccountId,
+                ledger.LedgerId, series.AccountId is { } one ? [one] : null,
                 fromUtc: last.PeriodEnd.AddTicks(TimeSpan.TicksPerMicrosecond).AddYears(-1), toUtc: null,
                 nowUtc: last.PeriodEnd);
         }
@@ -392,20 +393,23 @@ public sealed class ReturnsSeriesInceptionTests : DatabaseTest
         await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, 10_000m, Utc(2024, 1, 10));
         await ledger.AddInvestmentBuyAsync(brokerage.Id, brokerage.HoldingsAccountId!.Value, security, 100m, 100m, Utc(2024, 1, 10));
         await ledger.AddSecurityPriceAsync(security, 120m, Utc(2024, 6, 1));
-        var to = lastInstantOfDay ? EndOfDay(year, month, day) : Utc(year, month, day);
+        var lastPoint = lastInstantOfDay ? EndOfDay(year, month, day) : Utc(year, month, day);
+        // The end is exclusive, so the series ending at that point is asked for with the
+        // instant after it.
+        var to = lastPoint.AddTicks(TimeSpan.TicksPerMicrosecond);
 
         var result = await SeriesAsync(ledger, brokerage.Id, false, null, to, ReportTimeBucket.Year);
 
         var last = Assert.Single(result.Series).Points[^1];
-        Assert.Equal(to, last.PeriodEnd);
+        Assert.Equal(lastPoint, last.PeriodEnd);
         if (shown)
         {
             Assert.NotNull(last.MwrTrailingYear);
             Assert.Null(last.MwrUnavailableReason);
             var expected = ReturnsCalculator.Xirr(
             [
-                new ReturnsCalculator.CashFlow(to.AddTicks(TimeSpan.TicksPerMicrosecond).AddYears(-1), -10_000m),
-                new ReturnsCalculator.CashFlow(to, 12_000m),
+                new ReturnsCalculator.CashFlow(lastPoint.AddTicks(TimeSpan.TicksPerMicrosecond).AddYears(-1), -10_000m),
+                new ReturnsCalculator.CashFlow(lastPoint, 12_000m),
             ]);
             Assert.Equal(expected.Rate!.Value, last.MwrTrailingYear!.Value, 9);
         }

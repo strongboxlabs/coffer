@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Contracts;
+using Coffer.Api.Db.Guard;
 using Coffer.Api.Reminders;
 using Coffer.Api.Scheduling;
 using Coffer.Domain.Money;
@@ -23,7 +24,7 @@ namespace Coffer.Api.Db.Repositories;
 /// disagree with a repair about what the right answer is.
 /// </para>
 /// </remarks>
-public sealed class LedgerConsistencyRepository
+public sealed partial class LedgerConsistencyRepository
 {
     private const int MaxMismatchesPerProjection = 100;
 
@@ -98,6 +99,8 @@ public sealed class LedgerConsistencyRepository
             .ConfigureAwait(false);
         projections.Add(categoryAmounts.Check.Projection);
         projections.Add((await CheckReminderAutoPostAsync(ledgerId, cancellationToken).ConfigureAwait(false)).Projection);
+        projections.Add((await CheckTransferLotsAsync(ledgerId, cancellationToken).ConfigureAwait(false)).Projection);
+        projections.Add((await CheckStrayClearedMarksAsync(ledgerId, cancellationToken).ConfigureAwait(false)).Projection);
 
         // Advisory, so it takes no part in Healthy: a price nothing derives may
         // be perfectly correct, and the ledger is not broken for holding one.
@@ -985,7 +988,8 @@ public sealed class LedgerConsistencyRepository
 
     /// <summary>
     /// Trade-derived <c>security_prices</c>, via <c>fn_trade_price_check</c>
-    /// (migration 232).
+    /// (migration 232), and the trade-source prices on days of nothing but trades too small
+    /// to price them, via <c>fn_dust_trade_price_days</c> (migration 314, ADR-0084 D7).
     /// </summary>
     /// <remarks>
     /// The rule lives in the function, not here, and that is the point: it is a
@@ -1077,7 +1081,34 @@ public sealed class LedgerConsistencyRepository
             }
         }
 
-        return Build(ConsistencyProjections.TradePrices, examined.Count, mismatches);
+        // The second kind (migration 314, ADR-0084 D7): a trade-source price on a day whose
+        // executions are all too small to price it. The rule derives none for the day and the
+        // function above reads only the days it prices, so it is read from its own function.
+        // The row points at the security, not a trade: no one trade is the cause, and the
+        // repair removes the price whichever way it is read. Not unbacked either (a trade
+        // stands behind the day), so the advisory does not list it a second time.
+        var dust = await _db.DustTradePriceDays(ledgerId)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var d in dust.OrderBy(d => d.SecurityId).ThenBy(d => d.PriceDate))
+        {
+            mismatches.Add(new ConsistencyMismatch(
+                Scope: labels.GetValueOrDefault(d.SecurityId, "(security)")
+                       + (d.AccountId is not Guid acct
+                           ? ""
+                           : " · " + accounts.GetValueOrDefault(
+                                 acct, (Id: acct, Name: "(account)")).Name)
+                       + " · " + d.PriceDate.ToString("yyyy-MM-dd"),
+                Field: "price set by a trade too small to set one",
+                Stored: d.StoredPrice,
+                Expected: 0m,
+                SecurityId: d.SecurityId,
+                PriceDate: d.PriceDate,
+                Reason: ConsistencyReasons.NotDerived));
+        }
+
+        return Build(ConsistencyProjections.TradePrices, examined.Count + dust.Count, mismatches);
     }
 
     /// <summary>
@@ -1418,10 +1449,26 @@ public sealed class LedgerConsistencyRepository
                     .ConfigureAwait(false)).Check,
             ConsistencyProjections.ReminderAutoPost =>
                 await CheckReminderAutoPostAsync(ledgerId, cancellationToken).ConfigureAwait(false),
+            ConsistencyProjections.TransferLots =>
+                await CheckTransferLotsAsync(ledgerId, cancellationToken).ConfigureAwait(false),
+            ConsistencyProjections.StrayClearedMarks =>
+                await CheckStrayClearedMarksAsync(ledgerId, cancellationToken).ConfigureAwait(false),
             _ => throw new ArgumentOutOfRangeException(nameof(projection), projection,
                      "Unknown projection."),
         };
         if (before.Projection.Healthy) return before.Projection;
+
+        if (projection == ConsistencyProjections.TransferLots)
+        {
+            await RepairTransferLotsAsync(ledgerId, notRepaired, cancellationToken).ConfigureAwait(false);
+            return before.Projection;
+        }
+
+        if (projection == ConsistencyProjections.StrayClearedMarks)
+        {
+            await RepairStrayClearedMarksAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+            return before.Projection;
+        }
 
         if (projection == ConsistencyProjections.ReminderAutoPost)
         {
@@ -1442,46 +1489,7 @@ public sealed class LedgerConsistencyRepository
 
         if (projection == ConsistencyProjections.CategoryAmounts)
         {
-            // ADR-0114 D13: a category line carries the real side's amount negated. Unlike
-            // every other repair this rewrites a figure a person or an import entered, not a
-            // derived one, so it touches only the clean shape, one real line and one category
-            // line, read again under the ledger's write lock (migration 275) so a write in
-            // flight is waited for and what it committed is what is judged. Tracked updates,
-            // so the leg recompute moves each category's balances in the same save; no real
-            // line changes, so no account's balance moves, and a category line has no
-            // reconciliation row (ADR-0082) to carry a cleared figure.
-            await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
-                .ConfigureAwait(false);
-            var postings = (await PostingsWithACategoryLine(ledgerId)
-                    .Where(p => p.RealLines == 1 && p.CategoryLines == 1 && p.Sum != 0m)
-                    .Select(p => new { p.HeaderId, p.PostingIndex })
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false))
-                .Select(p => (p.HeaderId, p.PostingIndex))
-                .ToHashSet();
-            if (postings.Count > 0)
-            {
-                var headerIds = postings.Select(p => p.HeaderId).Distinct().ToList();
-                var categoryIds = (await _db.Accounts.AsNoTracking()
-                        .Where(a => a.LedgerId == ledgerId && a.AccountType == CategoryType)
-                        .Select(a => a.Id)
-                        .ToListAsync(cancellationToken)
-                        .ConfigureAwait(false))
-                    .ToHashSet();
-                var legs = await _db.TxnLegs
-                    .Where(l => headerIds.Contains(l.HeaderId))
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                foreach (var posting in legs.GroupBy(l => (l.HeaderId, l.PostingIndex))
-                             .Where(g => postings.Contains(g.Key)))
-                {
-                    var line = posting.Single(l => categoryIds.Contains(l.AccountId));
-                    var real = posting.Single(l => !categoryIds.Contains(l.AccountId));
-                    line.Amount = -real.Amount;
-                }
-                await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            }
-            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await RepairCategoryAmountsAsync(ledgerId, before.AllMismatches, notRepaired, cancellationToken).ConfigureAwait(false);
             return before.Projection;
         }
 
@@ -1537,35 +1545,7 @@ public sealed class LedgerConsistencyRepository
 
         if (projection == ConsistencyProjections.HoldingsCurrency)
         {
-            // The account edit's own write (HoldingsAccountCurrency.AlignAsync), over the
-            // holdings accounts that disagree, read again uncapped, in one transaction:
-            // each takes its brokerage's currency. No price is written: a trade price is in
-            // its brokerage's currency, which this does not change (migration 274).
-            //
-            // The ledger's write lock first (migration 275), so a currency edit in flight is
-            // waited for and its new code read. The brokerages are then locked FOR SHARE, in
-            // id order, before the read that is written from (the trade-price lock order,
-            // TradePriceLocks); the holdings rows are written in id order.
-            await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
-                .ConfigureAwait(false);
-            var drifted = await TradePriceLocks.LockThenReadAsync(
-                    _db, ledgerId,
-                    read: async ct => (await HoldingsAccountCurrency.ReadAsync(_db, ledgerId, null, ct)
-                            .ConfigureAwait(false))
-                        .Where(r => r.Stored != r.Expected)
-                        .OrderBy(r => r.HoldingsAccountId)
-                        .ToList(),
-                    days: _ => [],
-                    accounts: rows => rows.SelectMany(r => r.BrokerageIds),
-                    forWrite: false,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            foreach (var row in drifted)
-            {
-                await HoldingsAccountCurrency.AlignAsync(_db, ledgerId, row.HoldingsAccountId, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await RepairHoldingsCurrencyAsync(ledgerId, cancellationToken).ConfigureAwait(false);
             return before.Projection;
         }
 
@@ -1647,6 +1627,37 @@ public sealed class LedgerConsistencyRepository
                     .ToListAsync(cancellationToken)
                     .ConfigureAwait(false);
             }
+
+            // The second kind (migration 314, ADR-0084 D7): a trade-source price on a day of
+            // nothing but trades too small to price it is removed, so the day takes the
+            // security's previous price. Read under the same ledger write lock, after the
+            // upserts, so a trade saved since the check that made a day priceable again is
+            // not undone: the day is read as it stands, and a day the rule now prices is not
+            // returned. Deleted by (ledger, security, day, source = trade) and in the same
+            // write order, so no other source's price on the day can be touched; a manual,
+            // fetch, import or simplefin row never is. No account is locked here, though
+            // fn_dust_trade_price_days reads each dust leg's brokerage's currency (the rule's
+            // amount resolution): every writer of an account's currency takes the ledger
+            // write lock (AccountsRepository, the currency edit) before it reads and writes,
+            // and this repair holds it, so the currency read is the one committed and none
+            // changes under the delete.
+            var dustDays = await _db.DustTradePriceDays(ledgerId)
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var d in TradePriceRecomputeService.InWriteOrder(
+                         dustDays, r => (ledgerId, r.SecurityId, r.PriceDate)))
+            {
+                var securityId = d.SecurityId;
+                var day = d.PriceDate;
+                _ = await _db.SecurityPrices
+                    .Where(p => p.LedgerId == ledgerId
+                                && p.SecurityId == securityId
+                                && p.PriceDate == day
+                                && p.Source == Entities.PriceSource.Trade)
+                    .ExecuteDeleteAsync(cancellationToken)
+                    .ConfigureAwait(false);
+            }
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             return before.Projection;
         }
@@ -1687,6 +1698,208 @@ public sealed class LedgerConsistencyRepository
             .ToList();
         await _holdings.RecomputeAsync(pairs, cancellationToken).ConfigureAwait(false);
         return before.Projection;
+    }
+
+    /// <summary>
+    /// The holdings-currency repair: the account edit's own write
+    /// (<see cref="HoldingsAccountCurrency.AlignAsync"/>), over the holdings accounts that
+    /// disagree, read again uncapped, in one transaction: each takes its brokerage's currency.
+    /// No price is written: a trade price is in its brokerage's currency, which this does not
+    /// change (migration 274). A member of its own, held to the later transfers' step.
+    /// </summary>
+    /// <remarks>
+    /// <para>The ledger's write lock first (migration 275), so a currency edit in flight is
+    /// waited for and its new code read. The brokerages are then locked FOR SHARE, in id
+    /// order, before the read that is written from (the trade-price lock order,
+    /// TradePriceLocks); the holdings rows are written in id order.</para>
+    /// <para>A transfer of shares is judged in its two holdings accounts' currencies. Where a
+    /// brokerage's currency changed after its transfers were planned, by a release whose edit
+    /// neither aligned the holdings account nor re-planned them, a transfer planned across two
+    /// currencies can stand between two holdings accounts in one once aligned, and then
+    /// carries a cost priced for a currency it no longer crosses. So the repair takes the step
+    /// as the brokerage's edit does (ADR-0119 D13): the transfers out of and into each holdings
+    /// account it relabels are judged, before the relabel and after, and each out of step is
+    /// re-planned, its chain followed; the relabel is declared to the guard
+    /// (<see cref="BalanceEffect.Relabel"/>).</para>
+    /// </remarks>
+    private async Task RepairHoldingsCurrencyAsync(Guid ledgerId, CancellationToken cancellationToken)
+    {
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+        var drifted = await TradePriceLocks.LockThenReadAsync(
+                _db, ledgerId,
+                read: async ct => (await HoldingsAccountCurrency.ReadAsync(_db, ledgerId, null, ct)
+                        .ConfigureAwait(false))
+                    .Where(r => r.Stored != r.Expected)
+                    .OrderBy(r => r.HoldingsAccountId)
+                    .ToList(),
+                days: _ => [],
+                accounts: rows => rows.SelectMany(r => r.BrokerageIds),
+                forWrite: false,
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (drifted.Count > 0)
+        {
+            var holdings = drifted.Select(r => r.HoldingsAccountId).ToList();
+            var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId,
+                    await WalkPlaces.OfPositionsFromStartAsync(_db, ledgerId, holdings, null, cancellationToken)
+                        .ConfigureAwait(false),
+                    null,
+                    await LaterTransfers.ArrivingAtAsync(_db, ledgerId, holdings, cancellationToken).ConfigureAwait(false),
+                    cancellationToken,
+                    relabelled: holdings)
+                .ConfigureAwait(false);
+            var onThem = await _db.TxnLegs.AsNoTracking()
+                .Where(l => l.LedgerId == ledgerId && holdings.Contains(l.AccountId))
+                .Select(l => l.HeaderId)
+                .Distinct()
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.HoldingsCurrencyRepair,
+                    BalanceEffect.Relabel(drifted.ToDictionary(r => r.HoldingsAccountId, r => r.Expected), onThem) + later.Effect,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var row in drifted)
+            {
+                await HoldingsAccountCurrency.AlignAsync(_db, ledgerId, row.HoldingsAccountId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+                throw LaterTransfers.Refused(refused);
+            await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The category-amounts repair (ADR-0114 D13): a category line carries the real side's
+    /// amount negated. Unlike every other repair this rewrites a figure a person or an import
+    /// entered, not a derived one, so it touches only the clean shape, one real line and one
+    /// category line, read again under the ledger's write lock (migration 275) so a write in
+    /// flight is waited for and what it committed is what is judged. Tracked updates, so the
+    /// leg recompute moves each category's balances in the same save; no real line changes,
+    /// so no account's balance moves, and a category line has no reconciliation row
+    /// (ADR-0082) to carry a cleared figure. A member of its own, so the later transfers'
+    /// catalog holds this repair, and only this one, to the step.
+    /// </summary>
+    /// <remarks>A mirrored fee line can change a later transfer across currencies whose
+    /// re-plan needs a rate that is missing. Then nothing of that pass is saved, and the
+    /// repair runs once more without the trades (the rows holding shares, the only ones whose
+    /// lines the walk reads): every other listed line is mirrored, and each listed line of a
+    /// trade is reported in <paramref name="notRepaired"/> with the missing rates, as the
+    /// Transfer lots repair reports a transfer it cannot re-plan, never as a failed repair.
+    /// </remarks>
+    private async Task RepairCategoryAmountsAsync(
+        Guid ledgerId, IReadOnlyList<ConsistencyMismatch> listed, List<ConsistencyMismatch> notRepaired,
+        CancellationToken cancellationToken)
+    {
+        HashSet<Guid>? trades = null;
+        LaterTransferRateUnavailableException? unpriced = null;
+        while (await MirrorPassAsync().ConfigureAwait(false) is { } refused)
+        {
+            // A second pass leaves out every trade, so it plans no transfer and cannot be
+            // refused for a rate: a refusal there is a defect.
+            if (trades is not null || refused.Rate is null) throw refused.Error;
+            unpriced = refused.Rate;
+            trades = refused.Trades;
+            _db.ChangeTracker.Clear();
+        }
+        if (unpriced is not null && trades is not null)
+            foreach (var m in listed.Where(m => m.HeaderId is { } h && trades.Contains(h)))
+                notRepaired.Add(m with { Field = unpriced.Message, Reason = ConsistencyReasons.RateUnavailable });
+
+        // One pass, in a transaction of its own: null when it committed; the refusal, and the
+        // trades among the lines it mirrored, when a later transfer refused its re-plan.
+        async Task<(Exception Error, LaterTransferRateUnavailableException? Rate, HashSet<Guid> Trades)?> MirrorPassAsync()
+        {
+            await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+                .ConfigureAwait(false);
+            var postings = (await PostingsWithACategoryLine(ledgerId)
+                    .Where(p => p.RealLines == 1 && p.CategoryLines == 1 && p.Sum != 0m)
+                    .Select(p => new { p.HeaderId, p.PostingIndex })
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false))
+                .Select(p => (p.HeaderId, p.PostingIndex))
+                .Where(p => trades is null || !trades.Contains(p.HeaderId))
+                .ToHashSet();
+            if (postings.Count > 0)
+            {
+                var headerIds = postings.Select(p => p.HeaderId).Distinct().ToList();
+                var templates = (await _db.TxnHeaders.AsNoTracking()
+                        .Where(h => headerIds.Contains(h.Id) && h.IsRecurringTemplate)
+                        .Select(h => h.Id)
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false))
+                    .ToHashSet();
+                var categoryIds = (await _db.Accounts.AsNoTracking()
+                        .Where(a => a.LedgerId == ledgerId && a.AccountType == CategoryType)
+                        .Select(a => a.Id)
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false))
+                    .ToHashSet();
+                async Task MirrorAsync(IReadOnlyCollection<Guid> ids)
+                {
+                    var legs = await _db.TxnLegs
+                        .Where(l => ids.Contains(l.HeaderId))
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    foreach (var posting in legs.GroupBy(l => (l.HeaderId, l.PostingIndex))
+                                 .Where(g => postings.Contains(g.Key)))
+                    {
+                        var line = posting.Single(l => categoryIds.Contains(l.AccountId));
+                        var real = posting.Single(l => !categoryIds.Contains(l.AccountId));
+                        line.Amount = -real.Amount;
+                    }
+                    await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                // A reminder's template holds no balance, and no balance guard may touch one:
+                // its lines are mirrored in a save of their own, before the guard opens.
+                if (templates.Count > 0) await MirrorAsync(templates).ConfigureAwait(false);
+
+                // On each listed posting of a transaction the category line becomes the real
+                // line negated; no real account moves (ADR-0119). Which postings are listed is
+                // the check's business, outside the guard.
+                var live = headerIds.Where(h => !templates.Contains(h)).ToList();
+                if (live.Count > 0)
+                {
+                    // A buy's or a sale's fee is a posting whose category line the walk folds
+                    // into the lot's cost when the brokerage counts commissions as basis, so
+                    // a mirrored line changes what every later transfer out of that position
+                    // carries: each is re-planned after the mirror, down the chains their
+                    // arrivals start (ADR-0119 D13). The save's interceptor recomputes no
+                    // position for a line that holds no shares, so the positions are
+                    // recomputed here.
+                    var places = await WalkPlaces.OfHeadersAsync(_db, live, comingBack: false, cancellationToken)
+                        .ConfigureAwait(false);
+                    var later = await LaterTransfers.FindAsync(_db, _clock, ledgerId, places, null, null, cancellationToken)
+                        .ConfigureAwait(false);
+                    var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.CategoryAmountsRepair,
+                            BalanceEffect.MirrorCategoryLines(live) + later.Effect, cancellationToken)
+                        .ConfigureAwait(false);
+                    await MirrorAsync(live).ConfigureAwait(false);
+                    if (places.Count > 0)
+                        await _holdings.RecomputeAsync(places.Select(p => (p.HoldingsId, p.SecurityId)).Distinct(), cancellationToken)
+                            .ConfigureAwait(false);
+                    if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
+                    {
+                        // Rolled back when the pass returns (the write scope's disposal).
+                        var error = LaterTransfers.Refused(refused);
+                        var held = (await _db.TxnLegs.AsNoTracking()
+                                .Where(l => live.Contains(l.HeaderId) && l.SecurityId != null && l.Quantity != null)
+                                .Select(l => l.HeaderId)
+                                .Distinct()
+                                .ToListAsync(cancellationToken)
+                                .ConfigureAwait(false))
+                            .ToHashSet();
+                        return (error, error as LaterTransferRateUnavailableException, held);
+                    }
+                    await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return null;
+        }
     }
 
     /// <summary>

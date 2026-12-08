@@ -44,7 +44,7 @@ async function press(user: ReturnType<typeof userEvent.setup>, button: HTMLEleme
 describe('RegisterControlsBar filter chips, where focus goes', () => {
     it('moves focus to the next chip when a chip is removed', async () => {
         const user = userEvent.setup();
-        render(<Bar initial={{ search: 'abc', tag: 'Tag A' }} />);
+        render(<Bar initial={{ search: 'abc', tags: ['Tag A'] }} />);
 
         await press(user, screen.getByRole('button', { name: '"abc"' }));
 
@@ -54,7 +54,7 @@ describe('RegisterControlsBar filter chips, where focus goes', () => {
 
     it('moves focus to Clear all when the last of several chips is removed', async () => {
         const user = userEvent.setup();
-        render(<Bar initial={{ search: 'abc', tag: 'Tag A' }} />);
+        render(<Bar initial={{ search: 'abc', tags: ['Tag A'] }} />);
 
         await press(user, screen.getByRole('button', { name: 'Tag: Tag A' }));
 
@@ -64,7 +64,7 @@ describe('RegisterControlsBar filter chips, where focus goes', () => {
 
     it('moves focus to the search box when the only chip is removed', async () => {
         const user = userEvent.setup();
-        render(<Bar initial={{ tag: 'Tag A' }} />);
+        render(<Bar initial={{ tags: ['Tag A'] }} />);
 
         await press(user, screen.getByRole('button', { name: 'Tag: Tag A' }));
 
@@ -74,7 +74,7 @@ describe('RegisterControlsBar filter chips, where focus goes', () => {
 
     it('moves focus to the search box on Clear all', async () => {
         const user = userEvent.setup();
-        render(<Bar initial={{ search: 'abc', tag: 'Tag A' }} />);
+        render(<Bar initial={{ search: 'abc', tags: ['Tag A'] }} />);
 
         await press(user, screen.getByRole('button', { name: 'Clear all' }));
 

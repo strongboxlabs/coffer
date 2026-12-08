@@ -171,6 +171,16 @@ the real restore against the real schema. The restore drill does, and it is cont
   still has that command. No release from the one that removes it onward does, so as it
   stands the pin cannot move to a later schema: regenerating at a newer schema needs the
   generator to drive the pinned image's own import instead.
+  *Amended 2026-12-02:* the pin moves without an importer. `make-drill-dataset.sh --forward
+  <image>` loads the committed dump into a throwaway install of a later release, as the
+  drill loads it (`drill-dataset/neutralise.sql`, shared by both), lets that release
+  migrate it at boot, and dumps the result pinned at that release's newest migration. The
+  shapes are the ones the generator made; only the schema moves. It is needed when a
+  release refuses to upgrade a database as old as the pin: from 0.146.0 a database older
+  than 0.128.0 is refused at boot (ADR-0119), so the dataset was brought forward through
+  0.145.1 and is pinned at `308_counts_in_net_worth_security_repoint_and_returns_keys.sql`.
+  When the previous release's start never becomes healthy, the drill now prints the
+  reason the API logged (an install too old to upgrade, or a migration that stopped).
 - **Previous release.** Built from its source (`git archive` of its tag), not pulled: the
   release registry is private and the CI VM holds no credentials, by design. That is also
   why `preflight-vm.ps1` ships the tree in beside the snapshot, which has no git history.

@@ -44,14 +44,41 @@ public sealed class ReturnsSeriesTests : DatabaseTest
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
-            ledger.LedgerId, accountId, includeAccounts, from, to, interval, now ?? Later);
+            ledger.LedgerId, accountId is { } one ? [one] : null, includeAccounts, from, to, interval, now ?? Later);
     }
 
     private async Task<ReturnsResult> ScalarAsync(SyntheticLedger ledger, Guid? accountId, DateTime from, DateTime end)
     {
         await using var db = Db.NewDbContext();
         return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
-            ledger.LedgerId, accountId, fromUtc: from, toUtc: null, nowUtc: end);
+            ledger.LedgerId, accountId is { } one ? [one] : null, fromUtc: from, toUtc: null, nowUtc: end);
+    }
+
+    /// <summary>The scalar report for a window asked for as the series was: the same start
+    /// (or none) and the same exclusive end, with a now past it.</summary>
+    private async Task<ReturnsResult> ScalarWindowAsync(SyntheticLedger ledger, Guid? accountId, DateTime? from, DateTime to)
+    {
+        await using var db = Db.NewDbContext();
+        return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
+            ledger.LedgerId, accountId is { } one ? [one] : null, fromUtc: from, toUtc: to, nowUtc: Later);
+    }
+
+    /// <summary>
+    /// The last point of a series is the scalar report for the same from and to (ADR-0063,
+    /// the returns_series amendment): its time-weighted growth, which the scalar annualizes
+    /// over the days it reports, and its gain.
+    /// </summary>
+    private async Task AssertLastPointIsTheScalarForTheSameWindowAsync(
+        SyntheticLedger ledger, ReturnsSeries series, DateTime? from, DateTime to)
+    {
+        var last = series.Points[^1];
+        var scalar = await ScalarWindowAsync(ledger, series.AccountId, from, to);
+        Assert.NotNull(last.Index);
+        Assert.NotNull(scalar.TimeWeightedReturn);
+        Assert.Equal(
+            scalar.TimeWeightedReturn!.Value,
+            Math.Pow(last.Index!.Value / 100.0, 1.0 / scalar.TimeWeightedCoveredYears!.Value) - 1.0, 9);
+        Assert.Equal(scalar.Gain, last.Gain);
     }
 
     /// <summary>The instant the 12 months ending at a period end open: just after the same
@@ -168,15 +195,18 @@ public sealed class ReturnsSeriesTests : DatabaseTest
         // The second brokerage is funded in June: January to May have no index.
         Assert.Equal(16, b);
 
-        // The last point of each series is the window's whole time-weighted growth.
+        // The last point of each series is the window's whole time-weighted growth: the end is
+        // exclusive, so it is the instant before it, and the scalar report asked for the same
+        // from and to gives the same figures.
         foreach (var s in result.Series)
         {
             var last = s.Points[^1];
             var scalar = await ScalarAsync(book.Ledger, s.AccountId, BookFrom, last.PeriodEnd);
-            Assert.Equal(BookTo, last.PeriodEnd);
+            Assert.Equal(EndOfDay(2025, 9, 29), last.PeriodEnd);
             Assert.Equal(
                 scalar.TimeWeightedReturn!.Value,
                 Math.Pow(last.Index!.Value / 100.0, 1.0 / scalar.TimeWeightedCoveredYears!.Value) - 1.0, 9);
+            await AssertLastPointIsTheScalarForTheSameWindowAsync(book.Ledger, s, BookFrom, BookTo);
         }
     }
 
@@ -206,7 +236,8 @@ public sealed class ReturnsSeriesTests : DatabaseTest
 
     /// <summary>
     /// Mutation caught: the bounds used as given (a reversed range yielding one period end),
-    /// or a caller's now before the range not pulling the end back to the start.
+    /// or a caller's now before the range valuing its start (an instant after now), or an end
+    /// at the start leaving the series' one end an instant before the window opens.
     /// </summary>
     [Fact]
     public async Task A_reversed_range_is_swapped_and_a_now_before_it_ends_the_series_early()
@@ -230,11 +261,23 @@ public sealed class ReturnsSeriesTests : DatabaseTest
         Assert.Equal(Utc(2024, 8, 15), midRange.To);
         Assert.Equal(Utc(2024, 8, 15), Assert.Single(midRange.Series).Points[^1].PeriodEnd);
 
-        // A now before it leaves the range's start as its one and only end.
-        var beforeRange = await SeriesAsync(book.Ledger, null, false, Utc(2024, 6, 1), BookTo, now: Utc(2024, 3, 1));
+        // A now before it values nothing after now (ADR-0118 D2): the combined line with no
+        // point, and no summary, as a Net worth range after today has no points.
+        var beforeRange = await SeriesAsync(book.Ledger, null, true, Utc(2024, 6, 1), BookTo, now: Utc(2024, 3, 1));
         Assert.Equal(Utc(2024, 6, 1), beforeRange.From);
         Assert.Equal(Utc(2024, 6, 1), beforeRange.To);
-        Assert.Equal([Utc(2024, 6, 1)], Assert.Single(beforeRange.Series).Points.Select(p => p.PeriodEnd));
+        var none = Assert.Single(beforeRange.Series);
+        Assert.Equal("ledger", none.Scope);
+        Assert.Empty(none.Points);
+        Assert.Null(beforeRange.Summary);
+
+        // An end at the start (an empty window, as a To day before the From day stores)
+        // leaves the start as its one end too, with now long after it, never the instant
+        // before the window opens.
+        var empty = await SeriesAsync(book.Ledger, null, false, Utc(2024, 6, 1), Utc(2024, 6, 1));
+        Assert.Equal(Utc(2024, 6, 1), empty.From);
+        Assert.Equal(Utc(2024, 6, 1), empty.To);
+        Assert.Equal([Utc(2024, 6, 1)], Assert.Single(empty.Series).Points.Select(p => p.PeriodEnd));
     }
 
     [Fact]
@@ -380,8 +423,122 @@ public sealed class ReturnsSeriesTests : DatabaseTest
             points.Take(4).Select(p => p.PeriodEnd));
         Assert.Equal([100.0, 100.0, 105.0, 105.0], points.Take(4).Select(p => Math.Round(p.Index!.Value, 9)));
         Assert.Equal([0m, 0m, 500m, 500m], points.Take(4).Select(p => p.Gain!.Value));
-        // The last period end is the range's own end.
-        Assert.Equal(Utc(2024, 5, 31), points[^1].PeriodEnd);
+        // The range's end is exclusive: the last period end is the instant before it, at the
+        // column's resolution.
+        Assert.Equal(EndOfDay(2024, 5, 30), points[^1].PeriodEnd);
+    }
+
+    /// <summary>
+    /// A calendar year asked for as an exclusive end, the next year's first instant, is the
+    /// year's twelve month ends, four quarter ends or one year end, the last on December 31st's
+    /// last instant. Mutation caught: the end read as inclusive, which adds a thirteenth month
+    /// (a fifth quarter, a second year) at the next year's first instant.
+    /// </summary>
+    [Fact]
+    public async Task A_calendar_year_is_twelve_month_ends_the_last_on_december_31st()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var from = Utc(2024, 1, 1);
+        var to = Utc(2025, 1, 1);
+
+        var months = await SeriesAsync(ledger, null, false, from, to);
+        var quarters = await SeriesAsync(ledger, null, false, from, to, ReportTimeBucket.Quarter);
+        var years = await SeriesAsync(ledger, null, false, from, to, ReportTimeBucket.Year);
+
+        Assert.Equal(
+            Enumerable.Range(1, 12).Select(m => EndOfDay(2024, m, DateTime.DaysInMonth(2024, m))),
+            Assert.Single(months.Series).Points.Select(p => p.PeriodEnd));
+        Assert.Equal(EndOfDay(2024, 12, 31), months.To);
+        Assert.Equal(
+            [EndOfDay(2024, 3, 31), EndOfDay(2024, 6, 30), EndOfDay(2024, 9, 30), EndOfDay(2024, 12, 31)],
+            Assert.Single(quarters.Series).Points.Select(p => p.PeriodEnd));
+        Assert.Equal([EndOfDay(2024, 12, 31)], Assert.Single(years.Series).Points.Select(p => p.PeriodEnd));
+    }
+
+    /// <summary>A brokerage funded and invested in January 2024, whose units are priced up in
+    /// June: worth what was paid in until then, and a gain on it from then on.</summary>
+    private async Task<(SyntheticLedger Ledger, Coffer.Api.Db.Entities.AccountRow Brokerage, Guid SecurityId)> PricedUpInJuneAsync()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var sec = await ledger.AddSecurityAsync("Growth", "GRW");
+        await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, 10_000m, Utc(2024, 1, 10));
+        await ledger.AddInvestmentBuyAsync(brokerage.Id, brokerage.HoldingsAccountId!.Value, sec, 100m, 50m, Utc(2024, 1, 10));
+        await ledger.AddSecurityPriceAsync(sec, 55m, Utc(2024, 6, 1));
+        return (ledger, brokerage, sec);
+    }
+
+    /// <summary>
+    /// A dividend dated on the day the end names belongs to the next window, with a start and
+    /// since inception: the last point is the window without it, and the same window one day
+    /// longer, whose last point is that day, holds it. Mutation caught: the end read as
+    /// inclusive, so the last point is the end itself and counts the dividend.
+    /// </summary>
+    [Fact]
+    public async Task A_posting_dated_on_the_day_the_end_names_is_not_in_the_last_point()
+    {
+        var (ledger, brokerage, sec) = await PricedUpInJuneAsync();
+        var dividends = await ledger.AddCategoryAsync("Dividends", "income");
+        var to = Utc(2025, 1, 1);
+        await ledger.AddInvestmentDividendAsync(
+            brokerage.Id, sec, dividends.Id, 300m, to);
+
+        // The anchor: a window that reaches past the day holds the dividend from that day on,
+        // and the end of the year before it does not.
+        var longer = Assert.Single((await SeriesAsync(ledger, brokerage.Id, false, Utc(2024, 1, 1), to.AddDays(1))).Series);
+        Assert.Equal(800m, longer.Points[^1].Gain);
+        Assert.Equal(500m, longer.Points.Single(p => p.PeriodEnd == EndOfDay(2024, 12, 31)).Gain);
+
+        var withStart = Assert.Single((await SeriesAsync(ledger, brokerage.Id, false, Utc(2024, 1, 1), to)).Series);
+        Assert.Equal(500m, withStart.Points[^1].Gain);
+        Assert.Equal(105.0, withStart.Points[^1].Index!.Value, 9);
+        Assert.Equal(EndOfDay(2024, 12, 31), withStart.Points[^1].PeriodEnd);
+
+        ReturnsSeriesResult sinceInception;
+        await using (var db = Db.NewDbContext())
+        {
+            sinceInception = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
+                ledger.LedgerId, [brokerage.Id], false, null, to, ReportTimeBucket.Month, Later);
+        }
+        var inception = Assert.Single(sinceInception.Series);
+        Assert.Equal(500m, inception.Points[^1].Gain);
+        Assert.Equal(105.0, inception.Points[^1].Index!.Value, 9);
+        Assert.Equal(EndOfDay(2024, 12, 31), inception.Points[^1].PeriodEnd);
+
+        await AssertLastPointIsTheScalarForTheSameWindowAsync(ledger, withStart, Utc(2024, 1, 1), to);
+        await AssertLastPointIsTheScalarForTheSameWindowAsync(ledger, inception, null, to);
+    }
+
+    /// <summary>
+    /// An explicit window that ends before today ends where the scalar report for the same from
+    /// and to ends: a price dated on the day the end names is in neither, and the last point's
+    /// time-weighted growth, covered days and gain are the scalar's. Mutation caught: the end
+    /// read as inclusive, so the last point values the units at that day's price.
+    /// </summary>
+    [Fact]
+    public async Task An_explicit_windows_last_point_is_the_scalar_report_for_the_same_from_and_to()
+    {
+        var (ledger, brokerage, sec) = await PricedUpInJuneAsync();
+        var from = Utc(2024, 1, 1);
+        var to = Utc(2025, 1, 1);
+        await ledger.AddSecurityPriceAsync(sec, 70m, to);
+
+        // The anchor: a window that reaches past the day values the units at that price.
+        var longer = Assert.Single((await SeriesAsync(ledger, brokerage.Id, false, from, to.AddDays(1))).Series);
+        Assert.Equal(120.0, longer.Points[^1].Index!.Value, 9);
+        Assert.Equal(2_000m, longer.Points[^1].Gain);
+
+        var series = Assert.Single((await SeriesAsync(ledger, brokerage.Id, false, from, to)).Series);
+        var last = series.Points[^1];
+        Assert.Equal(105.0, last.Index!.Value, 9);
+        Assert.Equal(500m, last.Gain);
+        Assert.Equal(EndOfDay(2024, 12, 31), last.PeriodEnd);
+
+        var scalar = await ScalarWindowAsync(ledger, brokerage.Id, from, to);
+        Assert.Equal(500m, scalar.Gain);
+        Assert.Equal(scalar.TimeWeightedCoveredDays, last.CoveredDays);
+        await AssertLastPointIsTheScalarForTheSameWindowAsync(ledger, series, from, to);
     }
 
     [Fact]
@@ -400,7 +557,7 @@ public sealed class ReturnsSeriesTests : DatabaseTest
         {
             await using var db = Db.NewDbContext();
             return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
-                ledger.LedgerId, brokerage.Id, false, BookFrom, Utc(2025, 12, 31), ReportTimeBucket.Month, today);
+                ledger.LedgerId, [brokerage.Id], false, BookFrom, Utc(2025, 12, 31), ReportTimeBucket.Month, today);
         }
 
         var before = await ReadAsync();
@@ -818,18 +975,19 @@ public sealed class ReturnsSeriesTests : DatabaseTest
     {
         var ledger = await SyntheticLedger.CreateAsync(Db);
 
-        // 2000-01 through 2049-12 is 600 month ends.
-        var served = await SeriesAsync(ledger, null, false, Utc(2000, 1, 1), EndOfDay(2049, 12, 31), now: Utc(2100, 1, 1));
+        // 2000-01 through 2049-12, ending before 2050 opens, is 600 month ends.
+        var served = await SeriesAsync(ledger, null, false, Utc(2000, 1, 1), Utc(2050, 1, 1), now: Utc(2100, 1, 1));
         Assert.Equal(600, Assert.Single(served.Series).Points.Count);
 
+        // One day more is a day of January 2050, a 601st.
         var e = await Assert.ThrowsAsync<ReportRequestException>(() =>
-            SeriesAsync(ledger, null, false, Utc(2000, 1, 1), Utc(2050, 1, 1), now: Utc(2100, 1, 1)));
+            SeriesAsync(ledger, null, false, Utc(2000, 1, 1), Utc(2050, 1, 2), now: Utc(2100, 1, 1)));
         Assert.Contains("600", e.Message, StringComparison.Ordinal);
         Assert.Contains("widen the interval", e.Message, StringComparison.Ordinal);
 
         // The same range by year is well inside it.
         var yearly = await SeriesAsync(
-            ledger, null, false, Utc(2000, 1, 1), Utc(2050, 1, 1), ReportTimeBucket.Year, Utc(2100, 1, 1));
+            ledger, null, false, Utc(2000, 1, 1), Utc(2050, 1, 2), ReportTimeBucket.Year, Utc(2100, 1, 1));
         Assert.Equal(51, Assert.Single(yearly.Series).Points.Count);
     }
 
@@ -865,7 +1023,7 @@ public sealed class ReturnsSeriesTests : DatabaseTest
             await using var db = Db.NewDbContext();
             await Assert.ThrowsAsync<ReportRequestException>(() =>
                 new InvestmentReportingRepository(db, TimeProvider.System)
-                    .ReturnsCostEstimateAsync(ledger.LedgerId, id, BookFrom, null, BookTo));
+                    .ReturnsCostEstimateAsync(ledger.LedgerId, [id], BookFrom, null, BookTo));
         }
     }
 

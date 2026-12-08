@@ -40,7 +40,6 @@ public sealed class AnnotationWriterApplyTests : DatabaseTest
         var header = TxnHeaderRow.NewTransaction(Guid.NewGuid(), ledger.LedgerId, bank.Id);
         header.Payee = "Market";
         header.PostedAt = new DateTime(2026, 3, 1, 0, 0, 0, DateTimeKind.Utc);
-        header.TransactedAt = header.PostedAt;
         TxnLegRow[] legs =
         [
             new() { Id = Guid.NewGuid(), HeaderId = header.Id, LedgerId = ledger.LedgerId, AccountId = bank.Id, PostingIndex = 0, Amount = -5m },
@@ -59,7 +58,7 @@ public sealed class AnnotationWriterApplyTests : DatabaseTest
         await AnnotationWriter.ApplyAsync(db, header, legs, plan, CancellationToken.None);
         Assert.Equal(0, counter.Count);
 
-        await db.SaveChangesUnderLedgerLockAsync(ledger.LedgerId);
+        await db.SaveCreatedUnderGuardAsync(ledger.LedgerId);
         var stored = await ledger.LoadNotesAsync(header.Id);
         Assert.True(stored.Header.IsEmpty);
         Assert.Equal(new Notes<string>("weekly shop", ["food"]), stored.For(new LegKey(0, bank.Id)));

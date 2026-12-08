@@ -366,7 +366,7 @@ public sealed class AnnotationApiTimingTests : DatabaseTest
                 with { UnfilteredUrl = counts, PageIdentity = BodyText });
         }
 
-        var reports = $"/api/ledgers/{ledgerId}/reports/summary?measure=Net&bucket=Month";
+        var reports = $"/api/ledgers/{ledgerId}/reports/summary?measure=Net&bucket=Month&dateMode=Static";
         calls.Add(Rest("report.summary", rest, reports, RowCount));
         calls.Add(Rest("report.summary.tag", rest, $"{reports}&tagId={StressLedger.TagId(ledgerId, 7)}", RowCount)
             with { UnfilteredUrl = reports, PageIdentity = RowsJson });

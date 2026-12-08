@@ -96,7 +96,11 @@ public sealed class McpAuditTests
 
         // The full known write surface (the guard-completeness test covers each of these):
         // 13 from ADR-0068/0081 + 7 from Slice D (4 tag lifecycle + 3 manual price)
-        // + 1 split-posting recategorize + 2 CSV mapping documents (ADR-0031 Phase 5).
-        Assert.Equal(23, McpWriteTools.ToolNames.Count);
+        // + 1 split-posting recategorize + 2 CSV mapping documents (ADR-0031 Phase 5)
+        // + 1 net-worth flag (FU-113, ADR-0118).
+        Assert.Contains("set_account_counts_in_net_worth", McpWriteTools.ToolNames);
+        // + 1 range price delete (delete_prices, ADR-0068 amendment 2026-12-07).
+        Assert.Contains("delete_prices", McpWriteTools.ToolNames);
+        Assert.Equal(25, McpWriteTools.ToolNames.Count);
     }
 }

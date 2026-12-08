@@ -217,6 +217,9 @@ export interface FireBankReminderRequest {
     notes: TransactionNotesRequest;
     /** 'YYYY-MM-DD'; null = the occurrence date. */
     postedDate?: string | null;
+    /** ISO-8601 UTC timestamp string — the tax date AS ENTERED, as on a bank
+     *  create. Null or omitted = not entered. */
+    transactedAt?: string | null;
 }
 
 /** Body for POST /reminders/{id}/fire/investment — adjust-at-post for an

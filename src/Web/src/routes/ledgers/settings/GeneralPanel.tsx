@@ -19,6 +19,7 @@ import { errorMessage } from '@/lib/errorMessage';
 import { formatLedgerDate, formatLedgerDateTime } from '@/lib/dates';
 import { formatCurrency, formatShares } from '@/lib/money';
 import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
+import { useLeaveLedger } from '@/lib/useLeaveLedger';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -70,14 +71,13 @@ export function GeneralPanel({ ledgerId }: { ledgerId: string }) {
         },
     });
 
+    // The ledger is gone: leave it for the ledger list, which offers Create ledger. The
+    // leave drops what the app held of the ledger, once nothing on screen shows it
+    // (useLeaveLedger).
+    const leaveLedger = useLeaveLedger(ledgerId);
     const deleteMutation = useMutation({
         mutationFn: () => deleteLedger(ledgerId),
-        onSuccess: async () => {
-            // The ledger (and its cached data) is gone — clear and land on
-            // the picker, which offers Create ledger.
-            queryClient.clear();
-            navigate({ to: '/' });
-        },
+        onSuccess: leaveLedger,
     });
 
     const trimmedName = effectiveName.trim();
@@ -540,6 +540,8 @@ const PROJECTION_LABELS: Record<string, string> = {
     quote_currency: 'Fetched price currencies',
     category_amounts: 'Category amounts',
     reminder_auto_post: 'Reminder auto-post',
+    transfer_lots: 'Transfer lots',
+    stray_cleared_marks: 'Reconciliation marks',
 };
 
 /** The kind of a fetched-price currency finding (ADR-0114 D5): a security whose
@@ -575,12 +577,14 @@ const REPAIR_EFFECT: Record<string, string> = {
     holdings: 'Repair replays the FIFO walk and rewrites quantity and cost basis for the positions listed. It does not change any transaction.',
     realized_gains: 'Repair replays the FIFO walk and rewrites the realized gain rows for the positions listed. It does not change any transaction.',
     posting_counts: 'Repair recounts the postings on each header listed. It does not change any amount.',
-    trade_prices: "Repair writes the expected price — what the day's last trade implies, in the currency of the brokerage that made that trade — over the stored one. A price you entered by hand, or one from a quote feed, outranks a trade and is never overwritten. Prices no trade backs any more are not repaired here; they are listed under Prices worth a look. It does not change any transaction.",
+    trade_prices: "Repair writes the expected price — what the day's last trade implies, in the currency of the brokerage that made that trade — over the stored one, and removes a price set by a trade too small to set one, so that day takes the security's previous price. An imported trade too small for its recorded figures to give its price can't set one. A price you entered by hand, or one from a quote feed, outranks a trade and is never changed. Prices no trade backs any more are not repaired here; they are listed under Prices worth a look. It does not change any transaction.",
     stored_notes: 'Repair recalculates the memo and tags each register shows for the transactions listed, from what you entered. It does not change any memo, tag or amount.',
     holdings_currency: "This happens when a brokerage's currency was changed in an earlier version. Repair records each brokerage's holdings in its own currency. Nothing is converted, and no price or transaction changes.",
     reminder_auto_post: 'This happens when a reminder set to auto-post was imported from Moneydance, or saved, by an earlier version that did not turn the job on. Repair turns the job on at its default time, as saving such a reminder does; the Reminders page changes its time. From its next run the job posts what is due, including occurrences already past due within its catch-up window that nobody posted or skipped; post or skip those on the Reminders page first if you do not want them posted. Repair itself changes no reminder or transaction.',
     quote_currency: "Repair asks Yahoo Finance for each security's currency, records it, and stamps that currency on the security's fetched prices. The prices are not changed, except that a price quoted in a minor unit, such as pence, is converted to the major unit. Prices you entered, imported or that came from a trade are not touched. It needs Yahoo Finance on for you in Settings → Quotes.",
     category_amounts: "This happens when a Moneydance import kept a category line's own figure where the account that paid it is in another currency. Repair sets each line listed to the paying account's amount, negated, as every category line now is. No account's balance changes; the category's totals then show what was paid.",
+    transfer_lots: 'This happens when a transfer of shares was planned from the lots held on the day it was entered, not on its own date, so it holds lots another move or sale had already taken. Repair plans each transfer listed again from the lots held on its own date, oldest first. No cash and no share count changes; the cost basis it carries, and the gains on later sales of those shares, follow the lots it holds.',
+    stray_cleared_marks: "This happens when a category's or a holdings account's line carries a reconciliation mark of any status, which no register reconciles. Earlier versions left them: the change to a status per account copied each transaction's status onto its holdings lines, and a line moved to another account kept its mark. Repair removes the marks listed. No amount changes; only a category's or a holdings account's cleared figure moves, as it stops counting those lines.",
 };
 
 /**
@@ -609,6 +613,22 @@ function outOfStep(p: ProjectionConsistency): ReactNode {
             <>
                 <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
                 {p.checked === 1 ? 'brokerage' : 'brokerages'} out of step
+            </>
+        );
+    }
+    if (p.projection === 'transfer_lots') {
+        return (
+            <>
+                <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
+                {p.checked === 1 ? 'transfer' : 'transfers'} out of step
+            </>
+        );
+    }
+    if (p.projection === 'stray_cleared_marks') {
+        return (
+            <>
+                <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
+                {p.checked === 1 ? 'mark' : 'marks'} on a line no register reconciles
             </>
         );
     }
@@ -716,11 +736,15 @@ function ConsistencySummary({
                                                         a register to find it is work
                                                         the row already has the answer
                                                         to. */}
-                                                    {m.reason === NOT_DERIVED ? (
+                                                    {m.reason === NOT_DERIVED && !m.securityId ? (
                                                         /* A running balance stored on a row the
                                                            register skips (hidden, merged away, a
                                                            reminder's template): no register can show
-                                                           that row, so there is nothing to link to. */
+                                                           that row, so there is nothing to link to.
+                                                           A not-derived row that names a security (a
+                                                           trade price set by a trade too small to set
+                                                           one) has no one trade behind it either, and
+                                                           falls to the security link below. */
                                                         m.scope
                                                     ) : m.accountId && m.headerId ? (
                                                         /* A hidden row is in its register's Hidden

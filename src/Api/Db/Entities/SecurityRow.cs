@@ -53,10 +53,10 @@ internal sealed class SecurityRow
     // security's fetch rows; NULL until a read has named it.
     public DateTime? QuoteCurrencyConfirmedAt { get; set; }
 
-    // Importer-managed; not editable from the catalog UI (the share-
-    // precision is a Moneydance-derived display hint per migration 012,
-    // not a user-facing knob).
-    public int ShareDecimals { get; init; }
+    // The most decimal places a typed share count may carry (ADR-0120), and the
+    // resolution Check consistency judges this security's Moneydance-imported trades at
+    // (ADR-0084 D7). Set by the importer and, from ADR-0120, by the user (create, PATCH).
+    public int ShareDecimals { get; set; }
     public string? ExternalId { get; init; }
     public DateTime CreatedAt { get; init; }
 }

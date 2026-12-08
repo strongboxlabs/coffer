@@ -127,27 +127,12 @@ public sealed class LedgerWriteLockBankPathsTests : DatabaseTest
                 p.Mismatches.Select(m => $"{m.Scope}: {m.Field} stored {m.Stored}, expected {m.Expected}")))));
     }
 
-    /// <summary>Block until the monitor's start pass has recorded a verdict for the ledger,
-    /// so the pass is not running while a test counts the sessions waiting on a lock.</summary>
-    private async Task WaitForStartPassAsync(Guid ledgerId)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            await using (var db = Db.NewDbContext())
-            {
-                if (await db.LedgerEvents.AsNoTracking()
-                        .AnyAsync(e => e.LedgerId == ledgerId && ConsistencyVerdicts.VerdictKeys.Contains(e.EventKey)))
-                    return;
-            }
-            await Task.Delay(100);
-        }
-        Assert.Fail("The monitor's start pass never recorded a verdict for the ledger.");
-    }
-
     /// <summary>Wait until at least <paramref name="sessions"/> sessions of this test's
     /// database wait on a lock (only <paramref name="pid"/>'s when given), or
     /// <paramref name="running"/> is done. Asked as the superuser: the writes run as the app
-    /// role, whose sessions' wait events another role cannot read.</summary>
+    /// role, whose sessions' wait events another role cannot read. A test that counts all
+    /// waiters waits for the host's boot pass first (<see cref="ApiFactory.WaitForBootPassAsync"/>),
+    /// so the pass is not one of them.</summary>
     private async Task WaitForLockWaitersOrDoneAsync(int sessions, Task running, int? pid = null)
     {
         await using var probe = new NpgsqlConnection(Db.SuperuserConnectionString);
@@ -808,7 +793,7 @@ public sealed class LedgerWriteLockBankPathsTests : DatabaseTest
         var category = await w.Ledger.AddCategoryAsync("Groceries");
         var doomed = await HeaderOfAsync(w.Ledger, (await w.Ledger.AddTransactionPairAsync(bank.Id, category.Id, -10m, FirstDay)).FromTxnId);
         await w.Ledger.AddTransactionPairAsync(bank.Id, category.Id, -25m, ThirdDay);
-        await WaitForStartPassAsync(w.Ledger.LedgerId);
+        await w.Factory.WaitForBootPassAsync();
 
         Task<HttpResponseMessage>? repairing = null;
         var waited = false;
@@ -903,13 +888,12 @@ public sealed class LedgerWriteLockBankPathsTests : DatabaseTest
         var savings = await ledger.AddBankAccountAsync("Savings");
         var dining = await ledger.AddCategoryAsync("Dining");
         // The first PATCH's current counterparty, which the second makes its own: an
-        // account that sorts before every account of the second's transaction.
-        var groceries = await ledger.AddCategoryAsync("Groceries");
-        for (var i = 0; groceries.Id.CompareTo(savings.Id) > 0 || groceries.Id.CompareTo(dining.Id) > 0; i++)
-        {
-            Assert.True(i < 64, "no category sorted first in 64 tries");
-            groceries = await ledger.AddCategoryAsync($"Groceries {i}");
-        }
+        // account that sorts before every account of the second's transaction. Its id is
+        // fixed below every random one, so the order holds on every run (a retry for a
+        // random id that sorts first could run out of tries when another id was small).
+        var groceries = await ledger.AddCategoryAsync("Groceries", id: new Guid("00000000-0000-0000-0000-000000000001"));
+        Assert.True(groceries.Id.CompareTo(savings.Id) < 0 && groceries.Id.CompareTo(dining.Id) < 0,
+            "the fixed id does not sort before the transaction's accounts");
         var first = await HeaderOfAsync(ledger, (await ledger.AddTransactionPairAsync(checking.Id, groceries.Id, -10m, FirstDay)).FromTxnId);
         var second = await HeaderOfAsync(ledger, (await ledger.AddTransactionPairAsync(savings.Id, dining.Id, -25m, SecondDay)).FromTxnId);
         var firstSource = await LegOnAsync(first, checking.Id);

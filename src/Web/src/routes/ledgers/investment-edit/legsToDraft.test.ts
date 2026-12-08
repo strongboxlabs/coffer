@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { InvestmentRow } from '@/lib/types';
 import { NO_NOTES } from '@/lib/annotations/rowNotesFixture';
 import { legsToDraft } from './legsToDraft';
+import { PRODUCTION_99, TRANSFER_SHAPES, naiveSumIsInexact, transferLegs } from '@/lib/boundaryTestFixtures';
 
 const BROKERAGE = '11111111-1111-1111-1111-111111111111';
 const SIBLING   = '22222222-2222-2222-2222-222222222222';
@@ -214,6 +215,55 @@ describe('legsToDraft', () => {
     });
 });
 
+// ADR-0116 D8: the register opens the editor through this function, and the
+// investment PATCH sends a blank tax date as null. A tax date entered on the
+// posted day must seed the field, or an untouched save would clear it.
+describe('legsToDraft — the tax date', () => {
+    const buyLegs = () => [
+        mkLeg({ accountId: BROKERAGE, amount: -1000, postingRole: 'security' }),
+        mkLeg({
+            accountId: SIBLING, amount: 1000, postingRole: 'security',
+            securityId: SECURITY, quantity: 10, unitPrice: 100,
+        }),
+    ];
+
+    it('seeds a tax date entered on the posted day', () => {
+        const draft = legsToDraft(
+            'buy', BROKERAGE, { ...header, transactedAt: header.postedAt }, buyLegs());
+        expect(draft.transactedAt).toBe('2026-05-15');
+    });
+
+    it('seeds a tax date on another day', () => {
+        const draft = legsToDraft(
+            'buy', BROKERAGE, { ...header, transactedAt: '2026-05-12T00:00:00Z' }, buyLegs());
+        expect(draft.transactedAt).toBe('2026-05-12');
+    });
+
+    it('leaves the field blank when none was entered', () => {
+        const draft = legsToDraft('buy', BROKERAGE, { ...header, transactedAt: null }, buyLegs());
+        expect(draft.transactedAt).toBe('');
+    });
+
+    it('seeds a share transfer\'s tax date entered on the posted day', () => {
+        const OTHER_BROKERAGE = '66666666-6666-6666-6666-666666666666';
+        const OTHER_SIBLING = '77777777-7777-7777-7777-777777777777';
+        const draft = legsToDraft('transfer_shares', BROKERAGE, { ...header, transactedAt: header.postedAt }, [
+            mkLeg({ accountId: BROKERAGE, amount: 0, postingRole: 'security', legIndex: 0 }),
+            mkLeg({
+                accountId: SIBLING, amount: -1000, postingRole: 'security', legIndex: 0,
+                securityId: SECURITY, quantity: -10,
+            }),
+            mkLeg({ accountId: OTHER_BROKERAGE, amount: 0, postingRole: 'security', legIndex: 1 }),
+            mkLeg({
+                accountId: OTHER_SIBLING, amount: 1000, postingRole: 'security', legIndex: 1,
+                securityId: SECURITY, quantity: 10,
+            }),
+        ]);
+        expect(draft.action).toBe('transfer_shares');
+        expect(draft.transactedAt).toBe('2026-05-15');
+    });
+});
+
 // ADR-0114 D14: a saved transaction is never refilled. The transfer account's own leg
 // seeds the second amount as its magnitude, fixed, so a transfer between currencies opens
 // with both stored amounts.
@@ -245,5 +295,36 @@ describe('legsToDraft — the second amount', () => {
         ]);
         expect(draft.amount).toBe(12);
         expect(draft).not.toHaveProperty('transferAmount');
+    });
+});
+
+// A transfer of shares over the boundary shapes (engineering standards 5.2.1): its lots
+// sum, exactly, to the count stored, whichever register opens it. Summed as doubles, many
+// three-place lots come to a count a hair off, which the Shares field would show and the
+// lot preview would walk into the next lot.
+describe('legsToDraft — a transfer of shares over the boundary shapes', () => {
+    const OTHER_BROKERAGE = '66666666-6666-6666-6666-666666666666';
+    const OTHER_SIBLING = '77777777-7777-7777-7777-777777777777';
+    const ids = {
+        source: BROKERAGE, sourceHoldings: SIBLING, dest: OTHER_BROKERAGE, destHoldings: OTHER_SIBLING,
+        security: SECURITY,
+    };
+
+    it.each(TRANSFER_SHAPES.flatMap((s) => [
+        [s.name, 'its source', BROKERAGE, s] as const,
+        [s.name, 'its destination', OTHER_BROKERAGE, s] as const,
+    ]))('%s, opened from %s, is the exact count moved, source to destination', (_n, _side, viewing, shape) => {
+        const draft = legsToDraft('transfer_shares', viewing, header, transferLegs(shape, ids));
+
+        expect(String(draft.shares)).toBe(shape.shares);
+        expect(draft).toMatchObject({
+            brokerageAccountId: BROKERAGE, transferAccountId: OTHER_BROKERAGE, securityId: SECURITY, price: null,
+        });
+    });
+
+    it('needs the exact sum: the production shape\'s lots add up, as doubles, to another count', () => {
+        expect(naiveSumIsInexact(PRODUCTION_99)).toBe(true);
+        expect(String(legsToDraft('transfer_shares', BROKERAGE, header, transferLegs(PRODUCTION_99, ids)).shares))
+            .toBe('45678.913');
     });
 });

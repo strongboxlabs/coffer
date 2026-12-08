@@ -100,9 +100,10 @@ public static class ReminderMapper
             // Planned with the legs below: the reminder's memo, else its txn's.
             Memo:                null,
             PostedAt:            postedAt,
-            // NOT NULL since mig 189: reminders have no MD `td`, so the posted
-            // date stands in for "no distinct tax date".
-            TransactedAt:        postedAt,
+            // A series carries no tax date (ADR-0116): an occurrence takes one only
+            // when posted, so a reminder txn's `td` is not imported (it stays in
+            // the raw payload).
+            TransactedAt:        null,
             Status:              "uncleared",
             CheckNumber:         NullIfEmpty(txn.CheckNumber),
             IsPending:           false,

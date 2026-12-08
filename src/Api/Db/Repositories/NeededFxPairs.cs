@@ -23,8 +23,9 @@ namespace Coffer.Api.Db.Repositories;
 /// (its currency is the brokerage's, ADR-0019 Rule 4; migration 274 reads the brokerage's
 /// for the same reason), or the account itself when no brokerage names it.</item>
 /// <item><see cref="NeededFxPairReasons.NetWorth"/>: a net-worth account's currency into
-/// the reporting currency (ADR-0114 D7: a combined figure converts each account). Net worth's
-/// accounts are <see cref="DisplayCurrency.NetWorthAccounts"/>'.</item>
+/// the reporting currency (ADR-0114 D7: a combined figure converts each account). The
+/// accounts are every real account (<see cref="NetWorthScope.RealAccounts"/>), one left out of
+/// net worth included: the sidebar's type and folder totals still convert it (FU-113).</item>
 /// <item><see cref="NeededFxPairReasons.Benchmark"/>: a benchmark's currency into every
 /// currency a returns series can be drawn in, each brokerage's and the reporting
 /// currency (ADR-0114 D3: a benchmark converts into the series' currency).</item>
@@ -370,6 +371,60 @@ public static class NeededFxPairs
                 .FirstOrDefault())
             .MinAsync(cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary><see cref="FirstLivePostingInstantOfFewAsync"/> for each of
+    /// <paramref name="accountIds"/> on its own: the instant of each account's first live
+    /// posting, keyed by account, with no entry for an account that has none. Live as
+    /// <see cref="FirstLivePostingAsync"/> counts it.</summary>
+    /// <remarks>
+    /// <para>One statement for every account, read as
+    /// <see cref="FirstLivePostingInstantOfFewAsync"/> reads its accounts: the distinct
+    /// (account, header) pairs of the accounts' legs (<c>idx_txn_legs_account_id</c>), each
+    /// header's posting instant looked up by key in a scalar subquery when it is live, for
+    /// the reason given there, and the least per account. So it costs the accounts' own legs
+    /// whatever the number of accounts, where a statement per account would cost a round
+    /// trip each.</para>
+    /// <para>Every leg an account has ever had, a busy one's too: it is meant for accounts
+    /// that hold few. <see cref="OpeningBalanceArrival"/> reads it for the funded opening
+    /// balances whose start date is after the earliest instant its caller asks about, which
+    /// on the home screen's reads are the accounts started within the window, and on a
+    /// ledger kept through the account form leaves out the busy accounts started before it.
+    /// Neither other shape is bounded on every ledger: the walk of the headers in posting
+    /// order (<see cref="FirstLivePostingAsync"/>), stopped at the start date, reads every
+    /// header before it when the account posted none there, as is usual, which is most of
+    /// the ledger for an account added years into it; and a start-date bound on the legs
+    /// shortens nothing, since a leg carries no date of its own. Read for every funded
+    /// account, it costs every leg those accounts hold; bounded as the home screen asks, it
+    /// reads only the accounts started within the window. <c>NetWorthHistoryCostTests</c>
+    /// (<c>4x-funded</c>) prints both costs.</para>
+    /// </remarks>
+    internal static async Task<IReadOnlyDictionary<Guid, DateTime>> FirstLivePostingInstantByAccountAsync(
+        AppDbContext db, Guid ledgerId, List<Guid> accountIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(accountIds);
+        if (accountIds.Count == 0) return new Dictionary<Guid, DateTime>();
+        var live = LiveHeaders(db, ledgerId);
+        var firsts = await db.TxnLegs.AsNoTracking()
+            .Where(l => l.LedgerId == ledgerId && accountIds.Contains(l.AccountId))
+            .Select(l => new { l.AccountId, l.HeaderId })
+            .Distinct()
+            .Select(p => new
+            {
+                p.AccountId,
+                PostedAt = live
+                    .Where(h => h.Id == p.HeaderId)
+                    .Select(h => (DateTime?)h.PostedAt)
+                    .FirstOrDefault(),
+            })
+            .GroupBy(p => p.AccountId)
+            .Select(g => new { AccountId = g.Key, First = g.Min(p => p.PostedAt) })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return firsts
+            .Where(f => f.First is not null)
+            .ToDictionary(f => f.AccountId, f => f.First!.Value);
     }
 
     /// <summary>The ledger's live headers: not hidden, not merged away, not a reminder's

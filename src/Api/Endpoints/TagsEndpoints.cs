@@ -125,13 +125,16 @@ public static class TagsEndpoints
 
     /// <summary>
     /// <c>GET /api/ledgers/{ledgerId}/tags/{tagId}/transactions</c> — the lines this tag is in
-    /// play for, across every account, newest first. Each line is read from its own leg, as its
-    /// account's register shows it (ADR-0077, ADR-0108), so the list agrees with every register
-    /// it links to: a transfer tagged on both sides lists once per account, and one tagged on one
-    /// side only lists on that side. Optional <c>account_id</c>, <c>search</c> (payee or memo) and
-    /// an inclusive <c>date_from</c> / <c>date_to</c>; <c>limit</c> and <c>offset</c> page it,
-    /// <c>hasMore</c> says whether another page follows. It reads through the query the budget's
-    /// drill-down and the MCP <c>list_transactions</c> tool use.
+    /// play for, across every account a person reads (not a brokerage's Holdings account, which
+    /// the sidebar does not list, unless <c>account_id</c> names it), newest first. Each line is
+    /// read from its own leg, as its account's register shows it (ADR-0077, ADR-0108), so the
+    /// list agrees with every register it links to: a transfer tagged on both sides lists once
+    /// per account, and one tagged on one side only lists on that side. Optional
+    /// <c>account_id</c>, <c>search</c> (what the register's search matches: payee, memo, check
+    /// number, the other side and the tags in play) and an inclusive <c>date_from</c> /
+    /// <c>date_to</c>; <c>limit</c> and <c>offset</c> page it, <c>hasMore</c> says whether
+    /// another page follows. It reads through the query the MCP <c>list_transactions</c> tool
+    /// uses.
     /// </summary>
     private static async Task<IResult> ListTransactionsAsync(
         Guid ledgerId,

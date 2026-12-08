@@ -466,7 +466,9 @@ public sealed class TradeDerivedPricesTests : DatabaseTest
         await BuyAsync(client, ledger, brokerage.Id, sourceId, shares: 10m, price: 100m, TradeDay);
         Assert.Empty(await PriceRowsAsync(ledger, keeperId));
 
-        await using (var db = Db.NewServiceFactory().Create())
+        // As MCP runs it: the member's request context. The merge repoints saved reports,
+        // which checks the caller's grant (migration 308).
+        await using (var db = Db.NewRequestDbContextAsUser(ledger.UserId))
         {
             var merged = await McpWriteTools.MergeSecurities(
                 McpTestGuard.Writable(), new SecuritiesRepository(db, TimeProvider.System),

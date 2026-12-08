@@ -492,7 +492,6 @@ public sealed class OfxIngestTests : DatabaseTest
             header.ProviderKey = "moneydance";      // != "ofx" — the cross-source case
             header.Payee = "COFFEE SHOP";
             header.PostedAt = new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc);
-            header.TransactedAt = new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc);
             header.IsPending = false;
             header.NeedsReview = false;
             header.IsMergedInto = null;
@@ -550,6 +549,144 @@ public sealed class OfxIngestTests : DatabaseTest
             .CountAsync(h => h.LedgerId == ledger.LedgerId
                              && h.OnlineMatchFitid == "FITID-COFFEE-1");
         Assert.Equal(1, coffeeCount);
+    }
+
+    // -------------------------------------------------------------
+    // Tax date (ADR-0116): DTUSER is stored only when it falls on another
+    // UTC day than DTPOSTED; DTSETTLE is never a tax date.
+    // -------------------------------------------------------------
+
+    /// <summary>One bank row posted midday 2026-01-05 UTC with the given DTUSER. Its
+    /// amount has a third decimal, so ingest rounds it and seeds the originals at insert,
+    /// which lets a test read the tax date the originals took.</summary>
+    private static string BankStatementWithDateUser(string fitId, string dateUser) => $"""
+        OFXHEADER:100
+        DATA:OFXSGML
+        VERSION:102
+        SECURITY:NONE
+        ENCODING:USASCII
+        CHARSET:1252
+        COMPRESSION:NONE
+        OLDFILEUID:NONE
+        NEWFILEUID:NONE
+
+        <OFX>
+        <SIGNONMSGSRSV1>
+        <SONRS>
+        <STATUS><CODE>0<SEVERITY>INFO</STATUS>
+        <DTSERVER>20260201120000
+        <LANGUAGE>ENG
+        </SONRS>
+        </SIGNONMSGSRSV1>
+        <BANKMSGSRSV1>
+        <STMTTRNRS>
+        <TRNUID>0
+        <STATUS><CODE>0<SEVERITY>INFO</STATUS>
+        <STMTRS>
+        <CURDEF>USD
+        <BANKACCTFROM>
+        <BANKID>999999999
+        <ACCTID>1234567890
+        <ACCTTYPE>CHECKING
+        </BANKACCTFROM>
+        <BANKTRANLIST>
+        <DTSTART>20260101
+        <DTEND>20260131
+        <STMTTRN>
+        <TRNTYPE>DEBIT
+        <DTPOSTED>20260105120000[+0]
+        <DTUSER>{dateUser}
+        <TRNAMT>-12.345
+        <FITID>{fitId}
+        <NAME>SAMPLE STORE
+        </STMTTRN>
+        </BANKTRANLIST>
+        </STMTRS>
+        </STMTTRNRS>
+        </BANKMSGSRSV1>
+        </OFX>
+        """;
+
+    private async Task<(DateTime PostedAt, DateTime? TransactedAt, TxnHeaderOriginalRow? Original)> ImportBankRowAsync(
+        string dateUser)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("checking");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var resp = await client.PostAsync(
+            $"/api/ledgers/{ledger.LedgerId}/ingest/ofx/import",
+            FileUpload(BankStatementWithDateUser("FITID-TAX-1", dateUser),
+                accountId: bank.Id, providerAccountId: "999999999:1234567890"));
+        Assert.True(resp.StatusCode == HttpStatusCode.OK, await resp.Content.ReadAsStringAsync());
+
+        await using var db = Db.NewDbContext();
+        var header = await db.TxnHeaders.AsNoTracking()
+            .SingleAsync(h => h.LedgerId == ledger.LedgerId && h.ExternalId == "FITID-TAX-1");
+        var original = await db.TxnHeaderOriginals.AsNoTracking()
+            .SingleOrDefaultAsync(o => o.HeaderId == header.Id);
+        return (header.PostedAt, header.TransactedAt, original);
+    }
+
+    /// <summary>
+    /// A DTUSER on the posted UTC day, at another time, is the feed's copy of the
+    /// posted date, not a tax date: stored NULL (not entered). Pins the day rule,
+    /// not an instant comparison, which would keep it.
+    /// </summary>
+    [Fact]
+    public async Task A_dtuser_on_the_posted_utc_day_is_stored_as_no_tax_date()
+    {
+        var (posted, transacted, original) = await ImportBankRowAsync("20260105030000[+0]");
+
+        Assert.Equal(new DateTime(2026, 1, 5, 12, 0, 0, DateTimeKind.Utc), posted);
+        Assert.Null(transacted);
+        Assert.NotNull(original);
+        Assert.Null(original.TransactedAt);
+    }
+
+    /// <summary>A DTUSER on another UTC day is a tax date and is stored as sent, on the
+    /// header and in the originals.</summary>
+    [Fact]
+    public async Task A_dtuser_on_another_utc_day_is_stored_as_the_tax_date()
+    {
+        var (_, transacted, original) = await ImportBankRowAsync("20260103120000[+0]");
+
+        var expected = new DateTime(2026, 1, 3, 12, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(expected, transacted);
+        Assert.NotNull(original);
+        Assert.Equal(expected, original.TransactedAt);
+    }
+
+    /// <summary>
+    /// DTSETTLE is the settlement date; the trade date (DTTRADE, the posted date) is
+    /// the tax event, so a late-December trade settling in January stores no tax
+    /// date. The settlement date stays in the raw payload.
+    /// </summary>
+    [Fact]
+    public async Task An_investment_settlement_date_is_not_stored_as_a_tax_date()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("brokerage");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var statement = OfxInvestmentStatement.Replace(
+            "<DTTRADE>20260105", "<DTTRADE>20251230120000[+0]\n<DTSETTLE>20260102120000[+0]",
+            StringComparison.Ordinal);
+        Assert.Contains("<DTSETTLE>20260102", statement, StringComparison.Ordinal);
+        var resp = await client.PostAsync(
+            $"/api/ledgers/{ledger.LedgerId}/ingest/ofx/import",
+            FileUpload(statement, accountId: brokerage.Id, providerAccountId: "inv:brokerX:INV-0001"));
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+
+        await using var db = Db.NewDbContext();
+        var buy = await db.TxnHeaders.AsNoTracking()
+            .SingleAsync(h => h.LedgerId == ledger.LedgerId && h.ExternalId == "INV-FITID-BUY-1");
+        Assert.Equal(2025, buy.PostedAt.Year);
+        Assert.Null(buy.TransactedAt);
+        using var parsed = JsonDocument.Parse(buy.ProviderRawPayload!);
+        Assert.Equal(2026, parsed.RootElement.GetProperty("SettlementDate").GetDateTimeOffset().Year);
     }
 
     // -------------------------------------------------------------

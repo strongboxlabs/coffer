@@ -38,7 +38,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 4, 10));
 
         // Value = cash + securities, so the whole deposit is still there at the end and
@@ -82,7 +82,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));   // exactly 365 days → annualization factor 1
 
         Assert.Equal(0m, result.StartValue);
@@ -131,7 +131,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 4, 10));
 
         // The money was invested for 41 days and earned nothing on it: 0% TWR over
@@ -182,7 +182,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: destination.Id,
+            ledger.LedgerId, accountIds: [destination.Id],
             fromUtc: Utc(2024, 1, 1), toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
@@ -227,7 +227,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 4, 10));
 
         Assert.Null(result.TimeWeightedReturn);
@@ -259,7 +259,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null,
+            ledger.LedgerId, accountIds: null,
             fromUtc: Utc(2024, 1, 1), toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
@@ -304,7 +304,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null,
+            ledger.LedgerId, accountIds: null,
             fromUtc: Utc(2024, 1, 1), toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
@@ -343,7 +343,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null,
+            ledger.LedgerId, accountIds: null,
             fromUtc: Utc(2024, 1, 1), toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
@@ -381,7 +381,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
 
         // Since-inception: startDate IS 2024-01-15, the instant of the first flow.
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(Utc(2024, 1, 15), result.StartDate);
@@ -407,7 +407,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // A one-row roster restating the report it sits in would be noise.
@@ -449,7 +449,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: plan.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [plan.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // The identity, stated as an addition so no caller has to reason about
@@ -493,7 +493,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // Both ends are inside the perimeter, so the rollover is not a flow at all —
@@ -526,7 +526,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: dest.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [dest.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // Securities arriving with no cash leg anywhere are a contribution, and one
@@ -569,7 +569,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: source.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [source.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));   // 365 days from the first flow
 
         Assert.Equal("account", result.Scope);
@@ -610,7 +610,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: destination.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [destination.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(0m, result.StartValue);
@@ -643,7 +643,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal("ledger", result.Scope);
@@ -683,7 +683,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
                  new[] { ("account", (Guid?)brokerage.Id), ("ledger", null) })
         {
             var result = await repository.ReturnsAsync(
-                ledger.LedgerId, accountId: scopedId, fromUtc: null, toUtc: null,
+                ledger.LedgerId, accountIds: scopedId is { } scoped ? [scoped] : null, fromUtc: null, toUtc: null,
                 nowUtc: Utc(2024, 12, 31));
 
             Assert.Equal(1_000m, result.NetContributions);
@@ -718,7 +718,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: source.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [source.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(4_000m, result.EndValue);
@@ -751,7 +751,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(10_000m, result.NetContributions);
@@ -783,7 +783,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: watched.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [watched.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(1_000m, result.NetContributions);
@@ -815,7 +815,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
                  new[] { ("account", (Guid?)brokerage.Id), ("ledger", null) })
         {
             var result = await repository.ReturnsAsync(
-                ledger.LedgerId, accountId: scopedId, fromUtc: null, toUtc: null,
+                ledger.LedgerId, accountIds: scopedId is { } scoped ? [scoped] : null, fromUtc: null, toUtc: null,
                 nowUtc: Utc(2024, 12, 31));
 
             Assert.Equal(4_000m, result.NetContributions);
@@ -859,7 +859,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(1_000m, result.NetContributions);
@@ -893,7 +893,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(1_100m, result.NetContributions);
@@ -925,7 +925,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(1_000m, result.NetContributions);
@@ -959,7 +959,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(1_000m, result.NetContributions);
@@ -991,7 +991,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // The deposit in less the transfer out — and no gain or loss along the way.
@@ -1025,7 +1025,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: source.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [source.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // The hidden event contributes neither a flow nor a balance change.
@@ -1062,7 +1062,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));   // 365 days from the first activity
 
         Assert.Equal(Utc(2024, 1, 1), result.StartDate);
@@ -1122,7 +1122,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2025, 1, 1));
 
         Assert.Equal(Utc(2023, 1, 1), result.StartDate);
@@ -1164,7 +1164,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2025, 1, 1));
 
         Assert.Equal(Utc(2024, 1, 1), result.StartDate);
@@ -1197,7 +1197,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2025, 1, 1));
 
         Assert.Equal(Utc(2024, 1, 1), result.StartDate);
@@ -1231,7 +1231,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null, nowUtc: Utc(2025, 1, 1));
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null, nowUtc: Utc(2025, 1, 1));
 
         // Since inception from A's funding: nothing held before it, A's funding and B's
         // balance in, and A ends with its uninvested cash and its units at the last price
@@ -1261,7 +1261,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
 
         // An explicit window that opens before B's start date does not hold B's balance.
         var windowed = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: Utc(2024, 1, 1), toUtc: null, nowUtc: Utc(2025, 1, 1));
+            ledger.LedgerId, accountIds: null, fromUtc: Utc(2024, 1, 1), toUtc: null, nowUtc: Utc(2025, 1, 1));
         Assert.Equal(10_000m, windowed.StartValue);
         Assert.Equal(5_000m, windowed.NetContributions);
         Assert.Equal(1_600m, windowed.Gain);
@@ -1269,7 +1269,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         // A window that opens on B's start date is valued before it opens, so the balance
         // is its first-day money in, as a contribution dated there would be.
         var fromStart = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: b.Id, fromUtc: Utc(2024, 6, 1), toUtc: null, nowUtc: Utc(2025, 1, 1));
+            ledger.LedgerId, accountIds: [b.Id], fromUtc: Utc(2024, 6, 1), toUtc: null, nowUtc: Utc(2025, 1, 1));
         Assert.Equal(0m, fromStart.StartValue);
         Assert.Equal(5_000m, fromStart.NetContributions);
         Assert.Equal(0m, fromStart.Gain);
@@ -1297,7 +1297,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
 
         // Its own since inception: from the withdrawal, holding the balance there.
         var own = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: b.Id, fromUtc: null, toUtc: null, nowUtc: Utc(2025, 1, 1));
+            ledger.LedgerId, accountIds: [b.Id], fromUtc: null, toUtc: null, nowUtc: Utc(2025, 1, 1));
         Assert.Equal(Utc(2024, 3, 1), own.StartDate);
         Assert.Equal(5_000m, own.StartValue);
         Assert.Equal(-3_000m, own.NetContributions);
@@ -1307,7 +1307,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         // A window from before: nothing held as it opens, the balance in on the day of the
         // withdrawal, and the withdrawal out.
         var windowed = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: Utc(2024, 1, 1), toUtc: null, nowUtc: Utc(2025, 1, 1));
+            ledger.LedgerId, accountIds: null, fromUtc: Utc(2024, 1, 1), toUtc: null, nowUtc: Utc(2025, 1, 1));
         Assert.Equal(0m, windowed.StartValue);
         Assert.Equal(2_000m, windowed.NetContributions);
         Assert.Equal(0m, windowed.Gain);
@@ -1332,7 +1332,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: b.Id, fromUtc: null, toUtc: Utc(2024, 3, 1), nowUtc: Utc(2025, 1, 1));
+            ledger.LedgerId, accountIds: [b.Id], fromUtc: null, toUtc: Utc(2024, 3, 1), nowUtc: Utc(2025, 1, 1));
 
         Assert.Equal(0m, result.StartValue);
         Assert.Equal(0m, result.EndValue);
@@ -1355,7 +1355,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(result.StartDate, result.EndDate);
@@ -1391,7 +1391,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: brokerage.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [brokerage.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // The bank flow wins the anchor, not the earlier category posting.
@@ -1440,7 +1440,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         foreach (var (label, scopedId) in scopes)
         {
             var result = await repository.ReturnsAsync(
-                ledger.LedgerId, accountId: scopedId, fromUtc: null, toUtc: null,
+                ledger.LedgerId, accountIds: scopedId is { } scoped ? [scoped] : null, fromUtc: null, toUtc: null,
                 nowUtc: Utc(2024, 12, 31));
 
             Assert.Equal(
@@ -1473,7 +1473,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: source.Id,
+            ledger.LedgerId, accountIds: [source.Id],
             fromUtc: Utc(2024, 1, 1), toUtc: Utc(2024, 12, 31),
             nowUtc: Utc(2025, 6, 1));
 
@@ -1525,7 +1525,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: dest.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [dest.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal(10_000m, result.NetContributions);
@@ -1561,7 +1561,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: source.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [source.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // The deposit in from the bank, the same value out in kind.
@@ -1596,7 +1596,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal("ledger", result.Scope);
@@ -1637,7 +1637,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var estimate = await repository.ReturnsCostEstimateAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         Assert.Equal("ledger", estimate.Scope);
@@ -1646,7 +1646,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         // The window it reports is the one the real call resolves — same anchor
         // rule, because it is the same code.
         var actual = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
         Assert.Equal(actual.StartDate, estimate.StartDate);
         Assert.Equal(actual.EndDate, estimate.EndDate);
@@ -1668,10 +1668,10 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var ledgerScope = await repository.ReturnsCostEstimateAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
         var accountScope = await repository.ReturnsCostEstimateAsync(
-            ledger.LedgerId, accountId: source.Id, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: [source.Id], fromUtc: null, toUtc: null,
             nowUtc: Utc(2024, 12, 31));
 
         // The rollover is internal to the ledger and external to the source, so it
@@ -1708,12 +1708,12 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var estimate = await repository.ReturnsCostEstimateAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: start.AddDays(flowCount + 30));
         Assert.Equal(flowCount, estimate.FlowInstants);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null, fromUtc: null, toUtc: null,
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
             nowUtc: start.AddDays(flowCount + 30));
 
         Assert.NotNull(result.TimeWeightedReturn);
@@ -1735,7 +1735,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         var repository = new InvestmentReportingRepository(db, TimeProvider.System);
 
         var result = await repository.ReturnsAsync(
-            ledger.LedgerId, accountId: null,
+            ledger.LedgerId, accountIds: null,
             fromUtc: Utc(2024, 1, 1), toUtc: null, nowUtc: Utc(2024, 12, 31));
 
         // Days, not just years. Converting a fractional-year span back to days can

@@ -3,6 +3,7 @@
 import type {
     SecuritySummary,
     SecurityDetail,
+    SecurityHoldings,
     CreateSecurityRequest,
     PatchSecurityRequest,
     SecurityTransactionsPage,
@@ -46,6 +47,22 @@ export function fetchSecurity(
 ): Promise<SecurityDetail> {
     return request<SecurityDetail>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/securities/${encodeURIComponent(securityId)}${todayQuery()}`,
+    );
+}
+
+/**
+ * GET /api/ledgers/{ledgerId}/securities/{securityId}/holdings — where the security is
+ * held today: each brokerage's position with its open lots, in its own currency, and the
+ * total in the reporting currency. Current on the user's local date.
+ *
+ * 422 codes: `ledger-not-visible`, `security-not-in-ledger`.
+ */
+export function fetchSecurityHoldings(
+    ledgerId: string,
+    securityId: string,
+): Promise<SecurityHoldings> {
+    return request<SecurityHoldings>(
+        `/api/ledgers/${encodeURIComponent(ledgerId)}/securities/${encodeURIComponent(securityId)}/holdings${todayQuery()}`,
     );
 }
 

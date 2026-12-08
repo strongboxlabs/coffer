@@ -20,8 +20,9 @@ namespace Coffer.Api.Tests.Integration.Stress;
 /// and the command timeout it has. A call that fails answers 200 with a tool error,
 /// which <see cref="AnnotationApiTiming.McpLineCount"/> turns into a failure.</para>
 /// <para>The presentation changes which notes a line shows, never which lines there are
-/// or their order: the lines are the view's rows of the ledger's real accounts that are
-/// neither hidden nor merged away, once each, in the listing's order.</para>
+/// or their order: the lines are the view's rows of the ledger's real accounts a person
+/// reads (no brokerage's Holdings account) that are neither hidden nor merged away, once
+/// each, in the listing's order.</para>
 /// </remarks>
 [Collection(ApiCollection.Name)]
 public sealed class NoAccountListingStressTests : DatabaseTest
@@ -60,15 +61,19 @@ public sealed class NoAccountListingStressTests : DatabaseTest
         }
 
         await using var db = Db.NewDbContext();
+        // The accounts a person reads: no category, and no brokerage's Holdings account.
+        var read = db.Accounts.AsNoTracking()
+            .Where(a => a.LedgerId == ledgerId && a.AccountType != "category")
+            .Where(AccountsRepository.NotAHoldingsSibling(db, ledgerId));
         var viewRows =
             from r in db.ResolvedTransactions.AsNoTracking()
-            join a in db.Accounts.AsNoTracking() on r.AccountId equals a.Id
-            where a.LedgerId == ledgerId && !r.IsHidden && r.IsMergedInto == null && a.AccountType != "category"
+            join a in read on r.AccountId equals a.Id
+            where !r.IsHidden && r.IsMergedInto == null
             select r;
         var listed =
             from l in StoredNotesQuery.ListingLegs(db, ListingScope.Ledger)
-            join a in db.Accounts.AsNoTracking() on l.Row.AccountId equals a.Id
-            where a.LedgerId == ledgerId && !l.Row.IsHidden && l.Row.IsMergedInto == null && a.AccountType != "category"
+            join a in read on l.Row.AccountId equals a.Id
+            where !l.Row.IsHidden && l.Row.IsMergedInto == null
             select l.Row.Id;
 
         // Every listed line is a view row, so as many lines as rows, each once, is the

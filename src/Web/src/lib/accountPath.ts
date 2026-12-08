@@ -65,6 +65,18 @@ export function buildAccountPathMap(
 }
 
 /**
+ * Every account's own name, keyed by id: what its path from
+ * {@link buildAccountPathMap} ends in. A view that shows a path cut from
+ * its parents (a report line's category) takes the leaf from here, never
+ * from the path cut at its last slash, since a name may hold one.
+ */
+export function buildAccountNameMap(
+    accounts: readonly AccountPathNode[],
+): Map<string, string> {
+    return new Map(accounts.map((a) => [a.id, a.name]));
+}
+
+/**
  * Resolve an account id to its full slash path when the path map has it,
  * else fall back to the supplied display name. Safe when the id or the
  * map is absent (returns the name) — register chips may reference an

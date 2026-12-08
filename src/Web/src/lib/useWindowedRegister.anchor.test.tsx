@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderHook, waitFor } from '@testing-library/react';
 
-import { useWindowedRegister } from './useWindowedRegister';
+import { REGISTER_START, useWindowedRegister } from './useWindowedRegister';
+import { stubFetch } from '@/lib/annotations/fetchStub';
 import type { RegisterEntry, RegisterRow } from './types/register';
 import * as apiModule from '@/lib/api';
 
@@ -122,6 +123,35 @@ describe('useWindowedRegister — anchor resolution', () => {
 
         await waitFor(() =>
             expect(result.current.focusAnchorHeaderId).toBe(ANCHOR));
+    });
+
+    it('anchors `start` at the register\'s oldest row: the oldest page, newest of it first', async () => {
+        // A balance that is the opening balance opens the register at its start
+        // (ADR-0118 D4). The register's oldest page is the one `direction=after` with no
+        // cursor reads; its last entry, in display order, is the oldest row.
+        vi.unstubAllGlobals();
+        const stub = stubFetch();
+        stub.on('GET', /\/transactions$/, {
+            entries: [entry('newer'), entry('oldest')],
+            cursorForOlder: 'c-older',
+            cursorForNewer: 'c-newer',
+        });
+
+        const { result } = renderHook(() =>
+            useWindowedRegister({ ledgerId: LEDGER_ID, accountId: ACCOUNT_ID, focusHeaderId: REGISTER_START }),
+        );
+
+        await waitFor(() => expect(result.current.initialLoaded).toBe(true));
+        const asked = stub.callsTo('GET', /\/transactions$/).at(-1)!.search;
+        expect(asked.get('direction')).toBe('after');
+        expect(asked.has('starting_at')).toBe(false);
+        expect(asked.has('cursor')).toBe(false);
+        expect(result.current.focusAnchorHeaderId).toBe('oldest');
+        // The oldest page holds the register's tail: nothing older to read.
+        expect(result.current.atTimelineTail).toBe(true);
+        expect(result.current.atTimelineHead).toBe(false);
+        expect(result.current.entries.map((e) => (e.kind === 'txn' ? e.txn.headerId : null))).toEqual(['newer', 'oldest']);
+        vi.unstubAllGlobals();
     });
 
     it('reports NO anchor for an empty page', async () => {

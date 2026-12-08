@@ -1,6 +1,6 @@
 # 0069 — Category management surface (Settings tab + full paths)
 
-* Status: Accepted (Slice A shipped 0.10.0; amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md): Categories is not a destination of its own but the second tab of Structure, still at `/ledgers/$ledgerId/categories`, and the sidebar entry that reaches it is Structure; a row has a kebab as well as the right-click, and a category can be deactivated and reactivated from its menu; D6 amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): a counterparty chip on a transfer between currencies shares its cell with the other leg's amount)
+* Status: Accepted (Slice A shipped 0.10.0; amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md): Categories is not a destination of its own but the second tab of Structure, still at `/ledgers/$ledgerId/categories`, and the sidebar entry that reaches it is Structure; a row has a kebab as well as the right-click, and a category can be deactivated and reactivated from its menu; D6 amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md): a counterparty chip on a transfer between currencies shares its cell with the other leg's amount; D4 amended 2026-11-25 by [ADR-0104](0104-reports-are-a-place-you-go.md) D3: a merge also repoints saved reports' category filters to the target, and the tab says how many)
 * Date: 2026-06-29
 * Related: ADR-0017 (categories ARE accounts — the model this manages), ADR-0068
   (the merge / delete / reparent repo methods this exposes over REST — its D5
@@ -67,7 +67,12 @@ source. Move / Merge exclude the node's own subtree (no cycles; the server rejec
 too). *(Amended 2026-11-03, [ADR-0111](0111-structure-is-one-page.md) D8: "reversible" held
 only for the row. Reactivating a merged-away category, which the menu now offers, gives
 back an empty category; the transactions, sub-categories and budget targets stay where the
-merge put them, and the merge dialog says so.)*
+merge put them, and the merge dialog says so.)* *(Amended 2026-11-25,
+[ADR-0104](0104-reports-are-a-place-you-go.md) D3: a merge also repoints every member's saved
+reports filtered on the source to the target, in the merge's transaction, and its response
+counts those the merging person can see (`savedReportsRepointed`, 0 on a dry run). The
+Categories tab confirms a merge with what moved and how many saved reports now filter on the
+target, and reads the saved reports and the rail's pins again.)*
 
 ### D5 — Per-kind sign normalization for displayed totals
 A category's stored leg-sum is raw double-entry signed (expense nets positive, income

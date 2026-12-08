@@ -125,22 +125,27 @@ public sealed class NetWorthHistoryTests : DatabaseTest
     }
 
     [Fact]
-    public async Task NetWorthHistory_refuses_a_daily_interval_rather_than_answering_in_months()
+    public async Task NetWorthHistory_answers_a_daily_interval_in_days_not_months()
     {
-        // `NextPeriodStart` has no Day arm, so Day fell through to the month
-        // default and a daily request came back as MONTHLY points presented as
-        // a daily series. Nothing in the response said so, and it was already
-        // reachable: the `net_worth_history` MCP tool documents
-        // month/quarter/year while its parser accepts the whole enum.
+        // `NextPeriodStart` had no Day arm, so Day fell through to the month default
+        // and a daily request came back as MONTHLY points presented as a daily series;
+        // it was refused until the Net worth report offered Day (ADR-0118). The period
+        // walker now ends each day, so a daily series is a point per day. The MCP tool
+        // still offers month/quarter/year only (its parser refuses day).
         var ledger = await SyntheticLedger.CreateAsync(Db);
+        var checking = await ledger.AddBankAccountAsync("Checking");
+        var income = await ledger.AddCategoryAsync("Income", kind: "income");
+        await ledger.AddTransactionPairAsync(checking.Id, income.Id, 100m, Utc(2026, 1, 2));
 
         await using var db = Db.NewDbContext();
-        var repository = NewRepository(db);
+        var history = await NewRepository(db).NetWorthHistoryAsync(
+            ledger.LedgerId, Utc(2026, 1, 1), Utc(2026, 1, 3).AddTicks(-1), ReportTimeBucket.Day);
 
-        var ex = await Assert.ThrowsAsync<ReportRequestException>(() =>
-            repository.NetWorthHistoryAsync(
-                ledger.LedgerId, Utc(2026, 1, 1), Utc(2026, 3, 1), ReportTimeBucket.Day));
-        Assert.Contains("month, quarter or year", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("day", history.Interval);
+        Assert.Equal(
+            [new DateOnly(2026, 1, 1), new DateOnly(2026, 1, 2)],
+            history.Points.Select(p => DateOnly.FromDateTime(p.AsOf)).ToArray());
+        Assert.Equal(new decimal?[] { 0m, 100m }, history.Points.Select(p => p.NetWorth).ToArray());
     }
 
     [Fact]

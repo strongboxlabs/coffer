@@ -169,6 +169,12 @@ public static class StressLedger
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(database);
+        ArgumentNullException.ThrowIfNull(ledger);
+
+        // A stress ledger's guards compare what their declarations ask for, as in the app:
+        // the suite's whole-ledger backstop would read every one of its rows on every write
+        // its setup and its timings make (ADR-0119, BalanceEffects).
+        Coffer.Api.Db.Guard.BalanceGuardBackstop.AtOwnScope[ledger.LedgerId] = true;
 
         // The brokerages (and their sibling holdings accounts) come from the real
         // helper so the account shape matches what the product creates.
@@ -284,6 +290,8 @@ public static class StressLedger
     /// opposite leg of a line added afterwards;</item>
     /// <item>no blank memo, and no two tags whose names differ only by case (the tag
     /// dictionary refuses a ledger holding both);</item>
+    /// <item>an in-kind transfer's arriving leg carries the lot it moves, its purchase
+    /// instant and unit cost (<c>StampCarriedLots</c>, migration 309);</item>
     /// <item>every header's originating account keeps the invariants every writer
     /// keeps.</item>
     /// </list>
@@ -549,6 +557,14 @@ public static class StressLedger
                 SELECT count(*)::int AS "Value" FROM txn_headers
                  WHERE ledger_id = {ledgerId} AND action = 'transfer_shares'
                 """).ConfigureAwait(false);
+            // The writers stamp every arriving leg with the lot it moves (migration 309),
+            // and the transfer lots check flags one without it.
+            await NoneAsync("an arriving share-transfer leg carries no lot", $"""
+                SELECT count(*)::int AS "Value"
+                  FROM txn_legs l JOIN txn_headers h ON h.id = l.header_id
+                 WHERE l.ledger_id = {ledgerId} AND h.action = 'transfer_shares'
+                   AND l.quantity > 0 AND l.carried_acquired_at IS NULL
+                """).ConfigureAwait(false);
             await SomeAsync("an event with a transaction memo", $"""
                 SELECT count(*)::int AS "Value" FROM txn_headers
                  WHERE ledger_id = {ledgerId} AND action IS NOT NULL AND memo IS NOT NULL
@@ -716,8 +732,11 @@ public static class StressLedger
             SELECT ('20' || v_disc || '-0000-4000-8000-' || lpad(to_hex(i), 12, '0'))::uuid,
                    p_ledger_id, 'manual',
                    v_base + (i * interval '1 hour'),
-                   -- transacted_at defaults to the posted date, which is what the
-                   -- product does when nobody sets a tax date (migration 183 / #436).
+                   -- transacted_at is written, as the posted date, on every header
+                   -- here and below because the cost rehearsals copy this seed into
+                   -- a database staged before migration 305, where the column is NOT
+                   -- NULL. On the current schema it reads as a tax date entered on
+                   -- the posted day (ADR-0116); no stress measurement reads it.
                    v_base + (i * interval '1 hour'),
                    'stress-payee-' || (i % 500),
                    -- A transaction memo on half the splits and on nothing else: a
@@ -914,7 +933,8 @@ public static class StressLedger
             -- ----- The other investment shapes, one of each per holding ---------
             -- Dated just after the holding's first buy (day s*37 + 3), so the
             -- in-kind transfer at day +4 finds exactly that one lot open and FIFO
-            -- moves it whole, as BuildTransferSharesPlanAsync would; the two
+            -- moves it whole, as BuildTransferSharesPlanAsync would, its arriving leg
+            -- carrying that lot's purchase instant and unit cost; the two
             -- acquisitions after it are still long before the sells.
             -- A multi-posting event carries the event's memo and tags on its
             -- header; a one-posting event (dividend, cash transfer) carries none,
@@ -941,14 +961,19 @@ public static class StressLedger
                            ('5', 'transfer',        9, FALSE)) AS e(kind, action, day, multi);
 
             -- The legs, pair by pair as InvestmentTransactionsRepository.BuildPostings
-            -- and BuildTransferSharesPostings emit them.
+            -- and BuildTransferSharesPostings emit them. The transfer's arriving leg
+            -- carries the lot it moves, its purchase instant and its unit cost
+            -- (migration 309, ADR-0065 D2), as StampCarriedLots stamps it.
             INSERT INTO txn_legs (id, header_id, account_id, posting_index, amount, ledger_id,
                                   security_id, quantity, unit_price, posting_role,
-                                  account_postings_on_header, header_total_postings)
+                                  account_postings_on_header, header_total_postings,
+                                  carried_acquired_at, carried_unit_cost)
             WITH v AS (
                 SELECT s,
                        ('30' || v_disc || '-0000-4000-8000-' || lpad(to_hex(s), 12, '0'))::uuid AS sec,
-                       -- The first buy's lot (b = 1 above), which the transfer moves.
+                       -- The first buy's lot (b = 1 above), which the transfer moves:
+                       -- its purchase instant, quantity and amount.
+                       v_invest + ((s * 37 + 1 * 3) * interval '1 day')    AS bought1,
                        round((1.5 + (1 % 5) + (s % 3) / 3.0)::numeric, 12) AS q1,
                        round((10 * (1 + 1) * (1 + (s % 13)))::numeric, 2)  AS a1,
                        round((2.0 + (s % 4) / 4.0)::numeric, 12)          AS qf,
@@ -961,8 +986,8 @@ public static class StressLedger
                        v_banks[1 + (s % array_length(v_banks, 1))]        AS bank
                   FROM generate_series(1, p_holdings) s
             ), c AS (
-                -- The moved lot's unit cost at the lots column's scale, and the cost
-                -- the transfer carries: round(quantity * unit_cost, 2), as the API.
+                -- The moved lot's unit cost at the lots and carried columns' scale, and
+                -- the cost the transfer carries: round(quantity * unit_cost, 2), as the API.
                 SELECT v.*, round(v.a1 / v.q1, 12) AS uc,
                        round(v.q1 * round(v.a1 / v.q1, 12), 2) AS cost
                   FROM v
@@ -971,7 +996,9 @@ public static class StressLedger
                         || lpad(to_hex(c.s * 4 + e.k * 2 + e.side), 12, '0'))::uuid,
                    ('4' || e.kind || v_disc || '-0000-4000-8000-' || lpad(to_hex(c.s), 12, '0'))::uuid,
                    e.account_id, e.k, e.amount, p_ledger_id,
-                   e.security_id, e.quantity, e.unit_price, e.role, e.aph, e.htp
+                   e.security_id, e.quantity, e.unit_price, e.role, e.aph, e.htp,
+                   CASE WHEN e.kind = '6' AND e.quantity > 0 THEN c.bought1 END,
+                   CASE WHEN e.kind = '6' AND e.quantity > 0 THEN c.uc END
               FROM c CROSS JOIN LATERAL (VALUES
                 -- transfer_shares: zero cash against each brokerage's holdings.
                 ('6', 0, 0, p_brokerage_id,         0::numeric, NULL::uuid, NULL::numeric, NULL::numeric, 'security', 1, 2),
@@ -1025,15 +1052,11 @@ public static class StressLedger
                AND hd.action IN ('buy', 'buyx')
                AND l.quantity > 0;
 
-            -- An in-kind destination lot inherits the moved lot's cost and its
-            -- acquisition date (ADR-0065 D2): the source's oldest lot, the one FIFO
-            -- took.
+            -- An in-kind destination lot is the lot its arriving leg carries: the
+            -- moved lot's unit cost and purchase instant (migration 309, ADR-0065 D2),
+            -- the source's oldest lot, the one FIFO took.
             INSERT INTO lots (holding_id, leg_id, quantity, unit_cost, acquired_at, ledger_id)
-            SELECT h.id, l.id, l.quantity, l.unit_price,
-                   (SELECT min(src.acquired_at)
-                      FROM lots src JOIN holdings sh ON sh.id = src.holding_id
-                     WHERE sh.account_id = p_holdings_account_id
-                       AND sh.security_id = l.security_id),
+            SELECT h.id, l.id, l.quantity, l.carried_unit_cost, l.carried_acquired_at,
                    p_ledger_id
               FROM txn_legs l
               JOIN txn_headers hd ON hd.id = l.header_id

@@ -224,6 +224,85 @@ public sealed class BudgetTargetEndpointTests : DatabaseTest
     }
 
     [Fact]
+    public async Task The_inline_transaction_list_lists_only_the_kinds_the_rows_figure_counts()
+    {
+        // A subtree can hold a category of another kind: here an income category under
+        // an expense parent. The budget's figures are spending, so the row never counted
+        // the income, and the list behind the row must not list it either.
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var food = await ledger.AddCategoryAsync("Food");
+        var groceries = await ledger.AddCategoryAsync("Groceries", parentId: food.Id);
+        var resold = await ledger.AddCategoryAsync("Resold produce", "income", parentId: food.Id);
+
+        var when = new DateTime(2026, 4, 3, 0, 30, 0, DateTimeKind.Utc);
+        await ledger.AddTransactionPairAsync(bank.Id, food.Id, -10m, when, payee: "direct");
+        await ledger.AddTransactionPairAsync(bank.Id, groceries.Id, -20m, when, payee: "child");
+        await ledger.AddTransactionPairAsync(bank.Id, resold.Id, 30m, when, payee: "income under it");
+
+        var (client, factory) = await ClientForAsync(ledger);
+        await using var _ = factory;
+        using var __ = client;
+
+        var page = await client.GetFromJsonAsync<TransactionLinesResult>(
+            $"/api/ledgers/{ledger.LedgerId}/budget/transactions"
+            + $"?month=2026-04&categoryId={food.Id}");
+        var progress = await client.GetFromJsonAsync<JsonElement>(
+            $"/api/ledgers/{ledger.LedgerId}/budget/progress?month=2026-04");
+
+        Assert.Equal(new[] { "child", "direct" }, page!.Lines.Select(l => l.Payee).OrderBy(x => x).ToArray());
+        // The lines add up to the figure the row shows.
+        var row = progress.GetProperty("rows").EnumerateArray()
+            .Single(r => r.GetProperty("categoryId").GetGuid() == food.Id);
+        Assert.Equal(-page.Lines.Sum(l => l.Amount), row.GetProperty("actual").GetDecimal());
+    }
+
+    [Fact]
+    public async Task The_inline_transaction_list_lists_a_posting_between_two_categories_its_row_counts()
+    {
+        // A posting can move money from one expense category to another with no real account
+        // on either side. Each row counts its own side of it, so the list behind each row
+        // lists it, from the other category, or the lines would not add up to the row.
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Account A");
+        var categoryA = await ledger.AddCategoryAsync("Category A");
+        var categoryB = await ledger.AddCategoryAsync("Category B");
+
+        var when = new DateTime(2026, 4, 3, 0, 30, 0, DateTimeKind.Utc);
+        await ledger.AddTransactionPairAsync(bank.Id, categoryA.Id, -100m, when, payee: "Payee A");
+        await ledger.AddTransactionPairAsync(categoryB.Id, categoryA.Id, 40m, when.AddDays(1), payee: "Payee B");
+
+        var (client, factory) = await ClientForAsync(ledger);
+        await using var _ = factory;
+        using var __ = client;
+
+        var progress = await client.GetFromJsonAsync<JsonElement>(
+            $"/api/ledgers/{ledger.LedgerId}/budget/progress?month=2026-04");
+        foreach (var (category, other) in new[] { (categoryA, categoryB), (categoryB, categoryA) })
+        {
+            var page = await client.GetFromJsonAsync<TransactionLinesResult>(
+                $"/api/ledgers/{ledger.LedgerId}/budget/transactions?month=2026-04&categoryId={category.Id}");
+            var row = progress.GetProperty("rows").EnumerateArray()
+                .Single(r => r.GetProperty("categoryId").GetGuid() == category.Id);
+
+            // Listed as every line is, from the side the money moved in: the other category.
+            var between = Assert.Single(page!.Lines, l => l.Payee == "Payee B");
+            Assert.Equal((other.Id, other.Name), (between.AccountId, between.AccountName));
+            Assert.Equal(category.Id, between.CounterpartyAccountId);
+            Assert.Equal(-page.Lines.Sum(l => l.Amount), row.GetProperty("actual").GetDecimal());
+
+            // A category's leg is never reconciled, so the line carries no clearing status;
+            // a line a real account paid carries that account's.
+            var wire = await client.GetFromJsonAsync<JsonElement>(
+                $"/api/ledgers/{ledger.LedgerId}/budget/transactions?month=2026-04&categoryId={category.Id}");
+            var statuses = wire.GetProperty("lines").EnumerateArray()
+                .ToDictionary(l => l.GetProperty("payee").GetString()!, l => l.GetProperty("status"));
+            Assert.Equal(JsonValueKind.Null, statuses["Payee B"].ValueKind);
+            if (category.Id == categoryA.Id) Assert.Equal("uncleared", statuses["Payee A"].GetString());
+        }
+    }
+
+    [Fact]
     public async Task Another_users_ledger_is_not_writable()
     {
         var mine = await SyntheticLedger.CreateAsync(Db);

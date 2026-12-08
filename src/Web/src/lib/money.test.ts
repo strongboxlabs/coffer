@@ -12,10 +12,17 @@ import {
     formatCurrency,
     formatCurrencyWhole,
     formatFxRate,
+    formatInvariantAmount,
     formatPrice,
     formatSignedAmount,
+    formatSignedChange,
+    formatExactShares,
+    productAtMinorUnits,
+    quotientAtPlaces,
+    roundDecimalToMinorUnits,
     roundToMinorUnits,
 } from './money';
+import { fromString } from './decimal';
 
 // Each currency's places come from the ISO 4217 table, never from Intl's own digits
 // (ADR-0114 D15). A reference formatter with the digits stated is what the canonical
@@ -79,6 +86,51 @@ describe('formatCurrency and formatSignedAmount', () => {
         expect(formatCurrency(1.23456, 'ABC')).toBe(reference('ABC', 2, 2).format(1.23456));
         // An N.A. entry.
         expect(formatSignedAmount(-1.23456, 'XAU')).toBe(reference('XAU', 2, 2, 'auto').format(-1.23456));
+    });
+});
+
+describe('formatSignedChange', () => {
+    it('signs a rise and a fall, and leaves no change unsigned', () => {
+        expect(formatSignedChange(25, 'USD')).toBe('+$25.00');
+        expect(formatSignedChange(-75, 'USD')).toBe('-$75.00');
+        expect(formatSignedChange(0, 'USD')).toBe('$0.00');
+        // A negated zero is no fall.
+        expect(formatSignedChange(-0, 'USD')).toBe('$0.00');
+    });
+
+    it('prints at the currency\'s own places', () => {
+        expect(formatSignedChange(1234.5, 'JPY')).toBe(
+            new Intl.NumberFormat(undefined, { style: 'currency', currency: 'JPY', minimumFractionDigits: 0, maximumFractionDigits: 0, signDisplay: 'exceptZero' }).format(1234.5),
+        );
+        expect(formatSignedChange(-1.2345, 'KWD')).toBe(
+            new Intl.NumberFormat(undefined, { style: 'currency', currency: 'KWD', minimumFractionDigits: 3, maximumFractionDigits: 3, signDisplay: 'exceptZero' }).format(-1.2345),
+        );
+    });
+
+    it('prints nothing for a change it is not given', () => {
+        expect(formatSignedChange(null, 'USD')).toBe('');
+    });
+});
+
+describe('formatInvariantAmount', () => {
+    it('writes plain digits at the currency\'s places, a leading minus and no grouping or symbol', () => {
+        expect(formatInvariantAmount(1234.5, 'USD')).toBe('1234.50');
+        expect(formatInvariantAmount(-1234567.891, 'USD')).toBe('-1234567.89');
+        expect(formatInvariantAmount(0.1 + 0.2, 'USD')).toBe('0.30');
+        expect(formatInvariantAmount(1234.5, 'JPY')).toBe('1235');
+        expect(formatInvariantAmount(-1.2345, 'KWD')).toBe('-1.235');
+    });
+
+    it('rounds half away from zero, and writes no negative zero', () => {
+        expect(formatInvariantAmount(1.005, 'USD')).toBe('1.01');
+        expect(formatInvariantAmount(-1.005, 'USD')).toBe('-1.01');
+        expect(formatInvariantAmount(-0.004, 'USD')).toBe('0.00');
+        expect(formatInvariantAmount(-0, 'USD')).toBe('0.00');
+    });
+
+    it('writes no exponent for a tiny or a huge figure', () => {
+        expect(formatInvariantAmount(1e-7, 'USD')).toBe('0.00');
+        expect(formatInvariantAmount(1e21, 'USD')).toBe('1000000000000000000000.00');
     });
 });
 
@@ -283,5 +335,73 @@ describe('formatAsSent', () => {
 
     it('returns text that is not a plain decimal as it came', () => {
         expect(formatAsSent('n/a', 'en-US')).toBe('n/a');
+    });
+});
+
+// Exact share arithmetic (ADR-0119 D14): a product, a quotient and a sum of counts are
+// worked out on decimals, then rounded once, half away from zero, as the server rounds.
+describe('exact share and price arithmetic', () => {
+    it('rounds a count times a price at the currency, from the exact product', () => {
+        // Three of a price a half cent over a whole cent is exactly half a cent over a whole
+        // cent; as doubles it falls just short of that half.
+        expect(3 * 1.005).toBe(3.0149999999999997);
+        expect(productAtMinorUnits(3, 1.005, 'USD')).toBe(3.02);
+        expect(productAtMinorUnits(3, 1.005, 'JPY')).toBe(3);
+        expect(productAtMinorUnits(3, 1.0005, 'KWD')).toBe(3.002);
+        expect(productAtMinorUnits(3, 1.005, null)).toBe(3.015);
+        // Boundary.LargeFractional: its basis at two places.
+        expect(productAtMinorUnits(123456.789012, 8.1, 'USD')).toBe(999999.99);
+    });
+
+    it('divides at the places asked, half away from zero', () => {
+        expect(quotientAtPlaces(999999.99, 123456.789012, 6)).toBe(8.1);
+        expect(quotientAtPlaces(265, 35, 6)).toBe(7.571429);
+        expect(quotientAtPlaces(0.0000005, 1, 6)).toBe(0.000001);
+    });
+
+    // A derived figure the editor writes into a field: never Infinity or NaN, and never a
+    // throw out of an input's change handler.
+    it.each([
+        ['an infinite count', Number.POSITIVE_INFINITY, 8.1],
+        ['a negative infinite price', 3, Number.NEGATIVE_INFINITY],
+        ['a NaN', Number.NaN, 8.1],
+        ['a product past the largest number', Number.MAX_VALUE, 10],
+    ])('derives no amount from %s', (_, a, b) => {
+        expect(productAtMinorUnits(a, b, 'USD')).toBeNull();
+        expect(productAtMinorUnits(a, b, null)).toBeNull();
+    });
+
+    it.each([
+        ['an infinite amount', Number.POSITIVE_INFINITY, 3],
+        ['an infinite count', 999999.99, Number.NEGATIVE_INFINITY],
+        ['a NaN', Number.NaN, 3],
+        ['a zero divisor', 999999.99, 0],
+        ['a quotient past the largest number', Number.MAX_VALUE, 0.5],
+    ])('derives no price or count from %s', (_, a, b) => {
+        expect(quotientAtPlaces(a, b, 6)).toBeNull();
+    });
+
+    it('still derives the largest figure that is a number', () => {
+        expect(productAtMinorUnits(Number.MAX_VALUE, 1, null)).toBe(Number.MAX_VALUE);
+        expect(quotientAtPlaces(Number.MAX_VALUE, 1, 0)).toBe(Number.MAX_VALUE);
+    });
+
+    it('rounds an exact figure at its currency, and not at all without one', () => {
+        expect(roundDecimalToMinorUnits(fromString('0.005'), 'USD')).toEqual(fromString('0.01'));
+        expect(roundDecimalToMinorUnits(fromString('0.0005'), 'KWD')).toEqual(fromString('0.001'));
+        expect(roundDecimalToMinorUnits(fromString('0.5'), 'JPY')).toEqual(fromString('1'));
+        expect(roundDecimalToMinorUnits(fromString('0.0005'), null)).toEqual(fromString('0.0005'));
+    });
+
+    it.each([
+        ['45678.913', 0, '45,678.913'],
+        ['45678.913000000000', 0, '45,678.913'],
+        ['300', 0, '300'],
+        ['300', 1, '300.0'],
+        ['123456.789012', 0, '123,456.789012'],
+        ['0.000000000001', 0, '0.000000000001'],
+        ['9999999999999.999999999999', 0, '9,999,999,999,999.999999999999'],
+    ])('prints the count %s exactly, at %i places at least, as %s', (value, minPlaces, expected) => {
+        expect(formatExactShares(fromString(value), minPlaces)).toBe(expected);
     });
 });

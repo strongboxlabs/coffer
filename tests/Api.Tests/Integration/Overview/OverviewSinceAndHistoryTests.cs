@@ -51,7 +51,7 @@ public sealed class OverviewSinceAndHistoryTests : DatabaseTest
     private static async Task<NetWorthHistory> HistoryAsync(
         HttpClient client, SyntheticLedger ledger, DateTime from, DateTime to, DateOnly? today)
     {
-        var query = $"from={from:yyyy-MM-ddTHH:mm:ssZ}&to={to:yyyy-MM-ddTHH:mm:ssZ}&interval=Month"
+        var query = $"dateMode=Static&from={from:yyyy-MM-ddTHH:mm:ssZ}&to={to:yyyy-MM-ddTHH:mm:ssZ}&bucket=Month"
                     + (today is { } d ? $"&today={d:yyyy-MM-dd}" : string.Empty);
         var response = await client.GetAsync($"/api/ledgers/{ledger.LedgerId}/reports/net-worth-history?{query}");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);

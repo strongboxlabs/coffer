@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using Coffer.Api.Migrations;
 using Coffer.Api.Tests.Integration.Infra;
 using Dapper;
@@ -54,14 +56,31 @@ internal static class InstallAt259
         return (old, work);
     }
 
+    /// <summary>The first migration this release refuses to run on an install older than
+    /// 0.128.0 (<see cref="MigrationRunner.RefuseTooOld"/>, ADR-0119): every migration
+    /// before it is what 0.145.0 ships.</summary>
+    private static readonly string FirstGuarded =
+        MigrationRunner.FirstGuardedMigration.ToString("D3", CultureInfo.InvariantCulture) + "_";
+
     /// <summary>Every migration from 260 on (before <paramref name="before"/>, when given),
-    /// as an install's next start runs them.</summary>
+    /// as an install at 259 reaches this release: 0.145.0's migrations on that release's
+    /// start, then the rest on this one's (ADR-0119).</summary>
     public static void UpgradeFrom259(string cs, string work, string? before = null)
+    {
+        var guardedToo = before is null || string.CompareOrdinal(before, FirstGuarded) > 0;
+        StageAndRun(cs, work, "260_", guardedToo ? FirstGuarded : before);
+        if (guardedToo) StageAndRun(cs, work, FirstGuarded, before);
+    }
+
+    /// <summary>Stage every migration from <paramref name="from"/> (before
+    /// <paramref name="before"/>, when given) next to those already in
+    /// <paramref name="work"/>, and run the directory.</summary>
+    private static void StageAndRun(string cs, string work, string from, string? before)
     {
         foreach (var script in Directory.GetFiles(MigrationsDirectoryLocator.Locate(AppContext.BaseDirectory), "*.sql"))
         {
             var name = Path.GetFileName(script);
-            if (string.CompareOrdinal(name, "260_") >= 0
+            if (string.CompareOrdinal(name, from) >= 0
                 && (before is null || string.CompareOrdinal(name, before) < 0))
                 File.Copy(script, Path.Combine(work, name), overwrite: true);
         }
@@ -72,8 +91,14 @@ internal static class InstallAt259
         NpgsqlConnection from, NpgsqlConnection to, string table, string where, Guid ledgerId, params string[] dropped)
     {
         var strip = string.Concat(dropped.Select(d => $" - '{d}'"));
+        // Before migration 305 txn_headers.transacted_at is NOT NULL and "not entered" is
+        // the posted date. A header the current importer wrote as NULL is copied as the
+        // importer of that release stored it; the upgrade's 305 brings it back to NULL.
+        var row = table == "txn_headers"
+            ? "jsonb_set(to_jsonb(t), '{transacted_at}', to_jsonb(COALESCE(t.transacted_at, t.posted_at)))"
+            : "to_jsonb(t)";
         var json = await from.ExecuteScalarAsync<string>(
-            $"SELECT COALESCE(jsonb_agg(to_jsonb(t){strip}), '[]'::jsonb)::text FROM {table} t WHERE {where}",
+            $"SELECT COALESCE(jsonb_agg({row}{strip}), '[]'::jsonb)::text FROM {table} t WHERE {where}",
             new { L = ledgerId });
         await to.ExecuteAsync(
             $"INSERT INTO {table} SELECT * FROM jsonb_populate_recordset(NULL::{table}, @J::jsonb)", new { J = json });

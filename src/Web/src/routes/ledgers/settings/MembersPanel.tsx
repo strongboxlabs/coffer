@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
 import {
+    fetchCurrentUser,
     fetchLedgerMembers,
     setLedgerMemberRole,
     removeLedgerMember,
@@ -13,6 +14,7 @@ import {
 } from '@/lib/api';
 import { errorMessage } from '@/lib/errorMessage';
 import { isLedgerOwner } from '@/lib/ledgerRole';
+import { useLeaveLedger } from '@/lib/useLeaveLedger';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import { Button } from '@/components/ui/Button';
@@ -21,6 +23,34 @@ import { usePendingChoiceProps } from '@/components/ui/pending';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { InviteLinkModal } from '@/components/invites/InviteLinkModal';
 import { PendingInvitesList } from '@/components/invites/PendingInvitesList';
+
+import { invalidateSavedReports } from '../reports/useSavedReport';
+
+/**
+ * What a removal does, said before it is done: the member loses access, and their
+ * saved reports go as the server hands them over (ADR-0104 D3): their shared reports
+ * pass to the owner removing them, or, when an owner removes themselves, to the ledger's
+ * longest-standing other owner, renamed where the heir already uses the name; their
+ * private reports and their pins are deleted.
+ *
+ * An owner removing themselves is told it in the second person, and that another owner
+ * can invite them back: they cannot do it themselves once they are out (a sole owner
+ * cannot be removed, so another owner exists). Until the reader is known, neither the
+ * heir nor who can invite back is named past "an owner", which holds either way.
+ */
+function removalBody(removingSelf: boolean | undefined): string {
+    if (removingSelf === true) {
+        return 'You lose access to this ledger. Another owner can invite you back later. '
+            + 'Your shared reports pass to the ledger’s longest-standing other owner, renamed where that owner '
+            + 'already has a report of that name, and your private reports and your pins are deleted.';
+    }
+    const [inviter, heir, heirHas] = removingSelf === false
+        ? ['You can', 'you', 'you already have']
+        : ['An owner can', 'an owner of this ledger', 'that owner already has'];
+    return `They lose access to this ledger. ${inviter} invite them back later. `
+        + `Their shared reports pass to ${heir}, renamed where ${heirHas} a report of that name, `
+        + 'and their private reports and their pins are deleted.';
+}
 
 const ROLE_OPTIONS = [
     { value: 'owner', label: 'Owner' },
@@ -50,9 +80,19 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
         mutationFn: (v: { userId: string; role: string }) => setLedgerMemberRole(ledgerId, v.userId, v.role),
         onSuccess: invalidateMembers,
     });
+    // Who inherits the member's shared reports depends on who removes them (ADR-0104 D3).
+    const me = useQuery({ queryKey: ['me'], queryFn: fetchCurrentUser });
+    // A removal also hands the member's shared reports to the remover, renamed on a
+    // clash, and deletes their private reports and their pins (ADR-0104 D3), so the
+    // saved reports and the rail's pins are read again with the members. An owner who
+    // removed themselves can no longer read this ledger: the app leaves it, as it leaves
+    // a deleted one.
+    const leaveLedger = useLeaveLedger(ledgerId);
     const remove = useMutation({
         mutationFn: (userId: string) => removeLedgerMember(ledgerId, userId),
-        onSuccess: invalidateMembers,
+        onSuccess: (_, userId) => (userId === me.data?.id
+            ? leaveLedger()
+            : Promise.all([invalidateMembers(), invalidateSavedReports(queryClient, ledgerId)])),
     });
 
     // Invites (owner only).
@@ -74,6 +114,7 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
     });
 
     const [removeTarget, setRemoveTarget] = useState<LedgerMember | null>(null);
+    const removingSelf = me.data === undefined || removeTarget === null ? undefined : removeTarget.userId === me.data.id;
 
     const members = membersQuery.data;
     const ownerCount = members?.filter((m) => isLedgerOwner(m.role)).length ?? 0;
@@ -251,8 +292,10 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
 
             <ConfirmDialog
                 open={removeTarget !== null}
-                title={`Remove “${removeTarget?.displayName ?? ''}”?`}
-                body="They lose access to this ledger. You can invite them back later."
+                title={removingSelf === true
+                    ? 'Remove yourself from this ledger?'
+                    : `Remove “${removeTarget?.displayName ?? ''}”?`}
+                body={removalBody(removingSelf)}
                 confirmLabel="Remove"
                 variant="danger"
                 isConfirming={remove.isPending}

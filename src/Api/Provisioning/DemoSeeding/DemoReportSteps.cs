@@ -39,7 +39,7 @@ internal static class DemoReportSteps
         foreach (var (name, spec) in reports)
         {
             var row = await saved
-                .CreateAsync(ledgerId, owner, name, spec, SavedReportVisibility.Private, cancellationToken)
+                .CreateAsync(ledgerId, owner, name, spec, SavedReportVisibility.Private, description: null, cancellationToken)
                 .ConfigureAwait(false);
             ids.Add(row.Id);
         }
@@ -100,14 +100,13 @@ internal static class DemoReportSteps
         {
             var json = DemoSeedContent.SavedReportSpecJson(report);
             using var spec = JsonDocument.Parse(json);
-            if (SavedReportsEndpoints.Validate(report.Name, spec.RootElement, SavedReportVisibility.Private) is { } refused)
+            if (SavedReportsEndpoints.Validate(ledgerId, report.Name, spec.RootElement, SavedReportVisibility.Private) is { } refused)
                 throw new DemoSeedStepException(
                     $"the saved report '{report.Name}' was refused: {BusinessError.Describe(refused)}");
 
-            var root = spec.RootElement;
-            if (ReportsEndpoints.ReadSummarySpec(ledgerId, name => Parameter(root, name), out var read) is { } unread)
+            if (ReportsEndpoints.ReadSpec(ledgerId, spec.RootElement, out var read) is { } unread)
                 throw new DemoSeedStepException(
-                    $"the saved report '{report.Name}' does not read as a report: {BusinessError.Describe(unread)}");
+                    $"the saved report '{report.Name}' does not read as a report: {unread}");
             if (!SameQuestion(report.Spec, read!))
                 throw new DemoSeedStepException(
                     $"the saved report '{report.Name}' reads back as another report than it was built as");
@@ -136,18 +135,9 @@ internal static class DemoReportSteps
         return trimmed;
     }
 
-    /// <summary>A stored spec's value for one summary parameter, as Reports sends it: a
-    /// string as itself, a number as written, <c>true</c> as "true", and anything absent,
-    /// null or false as not sent.</summary>
-    private static string? Parameter(JsonElement spec, string name) =>
-        !spec.TryGetProperty(name, out var value) ? null : value.ValueKind switch
-        {
-            JsonValueKind.String => value.GetString(),
-            JsonValueKind.True => "true",
-            JsonValueKind.Null or JsonValueKind.False or JsonValueKind.Undefined => null,
-            _ => value.GetRawText(),
-        };
-
+    /// <summary>Whether <paramref name="read"/> asks what <paramref name="built"/> asks:
+    /// every field of the question, a list as the same values in any order, an empty list
+    /// as none.</summary>
     private static bool SameQuestion(ReportSpec built, ReportSpec read) =>
         built.Measure == read.Measure
         && built.GroupBy == read.GroupBy
@@ -156,9 +146,24 @@ internal static class DemoReportSteps
         && built.WindowCount == read.WindowCount
         && built.WindowUnit == read.WindowUnit
         && built.WindowAlignToPeriod == read.WindowAlignToPeriod
+        && built.WindowComplete == read.WindowComplete
         && built.FromUtc == read.FromUtc
         && built.ToUtc == read.ToUtc
-        && built.TagId == read.TagId
         && built.Rollup == read.Rollup
-        && built.TopN == read.TopN;
+        && built.TopN == read.TopN
+        && built.DateBasis == read.DateBasis
+        && built.Compare == read.Compare
+        && SameSet(built.AccountIds, read.AccountIds)
+        && SameSet(built.CategoryIds, read.CategoryIds)
+        && SameSet(built.Payees, read.Payees)
+        && built.NoPayee == read.NoPayee
+        && SameSet(built.TagIds, read.TagIds)
+        && built.Untagged == read.Untagged
+        && built.MinAmount == read.MinAmount
+        && built.MaxAmount == read.MaxAmount
+        && built.Text == read.Text
+        && built.Cleared == read.Cleared;
+
+    private static bool SameSet<T>(IReadOnlyList<T>? built, IReadOnlyList<T>? read) =>
+        (built ?? []).ToHashSet().SetEquals(read ?? []);
 }

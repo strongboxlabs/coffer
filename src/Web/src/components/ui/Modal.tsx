@@ -259,7 +259,9 @@ export function Modal({
         <div
             role="presentation"
             onClick={dismissOnBackdrop ? onClose : undefined}
-            className="fixed inset-0 z-50 overflow-y-auto bg-black/40"
+            // m-0: a dialog rendered inside a spaced stack (space-y-*) would
+            // otherwise take its margin and stop short of the window's edge.
+            className="fixed inset-0 z-50 m-0 overflow-y-auto bg-black/40"
         >
             <div className="flex min-h-full items-center justify-center p-4">
                 <div

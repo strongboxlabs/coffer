@@ -375,7 +375,10 @@ describe('UpgradePanel', () => {
             await screen.findByRole('list', { name: /upgrade progress/i });
             await act(() => vi.advanceTimersByTimeAsync(3100));
 
-            expect(await screen.findByText(/This page is still the old version/)).toBeInTheDocument();
+            expect(await screen.findByText(/This page is still the old version/)).toHaveTextContent(
+                'This page is still the old version, and so is any other Coffer tab left open. '
+                + 'Reload this page and each of those tabs to use 0.129.0.',
+            );
             await user.click(screen.getByRole('button', { name: /^reload$/i }));
             expect(reload).toHaveBeenCalledTimes(1);
         } finally {

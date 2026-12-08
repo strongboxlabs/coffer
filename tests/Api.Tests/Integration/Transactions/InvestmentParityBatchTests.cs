@@ -176,12 +176,8 @@ public sealed class InvestmentParityBatchTests : DatabaseTest
         // register shows from here on.
         await ledger.EditHeaderAsync(buyId, postedAt: Utc(2024, 6, 1));
 
-        var convert = await client.PostAsJsonAsync(
-            $"/api/ledgers/{ledger.LedgerId}/in-kind-transfers/convert",
-            new ConvertInKindTransferRequest { SellHeaderId = sellId, BuyHeaderId = buyId });
+        var convert = await InKindConvert.ConvertAsync(Db, ledger, sellId, buyId);
 
-        Assert.True(convert.StatusCode == HttpStatusCode.Created,
-            "convert refused a pair whose effective dates match: "
-            + $"{(int)convert.StatusCode} {await convert.Content.ReadAsStringAsync()}");
+        Assert.True(convert.Ok, "convert refused a pair whose effective dates match: " + convert.RefusalDetail);
     }
 }

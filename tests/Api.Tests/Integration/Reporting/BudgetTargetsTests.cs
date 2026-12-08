@@ -336,6 +336,14 @@ public sealed class BudgetTargetsTests : DatabaseTest
         return new AccountsRepository(db, new LegDerivedRecomputeService(db), TimeProvider.System);
     }
 
+    /// <summary>The repository as the ledger's owner's request runs it: a merge repoints
+    /// saved reports, which checks the caller's grant.</summary>
+    private AccountsRepository Accounts(SyntheticLedger asOwnerOf)
+    {
+        var db = Db.NewRequestDbContextAsUser(asOwnerOf.UserId);
+        return new AccountsRepository(db, new LegDerivedRecomputeService(db), TimeProvider.System);
+    }
+
     /// <summary>The owner changes the ledger's reporting currency (ADR-0114 D7): every
     /// target typed from then on is stamped with it, and those typed before keep theirs.</summary>
     private async Task SetReportingCurrencyAsync(SyntheticLedger ledger, string code)
@@ -379,7 +387,7 @@ public sealed class BudgetTargetsTests : DatabaseTest
             await writer.SaveChangesAsync();
         }
 
-        var outcome = await Accounts().MergeCategoryAsync(ledger.LedgerId, source.Id, dest.Id, dryRun: false);
+        var outcome = await Accounts(ledger).MergeCategoryAsync(ledger.LedgerId, source.Id, dest.Id, dryRun: false);
         Assert.Equal(AccountsRepository.MergeCategoryResult.Ok, outcome.Result);
 
         var march = Assert.Single(await Repo().ForMonthAsync(ledger.LedgerId, Month));
@@ -400,7 +408,7 @@ public sealed class BudgetTargetsTests : DatabaseTest
 
         foreach (var dryRun in new[] { true, false })
         {
-            var outcome = await Accounts().MergeCategoryAsync(ledger.LedgerId, source.Id, dest.Id, dryRun);
+            var outcome = await Accounts(ledger).MergeCategoryAsync(ledger.LedgerId, source.Id, dest.Id, dryRun);
             Assert.Equal(AccountsRepository.MergeCategoryResult.RateUnavailable, outcome.Result);
             Assert.Equal(new Coffer.Api.Contracts.RateUnavailable("USD", "EUR", new DateOnly(2026, 3, 31)), outcome.MissingRate);
         }
@@ -435,7 +443,7 @@ public sealed class BudgetTargetsTests : DatabaseTest
         // rather than merely dropped.
         await Repo().SetAsync(ledger.LedgerId, source.Id, new DateOnly(2026, 2, 1), 120m);
 
-        var outcome = await Accounts().MergeCategoryAsync(
+        var outcome = await Accounts(ledger).MergeCategoryAsync(
             ledger.LedgerId, source.Id, dest.Id, dryRun: false);
         Assert.Equal(AccountsRepository.MergeCategoryResult.Ok, outcome.Result);
         Assert.Equal(2, outcome.BudgetTargetsMoved);
@@ -466,7 +474,7 @@ public sealed class BudgetTargetsTests : DatabaseTest
         await Repo().SetAsync(ledger.LedgerId, child.Id, Month, 90m);
         await Repo().SetAsync(ledger.LedgerId, dest.Id, Month, 400m);
 
-        var outcome = await Accounts().MergeCategoryAsync(
+        var outcome = await Accounts(ledger).MergeCategoryAsync(
             ledger.LedgerId, source.Id, dest.Id, dryRun: false);
 
         Assert.Equal(AccountsRepository.MergeCategoryResult.Ok, outcome.Result);
@@ -497,7 +505,7 @@ public sealed class BudgetTargetsTests : DatabaseTest
         // A month Home does not cover: this one arrives, and stays.
         await Repo().SetAsync(ledger.LedgerId, utilities.Id, february, 70m);
 
-        var outcome = await Accounts().MergeCategoryAsync(
+        var outcome = await Accounts(ledger).MergeCategoryAsync(
             ledger.LedgerId, utilities.Id, water.Id, dryRun: false);
 
         Assert.Equal(AccountsRepository.MergeCategoryResult.Ok, outcome.Result);
@@ -528,7 +536,7 @@ public sealed class BudgetTargetsTests : DatabaseTest
         await Repo().SetAsync(ledger.LedgerId, electric.Id, Month, 90m);
         await Repo().SetAsync(ledger.LedgerId, water.Id, Month, 60m);
 
-        var outcome = await Accounts().MergeCategoryAsync(
+        var outcome = await Accounts(ledger).MergeCategoryAsync(
             ledger.LedgerId, electric.Id, utilities.Id, dryRun: false);
 
         Assert.Equal(AccountsRepository.MergeCategoryResult.Ok, outcome.Result);
@@ -553,7 +561,7 @@ public sealed class BudgetTargetsTests : DatabaseTest
         await Repo().SetAsync(ledger.LedgerId, home.Id, new DateOnly(2026, 1, 1), 400m);
         await Repo().SetAsync(ledger.LedgerId, utilities.Id, Month, 90m);
 
-        var outcome = await Accounts().MergeCategoryAsync(
+        var outcome = await Accounts(ledger).MergeCategoryAsync(
             ledger.LedgerId, utilities.Id, water.Id, dryRun: false);
 
         Assert.Equal(0, outcome.BudgetTargetsDropped);

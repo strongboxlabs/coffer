@@ -237,33 +237,35 @@ internal static class StoredNotesQuery
 
     /// <summary>
     /// A view row whose presentation, from the leg <paramref name="fromCounterparty"/>
-    /// picks, has <paramref name="tagId"/> in play: a report's or a listing's tag filter.
+    /// picks, has any of <paramref name="tagIds"/> in play: a report's or a listing's tag
+    /// filter.
     /// </summary>
     /// <remarks>
-    /// <para>Two conditions, so the tag drives the read. The first keeps the rows of
+    /// <para>Two conditions, so the tags drive the read. The first keeps the rows of
     /// <paramref name="candidateHeaders"/>, read beforehand by
     /// <see cref="InPlayTagHeaders"/>: a list of keys, which the database applies to the
     /// headers before any leg is joined, so only those headers' legs are joined to their
     /// other leg. It holds for every row that matches, since the row's leg and its other
     /// leg are both legs of the row's header and each tag row carries its leg's header.
     /// The second is the exact test on what is left: the row's leg or its other leg,
-    /// whichever <paramref name="fromCounterparty"/> picks, has the tag in play, each
-    /// matched on that leg's own key.</para>
+    /// whichever <paramref name="fromCounterparty"/> picks, has one of the tags in play,
+    /// each matched on that leg's own key.</para>
     /// <para>The headers are a list of values, not a subquery: a subquery would be
     /// joined above the view's own joins, after every leg is paired with its other
     /// leg, and the planner could not tell how few rows it keeps. Both conditions are
-    /// filters, never joins, so a header with the tag on more than one leg yields each
+    /// filters, never joins, so a header with the tags on more than one leg yields each
     /// of its rows once.</para>
     /// </remarks>
     internal static Expression<Func<ResolvedTransactionView, bool>> HasInPlayTagFrom(
-        AppDbContext db, Expression<Func<ResolvedTransactionView, bool>> fromCounterparty, Guid tagId,
-        IReadOnlyCollection<Guid> candidateHeaders)
+        AppDbContext db, Expression<Func<ResolvedTransactionView, bool>> fromCounterparty,
+        IReadOnlyCollection<Guid> tagIds, IReadOnlyCollection<Guid> candidateHeaders)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(fromCounterparty);
+        ArgumentNullException.ThrowIfNull(tagIds);
         ArgumentNullException.ThrowIfNull(candidateHeaders);
         var headers = candidateHeaders.ToList();
-        var tagged = db.TxnLegNoteTags.Where(t => t.TagId == tagId && t.InPlay).Select(t => t.LegId);
+        var tagged = InPlayLegs(db, tagIds);
         Expression<Func<ResolvedTransactionView, bool>> has = rt => headers.Contains(rt.HeaderId)
             && (fromCounterparty.Inline(rt)
                 ? tagged.Contains(rt.CounterpartyId)
@@ -272,13 +274,25 @@ internal static class StoredNotesQuery
     }
 
     /// <summary>
-    /// The headers with a leg that has <paramref name="tagId"/> in play, each once, from
-    /// the tag's index: every row <see cref="HasInPlayTagFrom"/> keeps is a row of one.
+    /// The headers with a leg that has any of <paramref name="tagIds"/> in play, each once,
+    /// from the tags' index: every row <see cref="HasInPlayTagFrom"/> keeps is a row of one.
     /// </summary>
-    internal static IQueryable<Guid> InPlayTagHeaders(AppDbContext db, Guid tagId)
+    internal static IQueryable<Guid> InPlayTagHeaders(AppDbContext db, IReadOnlyCollection<Guid> tagIds)
     {
         ArgumentNullException.ThrowIfNull(db);
-        return db.TxnLegNoteTags.Where(t => t.TagId == tagId && t.InPlay).Select(t => t.HeaderId).Distinct();
+        ArgumentNullException.ThrowIfNull(tagIds);
+        // Materialized so EF sends the ids as one array parameter rather than unrolling them.
+        var ids = tagIds.ToList();
+        return db.TxnLegNoteTags.Where(t => ids.Contains(t.TagId) && t.InPlay).Select(t => t.HeaderId).Distinct();
+    }
+
+    /// <summary>The legs whose presentation has any of <paramref name="tagIds"/> in play.</summary>
+    internal static IQueryable<Guid> InPlayLegs(AppDbContext db, IReadOnlyCollection<Guid> tagIds)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(tagIds);
+        var ids = tagIds.ToList();
+        return db.TxnLegNoteTags.Where(t => ids.Contains(t.TagId) && t.InPlay).Select(t => t.LegId);
     }
 
     /// <summary>No tag is in play for the leg's presentation: the complement of what a tag cell counts.</summary>

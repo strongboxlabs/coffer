@@ -516,9 +516,12 @@ public sealed class TestDatabaseIsolationTests : DatabaseTest
                 using var ok = await client.GetAsync("/api/ledgers");
                 Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
 
-                // The scheduler's first tick runs the backup-age monitor at boot, on a
-                // background thread. Run it here too, so the assertion does not depend on
-                // whether that thread got there before the host stopped.
+                // The scheduler's first tick is part of boot, on a background thread: waited
+                // for, every step of it has run before the host stops, so none can be missed.
+                await factory.WaitForBootPassAsync();
+
+                // The backup-age monitor, which that tick runs, once more, as a check that it
+                // is still quiet on a clone however its first run went.
                 using var scope = factory.Services.CreateScope();
                 Assert.Null(await scope.ServiceProvider.GetRequiredService<BackupAgeMonitor>().CheckAsync());
             }

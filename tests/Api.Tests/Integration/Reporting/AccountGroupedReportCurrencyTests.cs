@@ -158,7 +158,7 @@ public sealed class AccountGroupedReportCurrencyTests : DatabaseTest
         client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
         var body = await client.GetFromJsonAsync<JsonElement>(
             $"/api/ledgers/{seed.Ledger.LedgerId}/reports/summary?measure=Spending&groupBy=Account&bucket=Month"
-            + "&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z");
+            + "&dateMode=Static&from=2026-01-01T00:00:00Z&to=2026-02-01T00:00:00Z");
         Assert.Equal("USD", body.GetProperty("currencyCode").GetString());
         Assert.Equal(190m, body.GetProperty("total").GetDecimal());
         var row = body.GetProperty("rows").EnumerateArray()

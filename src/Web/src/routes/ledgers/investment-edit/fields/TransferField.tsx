@@ -1,9 +1,12 @@
-import { useCallback } from 'react';
+import { useCallback, useId } from 'react';
 import type {
     AccountSummary,
     FrequentCounterpartiesResponse,
 } from '@/lib/types';
 import { AccountCategoryPicker } from '@/components/register/AccountCategoryPicker';
+import { FieldLabel } from '@/components/ui/FieldLabel';
+import { useFieldSizeClass } from '@/components/ui/fieldSize';
+import { cn } from '@/lib/cn';
 
 // Account types eligible as transfer source/destination: every
 // account type except the current brokerage itself. Categories ARE
@@ -77,5 +80,35 @@ export function TransferField({
             error={error}
             pending={pending}
         />
+    );
+}
+
+/**
+ * A transfer of shares' source brokerage, read-only, beside "Transfer shares to"
+ * when the transfer is opened from its destination's register (ADR-0119 D14). The
+ * source is where the shares leave and where the lots are read; the register's own
+ * account is the destination the picker holds. It is read-only because the editor
+ * picks no brokerage anywhere: a new transfer's source is the register it is entered
+ * in, and a Duplicate keeps the original's source, wherever it is duplicated from.
+ */
+export function TransferSourceField({ name }: { name: string }) {
+    const inputId = useId();
+    const sizeClass = useFieldSizeClass();
+    return (
+        <div className="flex min-w-0 flex-col gap-1 text-xs">
+            <FieldLabel htmlFor={inputId}>From</FieldLabel>
+            <input
+                id={inputId}
+                type="text"
+                readOnly
+                value={name}
+                title={name}
+                className={cn(
+                    'h-control-28px w-full truncate rounded border border-border bg-surface-muted px-2 text-xs text-text-muted',
+                    sizeClass,
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                )}
+            />
+        </div>
     );
 }

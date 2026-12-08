@@ -73,8 +73,10 @@ public sealed class AnnotationWriteCatalogTests
             (file, code) => file.EndsWith("/SavedReportsRepository.cs", StringComparison.Ordinal)
                 ? []
                 : Lines(code, new Regex(@"\bnew\s+SavedReportRow\b|\w\s*\.\s*Spec\s*=(?![=>])|SetProperty\s*\(\s*\w+\s*=>\s*\w+\s*\.\s*Spec\b"))),
-        new(RepointCall, "only the tag merge repoints saved reports",
-            (_, code) => Lines(code, new Regex(@"\bSavedReportsRepointTag\s*\("))),
+        // The privileged rewrites of other members' saved reports (migrations 263, 306):
+        // each runs past RLS, so each has exactly the caller it was written for.
+        new(RepointCall, "only the tag and category merges repoint saved reports, and only member removal hands them over",
+            (_, code) => Lines(code, new Regex(@"\bSavedReports(?:RepointTag|RepointCategory|HandOver)\s*\("))),
     ];
 
     private static readonly Allowed[] AllowList =
@@ -95,6 +97,12 @@ public sealed class AnnotationWriteCatalogTests
         new("src/Api/Db/AppDbContext.cs", "OnModelCreating", SqlLiteral, "the EF column and table mappings"),
         new("src/Api/Db/AppDbContext.cs", "OnModelCreating", PropertyOfNotes, "the EF column mappings"),
         new("src/Api/Db/AppDbContext.cs", "SavedReportsRepointTag", RepointCall, "the function binding's definition"),
+        new("src/Api/Db/Repositories/AccountsRepository.cs", "MergeCategoryAsync", RepointCall,
+            "the category merge repoints saved reports"),
+        new("src/Api/Db/AppDbContext.cs", "SavedReportsRepointCategory", RepointCall, "the function binding's definition"),
+        new("src/Api/Db/Repositories/LedgersRepository.cs", "RemoveMemberAsync", RepointCall,
+            "a member's removal hands their saved reports over"),
+        new("src/Api/Db/AppDbContext.cs", "SavedReportsHandOver", RepointCall, "the function binding's definition"),
         // The stored presentation (migration 264): its columns are outputs, not notes.
         new("src/Api/Db/LegNotes.cs", "OnModelCreating", PropertyOfNotes,
             "the recompute's own store maps notes_memo, the stored presentation's memo, not a memo a writer places"),

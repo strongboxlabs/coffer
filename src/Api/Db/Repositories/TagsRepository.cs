@@ -71,13 +71,15 @@ public sealed class TagsRepository
         // its own tags, the ones it inherits from its category side, and a split's
         // transaction-level ones are resolved, so a tag a register hides behind the line's own tags
         // is not counted and the number cannot say more than the list can show. The category
-        // side of a transaction is never a line of the page, and a reminder template, a hidden row
-        // and a row merged away are not transactions a register shows (the tests
-        // ReportingRepository.ListTransactionsAsync lists lines under).
+        // side of a transaction is never a line of the page, nor is a brokerage's Holdings
+        // account's leg (an account the sidebar does not list), and a reminder template, a hidden
+        // row and a row merged away are not transactions a register shows (the tests
+        // ReportingRepository.ListTransactionsAsync lists lines under with no account chosen).
         var transactionUsage = await (
                 from n in _db.TxnLegNoteTags.AsNoTracking()
                 join l in _db.TxnLegs.AsNoTracking() on n.LegId equals l.Id
-                join a in _db.Accounts.AsNoTracking() on l.AccountId equals a.Id
+                join a in _db.Accounts.AsNoTracking().Where(AccountsRepository.NotAHoldingsSibling(_db, ledgerId))
+                    on l.AccountId equals a.Id
                 join h in _db.TxnHeaders.AsNoTracking() on n.HeaderId equals h.Id
                 where n.LedgerId == ledgerId && n.InPlay && a.AccountType != "category"
                       && !h.IsRecurringTemplate && !h.IsHidden && h.IsMergedInto == null
@@ -221,13 +223,14 @@ public sealed class TagsRepository
     /// <c>(header_id, tag_id)</c> PK). Atomic.
     /// </summary>
     /// <remarks>
-    /// <para>A saved report stores the tag it filters on by id inside its spec, the
-    /// one tag reference no foreign key covers, so without the repoint a report on the
-    /// source would silently match nothing once the source is gone. Saved-report
-    /// writes are owner-only under RLS, so the repoint goes through the one privileged
-    /// function that reaches every member's reports (<c>saved_reports_repoint_tag</c>),
-    /// which checks the caller's owner or editor grant itself. Everything else here
-    /// stays under RLS.</para>
+    /// <para>A saved report stores the tags it filters on by id inside its spec
+    /// (<c>tagIds</c>), the one tag reference no foreign key covers, so without the
+    /// repoint a report on the source would silently match nothing once the source is
+    /// gone. Saved-report writes are owner-only under RLS, so the repoint goes through
+    /// the one privileged function that reaches every member's reports
+    /// (<c>saved_reports_repoint_tag</c>), which checks the caller's owner or editor
+    /// grant itself and lists the target once where a report named both tags.
+    /// Everything else here stays under RLS.</para>
     /// </remarks>
     public async Task<MergeTagOutcome> MergeAsync(
         Guid ledgerId, Guid sourceTagId, Guid intoTagId,

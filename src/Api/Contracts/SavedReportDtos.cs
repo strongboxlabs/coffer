@@ -16,6 +16,12 @@ namespace Coffer.Api.Contracts;
 /// report is readable by people who cannot edit it, and the UI has to be able
 /// to tell those two states apart without a second request.
 /// </param>
+/// <param name="Description">What the report is for, in its owner's words, or null.</param>
+/// <param name="OwnerName">
+/// The owner's display name, so a card can say whose shared report it is ("Shared by
+/// Member A") without a second request. Every owner a reader can see a report of is a member
+/// of the ledger, whose names the members list already shows any member.
+/// </param>
 public sealed record SavedReportDto(
     Guid Id,
     string Name,
@@ -23,14 +29,18 @@ public sealed record SavedReportDto(
     string Visibility,
     Guid OwnerUserId,
     DateTime CreatedAt,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    string? Description,
+    string OwnerName);
 
-/// <summary>Create a memorized report. Visibility defaults to private.</summary>
+/// <summary>Create a memorized report. Visibility defaults to private; a description
+/// that is null or blank is none.</summary>
 public sealed class CreateSavedReportRequest
 {
     public string? Name { get; init; }
     public JsonElement? Spec { get; init; }
     public string? Visibility { get; init; }
+    public string? Description { get; init; }
 }
 
 /// <summary>
@@ -43,6 +53,42 @@ public sealed class PatchSavedReportRequest
     public string? Name { get; init; }
     public JsonElement? Spec { get; init; }
     public string? Visibility { get; init; }
+
+    /// <summary>
+    /// A JSON value rather than a string, because a patch has three things to say about
+    /// it: absent (left alone; the value stays <see cref="JsonValueKind.Undefined"/>), null
+    /// or a blank string (cleared), or the new text. Not nullable: a <c>string?</c> or a
+    /// <c>JsonElement?</c> property reads an explicit null as absent.
+    /// </summary>
+    public JsonElement Description { get; init; }
+}
+
+/// <summary>
+/// A saved report's name is one its owner already uses in the ledger
+/// (<c>uq_saved_reports_owner_name</c>). Its message is written for the caller.
+/// </summary>
+/// <remarks>Its own type, as <see cref="ReportRequestException"/> is, so the endpoints
+/// catch exactly this and nothing else a save can throw.</remarks>
+public sealed class SavedReportNameTakenException(string name)
+    : InvalidOperationException($"You already have a report named {name}.")
+{
+    public string Name { get; } = name;
+}
+
+/// <summary>
+/// The caller's whole rail for a ledger in its new order (ADR-0104 D2 and D3):
+/// each entry names one pin, by the saved report it opens or by its catalog key.
+/// </summary>
+public sealed class ReorderPinsRequest
+{
+    public IReadOnlyList<PinOrderEntry?>? Pins { get; init; }
+}
+
+/// <summary>One pin of <see cref="ReorderPinsRequest"/>: exactly one of the two.</summary>
+public sealed class PinOrderEntry
+{
+    public Guid? SavedReportId { get; init; }
+    public string? CatalogKey { get; init; }
 }
 
 /// <summary>

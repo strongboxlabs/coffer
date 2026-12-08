@@ -92,7 +92,8 @@ public sealed class ReturnsSeriesCostTests : DatabaseTest
             // limit the statements are.
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             return await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
-                ledger.LedgerId, accountId, includeAccounts, from, to, interval, Today, limit.Token);
+                ledger.LedgerId, accountId is { } one ? [one] : null, includeAccounts, from, to, interval, Today,
+                limit.Token);
         }
 
         var figures = new List<string>();

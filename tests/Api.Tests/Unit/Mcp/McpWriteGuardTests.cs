@@ -30,7 +30,7 @@ public sealed class McpWriteGuardTests
     {
         var guard = McpTestGuard.Build(writesEnabled: false,
             McpTestGuard.OAuthPrincipal(McpScopes.Read, McpScopes.Write));
-        Assert.Throws<InvalidOperationException>(guard.EnsureWritable);
+        Assert.Throws<McpRefusalException>(guard.EnsureWritable);
     }
 
     [Fact]
@@ -38,7 +38,7 @@ public sealed class McpWriteGuardTests
     {
         var guard = McpTestGuard.Build(writesEnabled: true,
             McpTestGuard.OAuthPrincipal(McpScopes.Read));
-        Assert.Throws<InvalidOperationException>(guard.EnsureWritable);
+        Assert.Throws<McpRefusalException>(guard.EnsureWritable);
     }
 
     [Fact]
@@ -46,14 +46,14 @@ public sealed class McpWriteGuardTests
     {
         var guard = McpTestGuard.Build(writesEnabled: true,
             McpTestGuard.BearerPrincipal(McpScopes.Read));
-        Assert.Throws<InvalidOperationException>(guard.EnsureWritable);
+        Assert.Throws<McpRefusalException>(guard.EnsureWritable);
     }
 
     [Fact]
     public void Rejects_unauthenticated_request()
     {
         var guard = McpTestGuard.Build(writesEnabled: true, user: null);
-        Assert.Throws<InvalidOperationException>(guard.EnsureWritable);
+        Assert.Throws<McpRefusalException>(guard.EnsureWritable);
     }
 
     [Fact]
@@ -128,11 +128,13 @@ public sealed class McpWriteGuardTests
     [InlineData("{\"ledgerId\":42}")]
     public async Task A_write_without_a_readable_ledgerId_is_refused(string arguments)
     {
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var ex = await Assert.ThrowsAsync<McpRefusalException>(() =>
             McpLedgerWriteAuthFilter.AuthorizeAsync("delete_category", Args(arguments), authorizer: null, default));
         Assert.Contains("ledgerId", ex.Message);
     }
 
+    /// <summary>No authorizer is the host's fault, not the caller's: refused all the same,
+    /// as an internal error rather than a refusal the client is told about.</summary>
     [Fact]
     public async Task A_write_with_no_authorizer_to_ask_is_refused()
     {
@@ -166,6 +168,6 @@ public sealed class McpWriteGuardTests
             .ToArray();
 
         var task = (Task)method.Invoke(null, args)!;
-        await Assert.ThrowsAsync<InvalidOperationException>(async () => await task);
+        await Assert.ThrowsAsync<McpRefusalException>(async () => await task);
     }
 }

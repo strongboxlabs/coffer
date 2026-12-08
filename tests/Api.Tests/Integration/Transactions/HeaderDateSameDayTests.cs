@@ -14,13 +14,16 @@ namespace Coffer.Api.Tests.Integration.Transactions;
 
 /// <summary>
 /// A save that carries a header date on the row's stored day keeps the stored
-/// timestamp; a date on another day is applied as sent.
+/// timestamp; a date on another day is applied as sent. The tax date is stored as
+/// entered, NULL meaning not entered (ADR-0116): a null carried onto a NULL tax date
+/// is no edit, and any date carried onto one is an entry.
 /// </summary>
 /// <remarks>
-/// <para>The editors send a date as midnight UTC of the picked day. A row whose
-/// <c>posted_at</c> carries a time of day (every feed row) would otherwise have
-/// that time overwritten by an accept or a save that never touched the date,
-/// and re-sort among its same-day neighbours.</para>
+/// <para>The editors send a date as midnight UTC of the picked day, and null for a
+/// blank tax date. A row whose <c>posted_at</c> or <c>transacted_at</c> carries a time
+/// of day (every feed row) would otherwise have that time overwritten by an accept or
+/// a save that never touched the date, and re-sort among its same-day
+/// neighbours.</para>
 ///
 /// <para>Every comparison is between values read back from the database, i.e. at
 /// <c>timestamptz</c>'s microsecond scale, never against an in-memory value of
@@ -34,19 +37,23 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
     {
     }
 
-    // A feed transaction posted at a time of day (SimpleFIN sends epoch seconds).
-    private const string FeedBody = """
+    // A feed transaction posted at a time of day (SimpleFIN sends epoch seconds):
+    // 1715000000 = 2024-05-06 12:53:20 UTC. With a tax date, 1714900000 =
+    // 2024-05-05 09:06:40 UTC, on another day and at another time of day.
+    private static string FeedBody(bool withTaxDate) => $$"""
         {"connections":[
           {"conn_id":"c-N","name":"Bank N","org_id":"bankn","sfin_url":"https://sfin/bankn"}
         ],"errlist":[],"accounts":[
           {"id":"sf-n","conn_id":"c-N","name":"Checking","currency":"USD","balance":"100.00","transactions":[
-            {"id":"t-1","posted":1715000000,"amount":"-42.50","payee":"Corner Cafe","description":"CORNER CAFE 0042"}
+            {"id":"t-1","posted":1715000000,{{(withTaxDate ? "\"transacted_at\":1714900000," : "")}}"amount":"-42.50","payee":"Corner Cafe","description":"CORNER CAFE 0042"}
           ]}
         ]}
         """;
 
     private static string MidnightUtc(DateTime value) =>
         value.ToUniversalTime().ToString("yyyy-MM-dd'T'00:00:00.000'Z'", CultureInfo.InvariantCulture);
+
+    private static string Json(DateTime? value) => value is { } v ? $"\"{MidnightUtc(v)}\"" : "null";
 
     private sealed record Feed(SyntheticLedger Ledger, ApiFactory Factory, HttpClient Client, Guid Bank) : IAsyncDisposable
     {
@@ -57,7 +64,7 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
         }
     }
 
-    private async Task<Feed> FeedAsync()
+    private async Task<Feed> FeedAsync(bool withTaxDate)
     {
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var keys = Db.NewLedgerKeyService();
@@ -70,8 +77,9 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
             await seed.SaveChangesAsync();
         }
 
+        var body = FeedBody(withTaxDate);
         var factory = new ApiFactory(Db).WithoutDevAuth()
-            .WithService<SimpleFinClient>(_ => StubClient(() => FeedBody));
+            .WithService<SimpleFinClient>(_ => StubClient(() => body));
         var client = await AuthedClientAsync(factory, ledger);
 
         var created = await client.PostAsJsonAsync(
@@ -104,18 +112,17 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
         return client;
     }
 
-    private sealed record Stored(Guid Id, DateTime PostedAt, DateTime TransactedAt, bool NeedsReview);
+    private sealed record Stored(Guid Id, DateTime PostedAt, DateTime? TransactedAt, bool NeedsReview);
 
     private async Task<Stored> HeaderAsync(Guid ledgerId, Guid? headerId = null)
     {
         await using var db = Db.NewDbContext();
         var h = await db.TxnHeaders.AsNoTracking()
             .SingleAsync(x => x.LedgerId == ledgerId && (headerId == null || x.Id == headerId));
-        Assert.NotNull(h.TransactedAt);
-        return new Stored(h.Id, h.PostedAt, h.TransactedAt.Value, h.NeedsReview);
+        return new Stored(h.Id, h.PostedAt, h.TransactedAt, h.NeedsReview);
     }
 
-    private async Task<(DateTime PostedAt, DateTime TransactedAt)?> OriginalAsync(Guid headerId)
+    private async Task<(DateTime PostedAt, DateTime? TransactedAt)?> OriginalAsync(Guid headerId)
     {
         await using var db = Db.NewDbContext();
         var o = await db.TxnHeaderOriginals.AsNoTracking()
@@ -124,8 +131,7 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
             .SingleOrDefaultAsync();
         if (o is null) return null;
         Assert.NotNull(o.PostedAt);
-        Assert.NotNull(o.TransactedAt);
-        return (o.PostedAt.Value, o.TransactedAt.Value);
+        return (o.PostedAt.Value, o.TransactedAt);
     }
 
     private static HttpRequestMessage PatchJson(string url, string json) =>
@@ -133,73 +139,149 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
 
     // -- bank ---------------------------------------------------------------
 
-    [Fact]
-    public async Task Accepting_a_feed_row_on_its_own_day_keeps_the_stored_timestamps_and_captures_nothing()
+    /// <summary>
+    /// Accept from the editor, which sends both dates as the editor shows them: the
+    /// stored days, or null for a blank tax date. Neither writes, nothing is captured.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Accepting_a_feed_row_on_its_own_days_keeps_the_stored_dates_and_captures_nothing(bool withTaxDate)
     {
-        await using var feed = await FeedAsync();
+        await using var feed = await FeedAsync(withTaxDate);
         var before = await HeaderAsync(feed.Ledger.LedgerId);
-        // Premise: a feed row awaiting review whose timestamp is not midnight.
+        // Premise: a feed row awaiting review whose timestamps are not midnight, with
+        // a tax date on another day or none at all.
         Assert.True(before.NeedsReview);
         Assert.NotEqual(TimeSpan.Zero, before.PostedAt.ToUniversalTime().TimeOfDay);
+        if (withTaxDate)
+        {
+            Assert.NotNull(before.TransactedAt);
+            Assert.NotEqual(TimeSpan.Zero, before.TransactedAt!.Value.ToUniversalTime().TimeOfDay);
+        }
+        else
+        {
+            Assert.Null(before.TransactedAt);
+        }
 
-        var day = MidnightUtc(before.PostedAt);
         var response = await feed.Client.SendAsync(PatchJson(
             $"/api/ledgers/{feed.Ledger.LedgerId}/transactions/{before.Id}",
-            $$"""{"postedAt": "{{day}}", "transactedAt": "{{MidnightUtc(before.TransactedAt)}}", "approve": true}"""));
+            $$"""{"postedAt": {{Json(before.PostedAt)}}, "transactedAt": {{Json(before.TransactedAt)}}, "approve": true}"""));
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
 
         var after = await HeaderAsync(feed.Ledger.LedgerId, before.Id);
         Assert.False(after.NeedsReview);
         Assert.Equal(before.PostedAt.Ticks, after.PostedAt.Ticks);
-        Assert.Equal(before.TransactedAt.Ticks, after.TransactedAt.Ticks);
-        // An unchanged date is not an edit, so there is nothing to capture.
+        Assert.Equal(before.TransactedAt?.Ticks, after.TransactedAt?.Ticks);
+        // An unchanged date, or a null onto no tax date, is not an edit, so there is
+        // nothing to capture.
         Assert.Null(await OriginalAsync(before.Id));
     }
 
-    [Fact]
-    public async Task Saving_a_feed_row_with_the_editors_full_body_on_its_own_day_keeps_the_stored_timestamps()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Saving_a_feed_row_with_the_editors_full_body_on_its_own_days_keeps_the_stored_dates(bool withTaxDate)
     {
         // The editor sends every header field on every save. The payee it carries
         // captures originals (existence, not difference), and what is captured
-        // must show the date as unchanged.
-        await using var feed = await FeedAsync();
+        // must show the dates as unchanged, a not-entered tax date as NULL.
+        await using var feed = await FeedAsync(withTaxDate);
         var before = await HeaderAsync(feed.Ledger.LedgerId);
 
         var response = await feed.Client.SendAsync(PatchJson(
             $"/api/ledgers/{feed.Ledger.LedgerId}/transactions/{before.Id}",
             $$"""
             {"payee": "Corner Cafe", "checkNumber": null,
-             "postedAt": "{{MidnightUtc(before.PostedAt)}}", "transactedAt": "{{MidnightUtc(before.TransactedAt)}}",
+             "postedAt": {{Json(before.PostedAt)}}, "transactedAt": {{Json(before.TransactedAt)}},
              "approve": true}
             """));
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
 
         var after = await HeaderAsync(feed.Ledger.LedgerId, before.Id);
         Assert.Equal(before.PostedAt.Ticks, after.PostedAt.Ticks);
-        Assert.Equal(before.TransactedAt.Ticks, after.TransactedAt.Ticks);
+        Assert.Equal(before.TransactedAt?.Ticks, after.TransactedAt?.Ticks);
         var original = await OriginalAsync(before.Id);
         Assert.NotNull(original);
         Assert.Equal(after.PostedAt.Ticks, original!.Value.PostedAt.Ticks);
-        Assert.Equal(after.TransactedAt.Ticks, original.Value.TransactedAt.Ticks);
+        Assert.Equal(after.TransactedAt?.Ticks, original.Value.TransactedAt?.Ticks);
     }
 
-    [Fact]
-    public async Task Saving_a_feed_row_on_another_day_applies_the_request_and_captures_the_feed_date()
+    /// <summary>
+    /// The posted date moves; the tax date does not (ADR-0116). An entered one stays
+    /// put to the microsecond, and a not-entered one stays NULL, so the implied tax
+    /// date follows the new posted date by derivation, not by a write.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Moving_a_feed_rows_posted_date_leaves_its_tax_date_alone(bool withTaxDate)
     {
-        await using var feed = await FeedAsync();
+        await using var feed = await FeedAsync(withTaxDate);
         var before = await HeaderAsync(feed.Ledger.LedgerId);
 
         var moved = DateTime.SpecifyKind(before.PostedAt.ToUniversalTime().Date.AddDays(3), DateTimeKind.Utc);
         var response = await feed.Client.SendAsync(PatchJson(
             $"/api/ledgers/{feed.Ledger.LedgerId}/transactions/{before.Id}",
-            $$"""{"postedAt": "{{MidnightUtc(moved)}}", "approve": true}"""));
+            $$"""{"postedAt": "{{MidnightUtc(moved)}}", "transactedAt": {{Json(before.TransactedAt)}}, "approve": true}"""));
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
 
         var after = await HeaderAsync(feed.Ledger.LedgerId, before.Id);
         Assert.Equal(moved, after.PostedAt.ToUniversalTime());
+        Assert.Equal(before.TransactedAt?.Ticks, after.TransactedAt?.Ticks);
         var original = await OriginalAsync(before.Id);
         Assert.NotNull(original);
         Assert.Equal(before.PostedAt.Ticks, original!.Value.PostedAt.Ticks);
+        Assert.Equal(before.TransactedAt?.Ticks, original.Value.TransactedAt?.Ticks);
+    }
+
+    /// <summary>
+    /// A tax date typed on the posted day, onto a row with none, is an entry: stored
+    /// as sent (midnight of that day) and captured as an edit.
+    /// </summary>
+    [Fact]
+    public async Task A_tax_date_typed_on_the_posted_day_onto_a_row_with_none_is_entered()
+    {
+        await using var feed = await FeedAsync(withTaxDate: false);
+        var before = await HeaderAsync(feed.Ledger.LedgerId);
+        Assert.Null(before.TransactedAt);
+
+        var day = DateTime.SpecifyKind(before.PostedAt.ToUniversalTime().Date, DateTimeKind.Utc);
+        var response = await feed.Client.SendAsync(PatchJson(
+            $"/api/ledgers/{feed.Ledger.LedgerId}/transactions/{before.Id}",
+            $$"""{"postedAt": {{Json(before.PostedAt)}}, "transactedAt": {{Json(day)}}}"""));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        var after = await HeaderAsync(feed.Ledger.LedgerId, before.Id);
+        Assert.Equal(day, after.TransactedAt?.ToUniversalTime());
+        Assert.Equal(before.PostedAt.Ticks, after.PostedAt.Ticks);
+        var original = await OriginalAsync(before.Id);
+        Assert.NotNull(original);
+        Assert.Null(original!.Value.TransactedAt);
+    }
+
+    /// <summary>
+    /// Clearing a feed row's tax date is an edit: the canonical row becomes NULL (not
+    /// entered) and the feed's value is captured to the originals first.
+    /// </summary>
+    [Fact]
+    public async Task Clearing_a_feed_rows_tax_date_captures_the_feeds_value()
+    {
+        await using var feed = await FeedAsync(withTaxDate: true);
+        var before = await HeaderAsync(feed.Ledger.LedgerId);
+        Assert.NotNull(before.TransactedAt);
+
+        var response = await feed.Client.SendAsync(PatchJson(
+            $"/api/ledgers/{feed.Ledger.LedgerId}/transactions/{before.Id}",
+            """{"transactedAt": null}"""));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        var after = await HeaderAsync(feed.Ledger.LedgerId, before.Id);
+        Assert.Null(after.TransactedAt);
+        Assert.Equal(before.PostedAt.Ticks, after.PostedAt.Ticks);
+        var original = await OriginalAsync(before.Id);
+        Assert.NotNull(original);
+        Assert.Equal(before.TransactedAt!.Value.Ticks, original!.Value.TransactedAt?.Ticks);
     }
 
     // -- investment ---------------------------------------------------------
@@ -227,7 +309,15 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
         };
     }
 
-    private async Task<Event> EventAsync()
+    // A time of day with sub-second digits, at the column's microsecond scale.
+    private static readonly DateTime EventPostedAt =
+        new DateTime(2026, 5, 4, 14, 37, 21, DateTimeKind.Utc).AddTicks(1_234_560);
+
+    // A tax date on another day, also at a time of day.
+    private static readonly DateTime EventTaxDate =
+        new DateTime(2026, 4, 30, 9, 12, 5, DateTimeKind.Utc).AddTicks(6_543_210);
+
+    private async Task<Event> EventAsync(DateTime? transactedAt = null)
     {
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var brokerage = await ledger.AddInvestmentAccountAsync("brokerage");
@@ -235,14 +325,13 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
         var factory = new ApiFactory(Db).WithoutDevAuth();
         var client = await AuthedClientAsync(factory, ledger);
 
-        // A time of day with sub-second digits, at the column's microsecond scale.
-        var postedAt = new DateTime(2026, 5, 4, 14, 37, 21, DateTimeKind.Utc).AddTicks(1_234_560);
         var resp = await client.PostAsJsonAsync(
             $"/api/ledgers/{ledger.LedgerId}/investment-transactions",
             new CreateInvestmentTransactionRequest
             {
                 BrokerageAccountId = brokerage.Id,
-                PostedAt = postedAt,
+                PostedAt = EventPostedAt,
+                TransactedAt = transactedAt,
                 Action = "buy",
                 SecurityId = securityId,
                 Shares = 10m,
@@ -255,35 +344,52 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
         return new Event(ledger, factory, client, brokerage.Id, securityId, headerId);
     }
 
-    [Fact]
-    public async Task Saving_an_investment_event_on_its_own_day_keeps_the_stored_timestamps()
+    private static DateTime UtcDay(DateTime value) =>
+        DateTime.SpecifyKind(value.ToUniversalTime().Date, DateTimeKind.Utc);
+
+    /// <summary>
+    /// The wholesale PATCH carrying both dates as the editor shows them keeps both
+    /// stored timestamps: the tax date's own day keeps its time, and a null onto a
+    /// not-entered tax date keeps it NULL.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Saving_an_investment_event_on_its_own_days_keeps_the_stored_dates(bool withTaxDate)
     {
-        await using var ev = await EventAsync();
+        await using var ev = await EventAsync(withTaxDate ? EventTaxDate : null);
         var before = await HeaderAsync(ev.Ledger.LedgerId, ev.HeaderId);
         Assert.NotEqual(TimeSpan.Zero, before.PostedAt.ToUniversalTime().TimeOfDay);
+        Assert.Equal(withTaxDate, before.TransactedAt is not null);
 
-        var day = DateTime.SpecifyKind(before.PostedAt.ToUniversalTime().Date, DateTimeKind.Utc);
         var patch = await ev.Client.PatchAsJsonAsync(
             $"/api/ledgers/{ev.Ledger.LedgerId}/investment-transactions/{ev.HeaderId}",
-            ev.Buy(day, transactedAt: day));
+            ev.Buy(UtcDay(before.PostedAt), transactedAt: before.TransactedAt is { } t ? UtcDay(t) : null));
         Assert.True(patch.IsSuccessStatusCode, await patch.Content.ReadAsStringAsync());
 
         var after = await HeaderAsync(ev.Ledger.LedgerId, ev.HeaderId);
         Assert.Equal(before.PostedAt.Ticks, after.PostedAt.Ticks);
-        Assert.Equal(before.TransactedAt.Ticks, after.TransactedAt.Ticks);
+        Assert.Equal(before.TransactedAt?.Ticks, after.TransactedAt?.Ticks);
         // The investment PATCH replaces the whole event and captures on every
-        // save; what it captures must show the date as unchanged.
-        if (await OriginalAsync(ev.HeaderId) is { } original)
-            Assert.Equal(after.PostedAt.Ticks, original.PostedAt.Ticks);
+        // save; what it captures must show the dates as unchanged.
+        var original = await OriginalAsync(ev.HeaderId);
+        Assert.NotNull(original);
+        Assert.Equal(after.PostedAt.Ticks, original!.Value.PostedAt.Ticks);
+        Assert.Equal(after.TransactedAt?.Ticks, original.Value.TransactedAt?.Ticks);
     }
 
+    /// <summary>
+    /// Moving the posted date leaves a not-entered tax date NULL: the implied tax date
+    /// follows the posted date, and nothing writes the new posted date as a tax date.
+    /// </summary>
     [Fact]
     public async Task Saving_an_investment_event_on_another_day_applies_the_request()
     {
         await using var ev = await EventAsync();
         var before = await HeaderAsync(ev.Ledger.LedgerId, ev.HeaderId);
+        Assert.Null(before.TransactedAt);
 
-        var moved = DateTime.SpecifyKind(before.PostedAt.ToUniversalTime().Date.AddDays(-2), DateTimeKind.Utc);
+        var moved = UtcDay(before.PostedAt).AddDays(-2);
         var patch = await ev.Client.PatchAsJsonAsync(
             $"/api/ledgers/{ev.Ledger.LedgerId}/investment-transactions/{ev.HeaderId}",
             ev.Buy(moved));
@@ -291,10 +397,30 @@ public sealed class HeaderDateSameDayTests : DatabaseTest
 
         var after = await HeaderAsync(ev.Ledger.LedgerId, ev.HeaderId);
         Assert.Equal(moved, after.PostedAt.ToUniversalTime());
-        Assert.Equal(moved, after.TransactedAt.ToUniversalTime());
+        Assert.Null(after.TransactedAt);
         var original = await OriginalAsync(ev.HeaderId);
         Assert.NotNull(original);
         Assert.Equal(before.PostedAt.Ticks, original!.Value.PostedAt.Ticks);
+    }
+
+    /// <summary>A tax date typed on the posted day onto an event with none is an
+    /// entry, stored as sent.</summary>
+    [Fact]
+    public async Task A_tax_date_typed_on_the_posted_day_onto_an_investment_event_with_none_is_entered()
+    {
+        await using var ev = await EventAsync();
+        var before = await HeaderAsync(ev.Ledger.LedgerId, ev.HeaderId);
+        Assert.Null(before.TransactedAt);
+
+        var day = UtcDay(before.PostedAt);
+        var patch = await ev.Client.PatchAsJsonAsync(
+            $"/api/ledgers/{ev.Ledger.LedgerId}/investment-transactions/{ev.HeaderId}",
+            ev.Buy(day, transactedAt: day));
+        Assert.True(patch.IsSuccessStatusCode, await patch.Content.ReadAsStringAsync());
+
+        var after = await HeaderAsync(ev.Ledger.LedgerId, ev.HeaderId);
+        Assert.Equal(before.PostedAt.Ticks, after.PostedAt.Ticks);
+        Assert.Equal(day, after.TransactedAt?.ToUniversalTime());
     }
 
     // -- harness ------------------------------------------------------------

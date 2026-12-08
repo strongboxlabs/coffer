@@ -14,12 +14,15 @@ import type { RateUnavailable } from './conversion';
  * travels with it and is shown wherever the rate is.
  */
 export interface ReturnsResult {
-    scope: 'ledger' | 'account';
+    /** `accounts`: a group of the ledger's brokerages, in the reporting currency. */
+    scope: 'ledger' | 'account' | 'accounts';
     startDate: string;
     endDate: string;
     startValue: number | null;
     /** Cash plus securities at the window's end: the overview's investments value
-     *  when the window ends at the user's today. */
+     *  when the window ends at the user's today, but for a brokerage whose funded
+     *  opening balance is dated after today with no posting by today, which the
+     *  overview counts and endValue does not (ADR-0085, 2026-11-24 amendment). */
     endValue: number | null;
     netContributions: number | null;
     /**
@@ -52,6 +55,8 @@ export interface ReturnsResult {
  */
 export interface AllocationRow {
     bucket: string;
+    /** The security (Security grouping) or the brokerage (Account grouping); null otherwise. */
+    bucketId: string | null;
     marketValue: number | null;
     percent: number | null;
     currencyCode: string;

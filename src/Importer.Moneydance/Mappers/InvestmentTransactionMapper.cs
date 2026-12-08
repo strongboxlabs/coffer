@@ -935,7 +935,7 @@ public static class InvestmentTransactionMapper
 
     private static decimal ToShareQuantity(long minorShares, int shareDecimals)
     {
-        // 10^shareDecimals; bounded by the schema CHECK to [0,6] so a small loop is fine.
+        // 10^shareDecimals; bounded by the schema CHECK to [0,12] so a small loop is fine.
         long divisor = 1;
         for (var i = 0; i < shareDecimals; i++) divisor *= 10;
         return minorShares / (decimal)divisor;

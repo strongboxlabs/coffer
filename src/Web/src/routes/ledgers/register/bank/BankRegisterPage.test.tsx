@@ -14,6 +14,7 @@ import { BankRegisterPage } from './BankRegisterPage';
 import { NO_NOTES } from '@/lib/annotations/rowNotesFixture';
 import { ApiError } from '@/lib/api';
 import * as apiModule from '@/lib/api';
+import { formatLedgerDate } from '@/lib/dates';
 import type {
     AccountSummary,
     BankRow,
@@ -307,6 +308,37 @@ describe('BankRegisterPage', () => {
         // window: the rows in the DOM are a slice whose offset into the
         // account is not derivable here.
         expect(first!.closest('[role="grid"]')).toHaveAttribute('aria-rowcount', '-1');
+    });
+
+    it('shows an entered tax date on the posted day, and no line where none was entered', async () => {
+        // The row carries the tax date as entered. A same-day value was typed
+        // and shows; null is "not entered" and draws nothing. Each row is found
+        // by its own payee.
+        vi.spyOn(apiModule, 'fetchRegister').mockResolvedValue({
+            entries: [
+                entryOf(makeTxn({
+                    id: 't1', headerId: '00000000-0000-0000-0000-0000000000d1', payee: 'Entered Same Day',
+                    postedAt: '2026-05-01T12:00:00Z', transactedAt: '2026-05-01T12:00:00Z',
+                })),
+                entryOf(makeTxn({
+                    id: 't2', headerId: '00000000-0000-0000-0000-0000000000d2', payee: 'Never Entered',
+                    postedAt: '2026-05-03T12:00:00Z', transactedAt: null,
+                })),
+            ],
+            cursorForOlder: null,
+            cursorForNewer: null,
+        });
+        vi.spyOn(apiModule, 'fetchVisibleLedgers').mockResolvedValue([TEST_LEDGER]);
+        vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([TEST_ACCOUNT]);
+
+        renderRegister();
+
+        const entered = (await screen.findByText('Entered Same Day')).closest('[role="row"]') as HTMLElement;
+        const none = screen.getByText('Never Entered').closest('[role="row"]') as HTMLElement;
+        expect(within(entered).getByText(/^tax /)).toHaveTextContent(formatLedgerDate('2026-05-01T12:00:00Z'));
+        // Anchored on the row's own posted date, so the absence is of a rendered row's line.
+        expect(within(none).getByText(formatLedgerDate('2026-05-03T12:00:00Z'))).toBeInTheDocument();
+        expect(within(none).queryByText(/^tax /)).toBeNull();
     });
 
     it('renders the populated register without an idle row-count footer', async () => {
@@ -1311,8 +1343,8 @@ it('toggles the Scheduled filter', async () => {
         });
 
         it('filters by ACCOUNT, because that is the other side of these rows', async () => {
-            // The filter's `categoryId` has always meant "counterparty account
-            // id". On a money account's register the other side is a category;
+            // The filter's `categoryIds` have always meant "counterparty account
+            // ids". On a money account's register the other side is a category;
             // on a CATEGORY's register it is a money account. Offering
             // categories here filtered an axis these rows do not have — the
             // counterparty column reads "Checking", and nothing in the list
@@ -1322,14 +1354,13 @@ it('toggles the Scheduled filter', async () => {
 
             await userEvent.click(await screen.findByRole('button', { name: /^filter/i }));
 
-            const picker = await screen.findByRole('combobox', { name: /account/i });
-            expect(picker).toHaveAttribute('placeholder', 'Any account');
+            const picker = await screen.findByRole('searchbox', { name: 'Search accounts' });
+            expect(picker).toHaveAttribute('placeholder', 'Search accounts…');
 
             // Eligibility, not just the label: the money account is offered and
             // the categories are not.
-            await userEvent.type(picker, 'e');
-            const options = await screen.findAllByRole('option');
-            const labels = options.map((o) => o.textContent ?? '');
+            await userEvent.click(picker);
+            const labels = (await screen.findAllByRole('checkbox')).map((o) => o.getAttribute('aria-label') ?? '');
             expect(labels.some((t) => t.includes('Checking'))).toBe(true);
             expect(labels.some((t) => t.includes('Groceries'))).toBe(false);
         });
@@ -1341,11 +1372,11 @@ it('toggles the Scheduled filter', async () => {
 
             await userEvent.click(await screen.findByRole('button', { name: /^filter/i }));
 
-            const picker = await screen.findByRole('combobox', { name: /category/i });
-            expect(picker).toHaveAttribute('placeholder', 'Any category');
+            const picker = await screen.findByRole('searchbox', { name: 'Search categories' });
+            expect(picker).toHaveAttribute('placeholder', 'Search categories…');
 
-            await userEvent.type(picker, 'o');
-            const labels = (await screen.findAllByRole('option')).map((o) => o.textContent ?? '');
+            await userEvent.click(picker);
+            const labels = (await screen.findAllByRole('checkbox')).map((o) => o.getAttribute('aria-label') ?? '');
             expect(labels.some((t) => t.includes('Groceries'))).toBe(true);
             expect(labels.some((t) => t.includes('Checking'))).toBe(false);
         });

@@ -278,6 +278,13 @@ function Row(props: RowProps) {
  * hangs from — that row is a rollup. Fetched only while open: this component
  * does not mount otherwise, so a closed table costs nothing.
  *
+ * IN THE ROW'S SIGN. The lines are every posting the row's figure counts (the
+ * server drills into the summary the row comes from), each sent in the sign of the
+ * side the money moved in, a spend negative. Printed negated, a spend reads as the
+ * row does and a refund, or money moved out to another category, reads as the
+ * negative it is, so the lines add up to the row. A posting between two categories
+ * has no real account and so no clearing status; no line shows one.
+ *
  * Each line is named by its own leg and printed in its own currency, the paying
  * account's: a split's lines share their header and account, and a ledger's
  * accounts need not share a currency. The row's figure is in the reporting
@@ -364,9 +371,10 @@ function Transactions({
                             </span>
                         </span>
                     </td>
-                    {/* The Spent cell itself — aligned by construction. */}
+                    {/* The Spent cell itself — aligned by construction, and in the
+                        row's sign: the wire's is the side the money moved in. */}
                     <td className="px-3 py-0.5 text-right font-mono tabular-nums text-text-muted">
-                        {formatCurrency(Math.abs(l.amount), l.currencyCode)}
+                        {formatCurrency(-l.amount, l.currencyCode)}
                     </td>
                     <td colSpan={3} />
                 </tr>

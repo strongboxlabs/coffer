@@ -21,6 +21,7 @@ import { errorMessage } from '@/lib/errorMessage';
 import { buildAccountPathMap } from '@/lib/accountPath';
 
 import { canMergeAway, collectDescendantIds, eligibleMergeTarget } from './categoryTree';
+import type { CategoryMergeSummary } from './mergeSummary';
 
 /**
  * Full `Parent/Child` path for a category, for use in flat prose.
@@ -393,6 +394,8 @@ export interface CategoryMergeDialogProps {
     accounts: readonly AccountSummary[];
     onClose: () => void;
     onSaved: () => void;
+    /** What the merge did, for the panel's confirmation line. */
+    onMerged?: (summary: CategoryMergeSummary) => void;
 }
 
 /**
@@ -413,7 +416,7 @@ function rateRefusal(missing: RateUnavailable, ledgerId: string): ReactNode {
     );
 }
 
-export function CategoryMergeDialog({ ledgerId, node, accounts, onClose, onSaved }: CategoryMergeDialogProps) {
+export function CategoryMergeDialog({ ledgerId, node, accounts, onClose, onSaved, onMerged }: CategoryMergeDialogProps) {
     const categoryPath = useCategoryPath(accounts);
     const [targetId, setTargetId] = useState<string | null>(null);
     const [error, setError] = useState<ReactNode>(null);
@@ -432,7 +435,19 @@ export function CategoryMergeDialog({ ledgerId, node, accounts, onClose, onSaved
 
     const mergeMut = useMutation({
         mutationFn: () => mergeCategory(ledgerId, node.id, { targetId: targetId ?? '' }),
-        onSuccess: () => { onSaved(); onClose(); },
+        onSuccess: (response) => {
+            onMerged?.({
+                from: categoryPath(node.id, node.name),
+                into: target !== null ? categoryPath(target.id, target.name) : '',
+                transactionsMoved: response.transactionsMoved,
+                childrenReparented: response.childrenReparented,
+                // Counts only the reports this user can see; a member's private
+                // report is repointed too, and never named or counted.
+                savedReportsRepointed: response.savedReportsRepointed,
+            });
+            onSaved();
+            onClose();
+        },
         onError: (e) => setError(e instanceof ApiError && e.code === 'rate-unavailable' && e.rateUnavailable !== undefined
             ? rateRefusal(e.rateUnavailable, ledgerId)
             : errorMessage(e, 'Could not merge the category.')),

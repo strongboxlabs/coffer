@@ -60,6 +60,11 @@ const ROLES: ReadonlyMap<string, { role: Role; checks: number; reason: string }>
         checks: 1,
         reason: 'The payee and security suggestions: the first Escape closes the list and the edit stays open.',
     }],
+    ['components/ui/CheckList.tsx', {
+        role: 'list',
+        checks: 1,
+        reason: 'The report filters\' checkbox lists: the first Escape closes the list and the popover around it stays open.',
+    }],
     ['components/register/AccountCategoryPicker.tsx', {
         role: 'list',
         checks: 1,

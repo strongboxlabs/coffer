@@ -122,5 +122,35 @@ export function invalidateConvertedReads(
     void queryClient.invalidateQueries({ queryKey: ['fx-rates', ledgerId] });
     void queryClient.invalidateQueries({ queryKey: ['benchmarks', ledgerId] });
     void queryClient.invalidateQueries({ queryKey: ['report-summary', ledgerId] });
+    // A drill-down's and the Transactions report's lines carry converted amounts and totals.
+    void queryClient.invalidateQueries({ queryKey: ['report-lines', ledgerId] });
     void queryClient.invalidateQueries({ queryKey: ['returns-series', ledgerId] });
+    // ADR-0118's reports and their drills: each combined figure is converted (ADR-0114 D7).
+    // Written out key by key: HomeReadsRule.test.ts reads each refresh's key statically.
+    void queryClient.invalidateQueries({ queryKey: ['net-worth-report', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['balances-report', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['portfolio-report', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['portfolio-lots', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['allocation-report', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['allocation-holdings', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['gains-report', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['gain-sales', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['investment-income-report', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['investment-income-lines', ledgerId] });
+}
+
+/**
+ * The reads that count an account in net worth or leave it out (ADR-0118 D6), for a write
+ * of the "Count in net worth" setting: the Net worth and Account balances reports (and the
+ * balances a Net worth point opens), and the overview's net worth with the home screen's
+ * reads. The account editor's save calls it beside its register refresh, which reaches
+ * neither report.
+ */
+export function invalidateNetWorthReads(
+    queryClient: QueryClient,
+    ledgerId: string,
+): void {
+    void queryClient.invalidateQueries({ queryKey: ['net-worth-report', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['balances-report', ledgerId] });
+    invalidateHomeReads(queryClient, ledgerId);
 }

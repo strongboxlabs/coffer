@@ -4,6 +4,8 @@ import type {
     PatchInvestmentTransactionRequest,
 } from '@/lib/types';
 import { normalizeMemo, sameTagSet } from '@/lib/annotations/notes';
+import { seedTaxDate, taxDateToRequest } from '@/lib/taxDate';
+import { fromNumber, placesOf } from '@/lib/decimal';
 import { ACTION_LAYOUTS, SHARES_SIGN_RULE, type FieldKey } from './actionLayout';
 
 /**
@@ -18,10 +20,9 @@ export interface InvestmentTxnDraft {
     brokerageAccountId: string | null;
     postedAt: string;                   // ISO-8601 date input (yyyy-mm-dd)
     /**
-     * Tax / transaction date as a date-input value. Empty string means "no
-     * distinct tax date" — the payload builders send `postedAt` for it, never
-     * null. Same rule the bank editor follows, so there is ONE rule to remember
-     * across both editors.
+     * Tax date as a date-input value: the entered one, or '' for "not
+     * entered", which the payload builders send as null. Same rule the bank
+     * editor follows (lib/taxDate.ts), so there is ONE rule across both.
      */
     transactedAt: string;
     action: LedgerInvestmentAction | null;
@@ -30,6 +31,12 @@ export interface InvestmentTxnDraft {
     checkNumber: string;
     securityId: string | null;
     shares: number | null;
+    /**
+     * True while the count is one the editor worked out (amount ÷ price), not one
+     * typed: the save tells the server so, which then does not limit it to the
+     * security's share decimals. Absent: typed.
+     */
+    sharesDerived?: boolean;
     price: number | null;
     amount: number | null;
     categoryAccountId: string | null;
@@ -59,18 +66,13 @@ export interface InvestmentTxnDraft {
 }
 
 /**
- * Seeds the draft's tax-date field from a header. Blank when the tax date is the
- * posted day — that is the overwhelmingly common case since migration 189 made
- * `transacted_at` NOT NULL (equal to `posted_at` when there is no distinct tax
- * date), and showing it prefilled on every row would be noise.
+ * Seeds the draft's tax-date field from a header: the entered tax date, a value
+ * on the posted day included, or '' when none was entered. The PATCH replaces
+ * the whole record and sends '' as null, so a seed that blanked an entered
+ * value would make an untouched save clear it (lib/taxDate.ts).
  */
-export function seedTransactedAt(header: {
-    postedAt: string;
-    transactedAt?: string | null;
-}): string {
-    if (!header.transactedAt) return '';
-    const tax = header.transactedAt.slice(0, 10);
-    return tax === header.postedAt.slice(0, 10) ? '' : tax;
+export function seedTransactedAt(header: { transactedAt?: string | null }): string {
+    return seedTaxDate(header.transactedAt);
 }
 
 /**
@@ -134,6 +136,22 @@ export function validate(draft: InvestmentTxnDraft): ValidationErrors {
         errors.feeAmount = 'Fee amount must be positive.';
     }
     return errors;
+}
+
+/**
+ * Whether a typed share count has more decimal places than the security allows
+ * (its share_decimals). Counted on the exact decimal the number's shortest text
+ * names, so trailing zeros and float noise do not count: 0.1 is one place.
+ */
+export function exceedsSharePlaces(shares: number | null, allowed: number): boolean {
+    if (shares === null || !Number.isFinite(shares)) return false;
+    return placesOf(fromNumber(shares)) > allowed;
+}
+
+/** What follows the security's name in the refusal: its limit and where to change it. */
+export function sharePlacesRefusalTail(allowed: number): string {
+    return ` allows ${allowed} decimal ${allowed === 1 ? 'place' : 'places'} in shares. `
+        + "Change it on the security's page.";
 }
 
 function validateField(
@@ -210,17 +228,16 @@ export function draftToCreateRequest(
     return {
         brokerageAccountId: draft.brokerageAccountId,
         postedAt: new Date(draft.postedAt).toISOString(),
-        // Blank tax date sends the posted date. The investment PATCH is
-        // wholesale-replace, so OMITTING this field is not "leave it alone" — it
-        // clears the stored tax date. Always sending a value is what keeps an
-        // unrelated edit from destroying a tax date the user never touched.
-        transactedAt: new Date(draft.transactedAt || draft.postedAt).toISOString(),
+        // Blank is "not entered", sent as null and stored NULL. This body also
+        // serves a stored template edit and an investment Post or skip.
+        transactedAt: taxDateToRequest(draft.transactedAt),
         action: draft.action,
         payee: draft.payee || null,
         memo: normalizeMemo(draft.memo),
         checkNumber: draft.checkNumber || null,
         securityId: draft.securityId,
         shares: draft.shares,
+        ...(draft.sharesDerived ? { sharesDerived: true } : {}),
         price: draft.price,
         amount: draft.amount,
         categoryAccountId: draft.categoryAccountId,
@@ -287,16 +304,16 @@ export function draftToPatchRequest(
     return {
         brokerageAccountId: draft.brokerageAccountId,
         postedAt: new Date(draft.postedAt).toISOString(),
-        // Blank tax date sends the posted date. The investment PATCH is
-        // wholesale-replace, so OMITTING this field is not "leave it alone" — it
-        // clears the stored tax date. Always sending a value is what keeps an
-        // unrelated edit from destroying a tax date the user never touched.
-        transactedAt: new Date(draft.transactedAt || draft.postedAt).toISOString(),
+        // Wholesale replace: null stores "not entered", a value is stored as
+        // entered. An entered tax date survives an unrelated edit because the
+        // seed carries it into the draft unchanged, same-day included.
+        transactedAt: taxDateToRequest(draft.transactedAt),
         action: draft.action,
         payee: draft.payee || null,
         checkNumber: draft.checkNumber || null,
         securityId: draft.securityId,
         shares: draft.shares,
+        ...(draft.sharesDerived ? { sharesDerived: true } : {}),
         price: draft.price,
         amount: draft.amount,
         categoryAccountId: draft.categoryAccountId,

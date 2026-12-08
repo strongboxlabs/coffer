@@ -76,6 +76,9 @@ public sealed class OversoldPositionReportTests : DatabaseTest
             var cookie = await ledger.IssueSessionCookieAsync();
             using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
             client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
+            // The host's first scheduler tick checks this ledger. Done before the trades, its
+            // verdict is of the ledger before the position was short, whatever the timing.
+            await factory.WaitForBootPassAsync();
             var buy = await TradeAsync(client, s, "buy", 10m, Day(1, 10));
             await TradeAsync(client, s, "sell", -10m, Day(2, 1));
             if (boughtBackAfter) await TradeAsync(client, s, "buy", 2m, Day(3, 1));
@@ -151,8 +154,8 @@ public sealed class OversoldPositionReportTests : DatabaseTest
                 NullLogger<NotificationPublisher>.Instance, TimeProvider.System),
             NullLogger<ConsistencyMonitor>.Instance, TimeProvider.System);
         // The API the position was made through runs the scheduler, which checked this
-        // ledger as it started, before the position was short. Forget that check, or
-        // the monitor's twelve-hour gate skips the ledger.
+        // ledger as it started, before the position was short (ShortPositionAsync waits for
+        // that check). Forget it, or the monitor's twelve-hour gate skips the ledger.
         await using (var reset = Db.NewDbContext())
             await reset.LedgerConsistencyStates.Where(r => r.LedgerId == s.Ledger.LedgerId).ExecuteDeleteAsync();
 

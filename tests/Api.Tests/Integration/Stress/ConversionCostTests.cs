@@ -106,8 +106,8 @@ public sealed class ConversionCostTests : DatabaseTest
         var reads = new List<(string Name, string Url)>
         {
             ("overview", $"/api/ledgers/{id}/overview?today={today}"),
-            ("net-worth-history.month", $"/api/ledgers/{id}/reports/net-worth-history?interval=Month&from={from}&to={today}T23:59:59Z&today={today}"),
-            ("net-worth-history.13", $"/api/ledgers/{id}/reports/net-worth-history?interval=Month&from=2025-06-01T00:00:00Z&to=2026-06-30T00:00:00Z&today={today}"),
+            ("net-worth-history.month", $"/api/ledgers/{id}/reports/net-worth-history?dateMode=Static&bucket=Month&from={from}&to={today}T23:59:59Z&today={today}"),
+            ("net-worth-history.13", $"/api/ledgers/{id}/reports/net-worth-history?dateMode=Static&bucket=Month&from=2025-06-01T00:00:00Z&to=2026-06-30T00:00:00Z&today={today}"),
             ("register.category", $"/api/ledgers/{id}/transactions?account_id={busyCategory}&limit=100"),
         };
         if (foreignCategory != busyCategory)
