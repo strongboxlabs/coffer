@@ -59,4 +59,12 @@ internal sealed class SecurityRow
     public int ShareDecimals { get; set; }
     public string? ExternalId { get; init; }
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>Migration 317 (ADR-0126): the security's edit version. 1 when created; plus 1
+    /// per write an editor could have loaded the row for, inside the ledger write lock, through
+    /// <see cref="BumpVersion"/>. Not an EF concurrency token.</summary>
+    public long Version { get; private set; } = 1;
+
+    /// <summary>Count one write to this security (ADR-0126).</summary>
+    internal void BumpVersion() => Version += 1;
 }

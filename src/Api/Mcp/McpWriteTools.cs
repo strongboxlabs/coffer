@@ -4,6 +4,7 @@ using System.Reflection;
 using ModelContextProtocol.Server;
 
 using Coffer.Api.Contracts;
+using Coffer.Api.Db;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Ingest.Csv;
 using Coffer.Api.Quotes.MarketSeries;
@@ -47,6 +48,27 @@ public sealed class McpWriteTools
             .Select(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name)
             .OfType<string>()
             .ToHashSet();
+
+    private const string VersionsParameterDescription =
+        "Optional row versions the caller read (ADR-0125), parallel to the transaction id list: " +
+        "versions[i] is the version of the i-th id. A transaction whose current version differs is " +
+        "refused with transaction-version-conflict and nothing is written. Omit to write unconditionally.";
+
+    /// <summary>
+    /// The stamp for an MCP transaction write (ADR-0125): always a user write (it bumps), and it
+    /// checks the versions the caller passed, parallel to <paramref name="ids"/>. A length mismatch is
+    /// refused rather than guessed at.
+    /// </summary>
+    private static BatchStamp VersionStamp(IReadOnlyList<Guid> ids, long[]? versions)
+    {
+        if (versions is null || versions.Length == 0) return BatchStamp.User(null);
+        if (versions.Length != ids.Count)
+            throw new McpRefusalException(
+                $"versions must have one entry per transaction id ({ids.Count}); got {versions.Length}.");
+        var expected = new Dictionary<Guid, long>();
+        for (var i = 0; i < ids.Count; i++) expected[ids[i]] = versions[i];
+        return BatchStamp.User(expected);
+    }
 
     [McpServerTool(Name = "save_csv_mapping"), Description(
         "Create or replace a delimited-import mapping document (ADR-0031 Phase 5). " +
@@ -145,6 +167,7 @@ public sealed class McpWriteTools
         string? taxStatus,
         [Description("Preview only — report before/after without persisting.")]
         bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -167,7 +190,7 @@ public sealed class McpWriteTools
         var result = await accounts.UpdateAsync(
             ledgerId, accountId,
             new UpdateAccountRequest { TaxStatus = taxStatus ?? "" },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, McpEntityVersions.Stamp(versions, "account")).ConfigureAwait(false);
 
         return result == AccountsRepository.UpdateAccountResult.Ok
             ? new McpWriteResult(accountId, true, before.TaxStatus, taxStatus, null)
@@ -193,6 +216,7 @@ public sealed class McpWriteTools
         [Description("true counts the account in net worth; false leaves it out.")] bool countsInNetWorth,
         [Description("Preview only — report before/after without persisting.")]
         bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -214,7 +238,7 @@ public sealed class McpWriteTools
         var result = await accounts.UpdateAsync(
             ledgerId, accountId,
             new UpdateAccountRequest { CountsInNetWorth = countsInNetWorth },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, McpEntityVersions.Stamp(versions, "account")).ConfigureAwait(false);
 
         return result == AccountsRepository.UpdateAccountResult.Ok
             ? new McpWriteResult(accountId, true, Text(before.CountsInNetWorth), Text(countsInNetWorth), null)
@@ -257,9 +281,11 @@ public sealed class McpWriteTools
         bool overwrite = false,
         [Description("Preview only — report before/after without persisting.")]
         bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        var stamp = McpEntityVersions.Stamp(versions, "security");
 
         var before = await securities.GetByIdAsync(ledgerId, securityId, today: null, cancellationToken)
             .ConfigureAwait(false);
@@ -308,7 +334,7 @@ public sealed class McpWriteTools
             return new McpWriteResult(securityId, true, beforeStr, afterStr, null);
         }
 
-        var result = await securities.PatchAsync(ledgerId, securityId, patch, cancellationToken)
+        var result = await securities.PatchAsync(ledgerId, securityId, patch, cancellationToken, stamp.Expected)
             .ConfigureAwait(false);
         if (result != SecuritiesRepository.PatchResult.Ok)
             return McpWriteResult.Fail(securityId, result.ToString());
@@ -348,11 +374,15 @@ public sealed class McpWriteTools
         [Description("Source category id (GUID) — merged away (deactivated).")] Guid sourceId,
         [Description("Target category id (GUID) — keeps everything.")] Guid targetId,
         [Description("Preview only — report counts without writing.")] bool dryRun = false,
+        [Description("Optional: the SOURCE category's version as read (one entry); the target is bumped, " +
+            "never checked. A source whose current version differs is refused and nothing is written. " +
+            "Omit to merge unconditionally.")] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
 
-        var r = await accounts.MergeCategoryAsync(ledgerId, sourceId, targetId, dryRun, cancellationToken)
+        var r = await accounts.MergeCategoryAsync(ledgerId, sourceId, targetId, dryRun, cancellationToken,
+                McpEntityVersions.Stamp(versions, "category"))
             .ConfigureAwait(false);
         if (r.Result == AccountsRepository.MergeCategoryResult.RateUnavailable && r.MissingRate is { } missing)
             return McpWriteResult.Fail(sourceId,
@@ -382,11 +412,13 @@ public sealed class McpWriteTools
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
         [Description("Category id (GUID) to delete.")] Guid categoryId,
         [Description("Preview only — report deletability without writing.")] bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
 
-        var r = await accounts.DeleteCategoryAsync(ledgerId, categoryId, dryRun, cancellationToken)
+        var r = await accounts.DeleteCategoryAsync(ledgerId, categoryId, dryRun, cancellationToken,
+                McpEntityVersions.Stamp(versions, "category"))
             .ConfigureAwait(false);
         if (r.Result == AccountsRepository.DeleteCategoryResult.InUse)
             return McpWriteResult.Fail(categoryId,
@@ -423,6 +455,7 @@ public sealed class McpWriteTools
         [Description("Transaction (header) ids to recategorize - one or many.")] Guid[] headerIds,
         [Description("New category id (GUID) from list_accounts.")] Guid categoryId,
         [Description("Preview only - report the split without persisting.")] bool dryRun = false,
+        [Description(VersionsParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -431,7 +464,8 @@ public sealed class McpWriteTools
             return McpBulkRecategorizeResult.Fail("no-transactions");
 
         var r = await transactions
-            .BulkRecategorizeAsync(ledgerId, headerIds, categoryId, dryRun, cancellationToken)
+            .BulkRecategorizeAsync(ledgerId, headerIds, categoryId, dryRun, cancellationToken,
+                VersionStamp(headerIds, versions))
             .ConfigureAwait(false);
 
         return r.Result switch
@@ -474,6 +508,7 @@ public sealed class McpWriteTools
         Guid fromCategoryId,
         [Description("New category id (GUID from list_accounts).")] Guid toCategoryId,
         [Description("Preview only — report the tally without persisting.")] bool dryRun = false,
+        [Description(VersionsParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -483,7 +518,8 @@ public sealed class McpWriteTools
 
         var r = await transactions
             .BulkRecategorizeSplitPostingsAsync(
-                ledgerId, headerIds, fromCategoryId, toCategoryId, dryRun, cancellationToken)
+                ledgerId, headerIds, fromCategoryId, toCategoryId, dryRun, cancellationToken,
+                VersionStamp(headerIds, versions))
             .ConfigureAwait(false);
 
         return r.Result switch
@@ -547,6 +583,7 @@ public sealed class McpWriteTools
         [Description("Category id (GUID).")] Guid categoryId,
         [Description("New name.")] string name,
         [Description("Preview only.")] bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -557,7 +594,8 @@ public sealed class McpWriteTools
         if (dryRun) return new McpWriteResult(categoryId, true, before.Name, name, null);
 
         var result = await accounts.UpdateAsync(
-            ledgerId, categoryId, new UpdateAccountRequest { Name = name }, cancellationToken)
+            ledgerId, categoryId, new UpdateAccountRequest { Name = name }, cancellationToken,
+            McpEntityVersions.Stamp(versions, "category"))
             .ConfigureAwait(false);
         return result == AccountsRepository.UpdateAccountResult.Ok
             ? new McpWriteResult(categoryId, true, before.Name, name, null)
@@ -579,9 +617,11 @@ public sealed class McpWriteTools
         [Description("CUSIP; \"\" clears.")] string? cusip = null,
         [Description("Display name (non-empty).")] string? name = null,
         [Description("Preview only.")] bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        var stamp = McpEntityVersions.Stamp(versions, "security");
 
         var before = await securities.GetByIdAsync(ledgerId, securityId, today: null, cancellationToken).ConfigureAwait(false);
         if (before is null) return McpWriteResult.Fail(securityId, "security-not-in-ledger");
@@ -601,7 +641,7 @@ public sealed class McpWriteTools
         }
 
         var result = await securities.PatchAsync(ledgerId, securityId,
-            new PatchSecurityRequest { Ticker = ticker, Cusip = cusip, Name = name }, cancellationToken)
+            new PatchSecurityRequest { Ticker = ticker, Cusip = cusip, Name = name }, cancellationToken, stamp.Expected)
             .ConfigureAwait(false);
         if (result != SecuritiesRepository.PatchResult.Ok)
             return McpWriteResult.Fail(securityId, result.ToString());
@@ -636,11 +676,17 @@ public sealed class McpWriteTools
         [Description("The sell/sellx header id (GUID).")] Guid sellHeaderId,
         [Description("The buy/buyx header ids (GUIDs): one, or the several buys whose shares add up to the sale's.")] Guid[] buyHeaderIds,
         [Description("Preview only: the real write, rolled back.")] bool dryRun = false,
+        [Description("Optional row versions the caller read, in the order sellHeaderId then buyHeaderIds " +
+            "(one per id). A transaction whose current version differs is refused and nothing is written. " +
+            "Omit to convert unconditionally.")] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        var ids = new List<Guid>(1 + (buyHeaderIds?.Length ?? 0)) { sellHeaderId };
+        if (buyHeaderIds is not null) ids.AddRange(buyHeaderIds);
         return await investments
-            .ConvertInKindTransferAsync(ledgerId, sellHeaderId, buyHeaderIds, dryRun, cancellationToken)
+            .ConvertInKindTransferAsync(ledgerId, sellHeaderId, buyHeaderIds!, dryRun, cancellationToken,
+                VersionStamp(ids, versions))
             .ConfigureAwait(false);
     }
 
@@ -657,12 +703,14 @@ public sealed class McpWriteTools
         [Description("New parent category id (GUID); omit / null to move to the root.")]
         Guid? parentId = null,
         [Description("Preview only.")] bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
 
         var r = await accounts
-            .ReparentCategoryAsync(ledgerId, categoryId, parentId, dryRun, cancellationToken)
+            .ReparentCategoryAsync(ledgerId, categoryId, parentId, dryRun, cancellationToken,
+                McpEntityVersions.Stamp(versions, "category"))
             .ConfigureAwait(false);
         return r is AccountsRepository.ReparentCategoryResult.Ok
                   or AccountsRepository.ReparentCategoryResult.SameParent
@@ -688,9 +736,11 @@ public sealed class McpWriteTools
         [Description("The look-through sleeves; replaces the whole set. Empty list clears.")]
         SecurityComponentDto[] sleeves,
         [Description("Preview only — report before/after without writing.")] bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        var stamp = McpEntityVersions.Stamp(versions, "security");
 
         var before = await securities.GetComponentsAsync(ledgerId, securityId, cancellationToken)
             .ConfigureAwait(false);
@@ -703,7 +753,7 @@ public sealed class McpWriteTools
         var afterStr = Fmt(sleeves);
         if (dryRun) return new McpWriteResult(securityId, true, beforeStr, afterStr, null);
 
-        var result = await securities.ReplaceComponentsAsync(ledgerId, securityId, sleeves, cancellationToken)
+        var result = await securities.ReplaceComponentsAsync(ledgerId, securityId, sleeves, cancellationToken, stamp.Expected)
             .ConfigureAwait(false);
         return result == SecuritiesRepository.ComponentsResult.Ok
             ? new McpWriteResult(securityId, true, beforeStr, afterStr, null)
@@ -727,15 +777,21 @@ public sealed class McpWriteTools
         [Description("Source (duplicate) security id (GUID) — merged away (deactivated).")] Guid sourceId,
         [Description("Target (keeper) security id (GUID).")] Guid targetId,
         [Description("Preview only — report counts without writing.")] bool dryRun = false,
+        [Description("Optional versions the caller read, [source version, target version] (ADR-0126); a " +
+            "security whose current version differs is refused and nothing is moved. Omit to merge " +
+            "unconditionally; the merge bumps both.")] long[]? versions = null,
         MarketSeriesWriteTrigger? starts = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        if (versions is { Length: > 0 } && versions.Length != 2)
+            throw new McpRefusalException($"versions must be [source, target] (2); got {versions.Length}.");
 
         // ADR-0114 D11: the target takes the source's positions, so the target's price
         // currencies meet accounts they did not, which can add a position pair.
         var needed = dryRun || starts is null ? null : await starts.ReadAsync(ledgerId, cancellationToken).ConfigureAwait(false);
-        var r = await securities.MergeSecuritiesAsync(ledgerId, sourceId, targetId, dryRun, cancellationToken)
+        var r = await securities.MergeSecuritiesAsync(ledgerId, sourceId, targetId, dryRun, cancellationToken,
+                versions is { Length: 2 } ? versions[0] : null, versions is { Length: 2 } ? versions[1] : null)
             .ConfigureAwait(false);
         if (r.Result != SecuritiesRepository.MergeSecuritiesResult.Ok)
             return McpWriteResult.Fail(sourceId, r.Result.ToString());
@@ -772,6 +828,7 @@ public sealed class McpWriteTools
         [Description("The register account (GUID) the tags are written from.")] Guid accountId,
         [Description("The complete tag set to assign to each transaction; [] clears it.")] string[] tags,
         [Description("Preview only — report where the tags would land without writing.")] bool dryRun = false,
+        [Description(VersionsParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -782,7 +839,8 @@ public sealed class McpWriteTools
             return McpSetTransactionTagsResult.Fail($"{SetTransactionTagsContract.AccountIdParameter}-required");
 
         var outcome = await transactions
-            .SetTransactionTagsAsync(ledgerId, transactionIds, accountId, tags ?? Array.Empty<string>(), dryRun, cancellationToken)
+            .SetTransactionTagsAsync(ledgerId, transactionIds, accountId, tags ?? Array.Empty<string>(), dryRun, cancellationToken,
+                VersionStamp(transactionIds, versions))
             .ConfigureAwait(false);
 
         if (outcome.Result == TransactionsRepository.SetTagsResult.HeadersNotInLedger)
@@ -820,6 +878,7 @@ public sealed class McpWriteTools
         [Description("New name; null leaves the name unchanged (recolor-only).")] string? newName = null,
         [Description("New color as hex (e.g. #3b82f6); null leaves the color unchanged.")] string? newColor = null,
         [Description("Preview only - report before/after without persisting.")] bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -839,12 +898,64 @@ public sealed class McpWriteTools
         var after = Fmt(name ?? current.Name, color ?? current.Color);
         if (dryRun) return new McpWriteResult(tagId, true, before, after, null);
 
-        var result = await tags.PatchAsync(ledgerId, tagId, name, color, cancellationToken).ConfigureAwait(false);
+        var result = await tags.PatchAsync(ledgerId, tagId, name, color, cancellationToken,
+            McpEntityVersions.Stamp(versions, "tag")).ConfigureAwait(false);
         return result switch
         {
             TagsRepository.PatchTagResult.Ok => new McpWriteResult(tagId, true, before, after, null),
             TagsRepository.PatchTagResult.NameExists => McpWriteResult.Fail(tagId, "name-exists (use merge_tags)"),
             _ => McpWriteResult.Fail(tagId, result.ToString()),
+        };
+    }
+
+    [McpServerTool(Name = "create_tag"), Description(
+        "Create ONE new tag on its own (Tags v1), before any transaction carries it - the " +
+        "tag dictionary's counterpart to create_category. The name is trimmed, at most " +
+        "the tag-name cap in characters, and unique per ledger ignoring case; a name another " +
+        "tag already has is rejected (name-exists) - the existing tag is the one to use. " +
+        "color is optional hex like #3b82f6. Returns the new tag's id. dryRun=true " +
+        "validates and previews without creating. Attach it with set_transaction_tags.")]
+    public static async Task<McpWriteResult> CreateTag(
+        McpWriteGuard guard,
+        TagsRepository tags,
+        [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
+        [Description("Tag name.")] string name,
+        [Description("Optional color as hex (e.g. #3b82f6); omit for none.")] string? color = null,
+        [Description("Preview only - validate and report without creating.")] bool dryRun = false,
+        CancellationToken cancellationToken = default)
+    {
+        guard.EnsureWritable();
+
+        var trimmed = (name ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return McpWriteResult.Fail(Guid.Empty, "name-empty");
+        if (trimmed.Length > Coffer.Importer.Moneydance.Mappers.TagName.MaxLength)
+            return McpWriteResult.Fail(Guid.Empty, "name-too-long");
+
+        string? normalized = null;
+        if (!string.IsNullOrWhiteSpace(color))
+        {
+            normalized = Coffer.Api.Endpoints.TagsEndpoints.NormalizeColor(color);
+            if (normalized is null) return McpWriteResult.Fail(Guid.Empty, "color-invalid (use #rrggbb)");
+        }
+
+        var summary = $"tag '{trimmed}'" + (normalized is null ? "" : $" [{normalized}]");
+        if (dryRun)
+        {
+            var taken = (await tags.ListWithUsageAsync(ledgerId, cancellationToken).ConfigureAwait(false))
+                .Any(t => string.Equals(t.Name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
+            return taken
+                ? McpWriteResult.Fail(Guid.Empty, "name-exists (use the existing tag)")
+                : new McpWriteResult(Guid.Empty, true, null, $"would create {summary}", null);
+        }
+
+        var outcome = await tags.CreateAsync(ledgerId, trimmed, normalized, cancellationToken).ConfigureAwait(false);
+        return outcome.Result switch
+        {
+            TagsRepository.CreateTagResult.Ok when outcome.Tag is { } tag =>
+                new McpWriteResult(tag.Id, true, null, $"created {summary}", null),
+            TagsRepository.CreateTagResult.NameExists =>
+                McpWriteResult.Fail(Guid.Empty, "name-exists (use the existing tag)"),
+            _ => McpWriteResult.Fail(Guid.Empty, outcome.Result.ToString()),
         };
     }
 
@@ -864,6 +975,9 @@ public sealed class McpWriteTools
         [Description("Source tag id (GUID) - merged away (deleted).")] Guid sourceTagId,
         [Description("Target tag id (GUID) - keeps everything.")] Guid intoTagId,
         [Description("Preview only - report source usage without writing.")] bool dryRun = false,
+        [Description("Optional: the SOURCE tag's version as read (one entry); the target is bumped, " +
+            "never checked. A source whose current version differs is refused and nothing is written. " +
+            "Omit to merge unconditionally.")] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -880,7 +994,8 @@ public sealed class McpWriteTools
         if (dryRun)
             return new McpWriteResult(sourceTagId, true, before, $"would merge into '{target.Name}'", null);
 
-        var outcome = await tags.MergeAsync(ledgerId, sourceTagId, intoTagId, cancellationToken).ConfigureAwait(false);
+        var outcome = await tags.MergeAsync(ledgerId, sourceTagId, intoTagId, cancellationToken,
+            McpEntityVersions.Stamp(versions, "tag")).ConfigureAwait(false);
         return outcome.Result == TagsRepository.MergeTagResult.Ok
             ? new McpWriteResult(sourceTagId, true, before,
                 $"merged into '{target.Name}'; {outcome.TransactionsRepointed} repointed, "
@@ -901,6 +1016,7 @@ public sealed class McpWriteTools
         [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
         [Description("Tag id (GUID) from list_tags.")] Guid tagId,
         [Description("Preview only - report the tag + affected count without deleting.")] bool dryRun = false,
+        [Description(McpEntityVersions.ParameterDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
@@ -912,7 +1028,8 @@ public sealed class McpWriteTools
         var before = $"'{current.Name}' ({current.UsageCount} assignments)";
         if (dryRun) return new McpWriteResult(tagId, true, before, "would delete", null);
 
-        var result = await tags.DeleteAsync(ledgerId, tagId, cancellationToken).ConfigureAwait(false);
+        var result = await tags.DeleteAsync(ledgerId, tagId, cancellationToken,
+            McpEntityVersions.Stamp(versions, "tag")).ConfigureAwait(false);
         return result == TagsRepository.DeleteTagResult.Ok
             ? new McpWriteResult(tagId, true, before, "deleted", null)
             : McpWriteResult.Fail(tagId, result.ToString());
@@ -975,10 +1092,12 @@ public sealed class McpWriteTools
         [Description("Intraday low (optional).")] decimal? low = null,
         [Description("Volume (optional).")] long? volume = null,
         [Description("Preview only - report without writing.")] bool dryRun = false,
+        [Description(PriceVersionsDescription)] long[]? versions = null,
         MarketSeriesWriteTrigger? starts = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        var stamp = McpEntityVersions.Stamp(versions, "security");
 
         var priceDate = DateOnly.FromDateTime(date);
         if (dryRun)
@@ -1009,7 +1128,7 @@ public sealed class McpWriteTools
             High = high,
             Low = low,
             Volume = volume,
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken, stamp.Expected).ConfigureAwait(false);
         if (outcome.Kind == SecuritiesRepository.AddPriceResult.Ok && before is not null)
             await starts!.StartIfWidenedAsync(ledgerId, before, cancellationToken).ConfigureAwait(false);
 
@@ -1050,12 +1169,14 @@ public sealed class McpWriteTools
         [Description("New volume; null leaves it.")] long? volume = null,
         [Description("New date, e.g. 2026-07-21; null leaves it.")] DateTime? date = null,
         [Description("Preview only: runs the write's checks, reports before and after, writes nothing.")] bool dryRun = false,
+        [Description(PriceVersionsDescription)] long[]? versions = null,
         MarketSeriesWriteTrigger? starts = null,
         CancellationToken cancellationToken = default,
         [Description("New ISO 4217 currency of the price (e.g. USD); null leaves it.")] string? currency = null,
         [Description("Fields to blank: any of \"high\", \"low\", \"volume\".")] IReadOnlyList<string>? clear = null)
     {
         guard.EnsureWritable();
+        var stamp = McpEntityVersions.Stamp(versions, "security");
 
         if (!TryParsePriceClear(clear, out var cleared))
             return McpWriteResult.Fail(priceId, "clear-field-invalid");
@@ -1077,7 +1198,7 @@ public sealed class McpWriteTools
             Volume = volume,
             CurrencyCode = currency,
             PriceDate = date is { } d ? DateOnly.FromDateTime(d) : null,
-        }, cleared, dryRun, cancellationToken).ConfigureAwait(false);
+        }, cleared, dryRun, cancellationToken, stamp.Expected).ConfigureAwait(false);
         if (outcome.Kind != SecuritiesRepository.PatchPriceResult.Ok)
             return McpWriteResult.Fail(priceId, UpdatePriceFailureCode(outcome.Kind));
         if (before is not null)
@@ -1130,16 +1251,18 @@ public sealed class McpWriteTools
         [Description("Security id (GUID) from list_securities.")] Guid securityId,
         [Description("Price point id (GUID) from price_history.")] Guid priceId,
         [Description("Preview only: reports the row it would delete, writes nothing.")] bool dryRun = false,
+        [Description(PriceVersionsDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        var stamp = McpEntityVersions.Stamp(versions, "security");
 
         var row = await securities.GetPriceSnapshotAsync(ledgerId, securityId, priceId, cancellationToken).ConfigureAwait(false);
         if (row is null)
             return McpWriteResult.Fail(priceId, SecuritiesRepository.DeletePriceResult.NotInSecurity.ToString());
         if (dryRun) return new McpWriteResult(priceId, true, FmtPrice(row), "would delete", null);
 
-        var result = await securities.DeletePriceAsync(ledgerId, securityId, priceId, cancellationToken).ConfigureAwait(false);
+        var result = await securities.DeletePriceAsync(ledgerId, securityId, priceId, cancellationToken, stamp.Expected).ConfigureAwait(false);
         return result == SecuritiesRepository.DeletePriceResult.Ok
             ? new McpWriteResult(priceId, true, FmtPrice(row), "deleted", null)
             : McpWriteResult.Fail(priceId, result.ToString());
@@ -1165,22 +1288,31 @@ public sealed class McpWriteTools
         [Description("Exclusive end date; omit for no upper bound.")] DateTime? toDate = null,
         [Description("Only prices from this source: manual, fetch, trade, simplefin or import.")] string? source = null,
         [Description("Preview only (default true): list what would go, delete nothing.")] bool dryRun = true,
+        [Description(PriceVersionsDescription)] long[]? versions = null,
         CancellationToken cancellationToken = default)
     {
         guard.EnsureWritable();
+        var stamp = McpEntityVersions.Stamp(versions, "security");
 
         var outcome = await securities.DeletePricesAsync(
             ledgerId, securityId,
             fromDate is { } f ? DateOnly.FromDateTime(f) : null,
             toDate is { } t ? DateOnly.FromDateTime(t) : null,
             string.IsNullOrWhiteSpace(source) ? null : source.Trim().ToLowerInvariant(),
-            dryRun, cancellationToken).ConfigureAwait(false);
+            dryRun, cancellationToken, stamp.Expected).ConfigureAwait(false);
         return new McpDeletePricesResult(
             outcome.Error is null, dryRun, outcome.Rows.Count, outcome.Deleted,
             outcome.Rows.Select(r => new McpDeletedPrice(
                 r.Id, r.PriceDate, r.Price, r.CurrencyCode, r.Source, r.TradeBacked)).ToList(),
             outcome.Error);
     }
+
+    /// <summary>The <c>versions</c> parameter of the price tools: one entry, the SECURITY's version
+    /// (a price change bumps the security, ADR-0126).</summary>
+    private const string PriceVersionsDescription =
+        "Optional [security version] the caller read (ADR-0126): a price write checks and bumps its " +
+        "security's version, as list_securities / the security read returns it. A differing " +
+        "version is refused and nothing is written. Omit to write unconditionally.";
 
     private static string FmtSecurity(SecurityDetailDto s) =>
         $"ticker={s.Ticker ?? "-"} cusip={s.Cusip ?? "-"} name={s.Name}";

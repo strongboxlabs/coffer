@@ -28,6 +28,9 @@ internal enum BalanceWriter
     BulkMove,
     ReconStatusSet,
     BulkReconStatus,
+    /// <summary>The register's bulk edit of a payee, memo, date, tags or category: each
+    /// row goes through the single-row writer, inside one transaction and one guard.</summary>
+    BulkEdit,
     PromoteOnClear,
     StrayReconRepair,
     /// <summary>The trade-commission switch on a brokerage: no leg moves, but every lot bought

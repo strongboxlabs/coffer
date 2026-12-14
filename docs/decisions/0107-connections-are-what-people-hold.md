@@ -1,6 +1,6 @@
 # 0107 — Connections are what people hold; registrations are what they connect through
 
-* Status: Accepted (amends 0063, 0081 D5, 0105; supersedes [0093](0093-mcp-connection-identity.md) D3)
+* Status: Accepted (amends 0063, 0081 D5, 0105; supersedes [0093](0093-mcp-connection-identity.md) D3); D1 amended by [0113](0113-a-connection-sits-under-its-app.md) D1
 * Date: 2026-10-24
 * Related: [0063](0063-mcp-server.md) (the MCP server and its OAuth server),
   [0081](0081-mcp-write-control-plane.md) D5 (admin oversight of clients),
@@ -39,6 +39,8 @@ other privilege changes (FU-090).
 The registration list stays, demoted to what only it can do: revoke a registration (ending
 every connection made through it, and the confirmation says how many) and prune the ones
 nobody ever signed in through. It no longer carries a name.
+
+(Amended, ADR-0113 D1: one Connected apps list, each app with its sign-ins; the registration list is no longer separate.)
 
 ### D2 — A name belongs to a connection
 

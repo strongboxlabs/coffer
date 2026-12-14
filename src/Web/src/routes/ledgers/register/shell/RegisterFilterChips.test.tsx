@@ -77,7 +77,7 @@ describe('RegisterFilterChips: a dimension with several values', () => {
         return {
             id, ledgerId: 'l', parentId: null, name, accountType: 'category', categoryKind: 'expense',
             currencyCode: 'USD', isActive: true, isSystem: false, feedConnectionId: null,
-            needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false, ...over,
+            needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false, ...over,
         };
     }
     const SECURITIES = [

@@ -86,7 +86,7 @@ only when the acting ledger pref lists its key. The no-egress
 **Whose pref gates a run?** The run's `triggered_by_user_id` (ADR-0055): a
 **manual** refresh reads the acting user's `quotes` pref; a **scheduled** run
 (ADR-0054 B) reads the **schedule's configuring user's** pref (the
-`quote_schedules.configured_by_user_id`). A system-user pref was the original
+`scheduled_jobs.configured_by_user_id`; the table was `quote_schedules` before migration 136). A system-user pref was the original
 intent, but the own-user RLS on this table means a normal user can't set the
 system user's row without a service-role carve-out — so the schedule remembers
 who turned it on and uses their providers, recorded `triggered_via='scheduled'`.

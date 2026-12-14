@@ -40,9 +40,13 @@ public sealed partial class InvestmentTransactionsRepository
     /// lock and the balance guard (<see cref="BalanceEffect.InKindUnit"/>).
     /// </summary>
     /// <param name="dryRun">The real write, rolled back: what it would write and change.</param>
+    /// <param name="stamp">ADR-0125: the versions the caller read of the sale and each buy.
+    /// Checked under the lock, the first stale one (the sale first) refusing the conversion
+    /// with nothing written; each of the hidden originals is bumped once, in the save that
+    /// hides it. A dry run neither checks nor bumps.</param>
     public async Task<InKindConversionResult> ConvertInKindTransferAsync(
         Guid ledgerId, Guid sellHeaderId, IReadOnlyList<Guid> buyHeaderIds, bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, BatchStamp stamp = default)
     {
         ArgumentNullException.ThrowIfNull(buyHeaderIds);
         InKindConversionResult Refuse(string reason, string detail) => InKindConversionResult.Refused(dryRun, reason, detail);
@@ -61,6 +65,11 @@ public sealed partial class InvestmentTransactionsRepository
             return Refuse(InKindConversionRefusals.SellNotFound, $"Transaction {sellHeaderId} is not in the ledger.");
         if (buyIds.FirstOrDefault(id => headers.All(h => h.Id != id)) is var missingBuy && missingBuy != Guid.Empty)
             return Refuse(InKindConversionRefusals.BuyNotFound, $"Transaction {missingBuy} is not in the ledger.");
+
+        // ADR-0125: every member's version, checked under the lock, the sale first.
+        if (!dryRun && stamp.Checks)
+            foreach (var member in headers.OrderBy(h => h.Id == sellHeaderId ? 0 : 1))
+                TransactionVersions.RefuseStale(member, stamp.Expected!.TryGetValue(member.Id, out var named) ? named : null);
 
         var linked = await _db.InKindConversionOriginals.AsNoTracking().Where(o => memberIds.Contains(o.HeaderId)).Select(o => o.HeaderId)
             .Concat(_db.InKindConversions.AsNoTracking().Where(c => memberIds.Contains(c.TransferHeaderId)).Select(c => c.TransferHeaderId))
@@ -187,7 +196,12 @@ public sealed partial class InvestmentTransactionsRepository
         // Hidden, never deleted: undo is exact, a merge winner keeps its losers merged, and a
         // re-import matches the hidden row and skips it. Saved first, so the transfer's plan
         // reads the position without them.
-        foreach (var m in members) m.Header.IsHidden = true;
+        foreach (var m in members)
+        {
+            m.Header.IsHidden = true;
+            // ADR-0125: the conversion is one user-visible write to each original.
+            if (stamp.Bumps && !dryRun) m.Header.BumpVersion();
+        }
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         var created = await CreateAsync(
@@ -478,7 +492,7 @@ public sealed partial class InvestmentTransactionsRepository
     /// </summary>
     private async Task<PatchResult> PatchTransferHeaderAndNotesAsync(
         LedgerWriteScope write, Guid ledgerId, TxnHeaderRow existing, PatchInvestmentTransactionRequest request,
-        CancellationToken cancellationToken)
+        EditStamp stamp, CancellationToken cancellationToken)
     {
         var payee = HeaderText.Normalize(request.Payee);
         var checkNumber = HeaderText.Normalize(request.CheckNumber);
@@ -509,6 +523,8 @@ public sealed partial class InvestmentTransactionsRepository
         existing.CheckNumber = checkNumber;
         existing.TransactedAt = transactedAt;
         if (request.Approve == true) existing.NeedsReview = false;
+        // ADR-0125: a memo, tag or header edit of a transfer is a user-visible write.
+        if (stamp.Bumps) existing.BumpVersion();
 
         var legs = await _db.TxnLegs.Where(l => l.HeaderId == existing.Id)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -536,7 +552,7 @@ public sealed partial class InvestmentTransactionsRepository
     /// </summary>
     /// <returns>False when <paramref name="transferHeaderId"/> is no conversion's transfer.</returns>
     private async Task<bool> UndoConversionAsync(
-        LedgerWriteScope write, Guid ledgerId, Guid transferHeaderId, CancellationToken cancellationToken)
+        LedgerWriteScope write, Guid ledgerId, Guid transferHeaderId, bool bumpsVersion, CancellationToken cancellationToken)
     {
         var conversion = await InKindLinks.OfTransfer(_db, transferHeaderId)
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -580,7 +596,12 @@ public sealed partial class InvestmentTransactionsRepository
             .ToListAsync(cancellationToken).ConfigureAwait(false));
         foreach (var header in await _db.TxnHeaders.Where(h => originalIds.Contains(h.Id))
                      .ToListAsync(cancellationToken).ConfigureAwait(false))
+        {
             header.IsHidden = false;
+            // ADR-0125: a user's undo changes what the original is (hidden, then back), so the
+            // version it carried while hidden is not the one it comes back with.
+            if (bumpsVersion) header.BumpVersion();
+        }
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
             throw LaterTransfers.Refused(refused);

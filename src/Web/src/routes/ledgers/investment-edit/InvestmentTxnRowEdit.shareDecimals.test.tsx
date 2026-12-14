@@ -14,6 +14,8 @@ import type { AccountSummary } from '@/lib/types';
  * and leaves a derived count and an untouched stored count alone. Mocked at `fetch`.
  */
 
+import { editorConflictFixture } from '@/routes/ledgers/register/shell/editorConflictFixture';
+
 const LEDGER_ID = '00000000-0000-0000-0000-000000000010';
 const BROKERAGE_ID = '00000000-0000-0000-0000-000000000200';
 const SECURITY_ID = '00000000-0000-0000-0000-000000000900';
@@ -22,7 +24,7 @@ const HEADER_ID = '00000000-0000-0000-0000-000000000aaa';
 const BROKERAGE: AccountSummary = {
     id: BROKERAGE_ID, name: 'Brokerage A', ledgerId: LEDGER_ID, parentId: null, accountType: 'investment',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false, feedConnectionId: null,
-    needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
 };
 
 const security = (shareDecimals: number) => ({
@@ -71,7 +73,7 @@ async function renderEditor(shareDecimals: number, draft: InvestmentTxnDraft = B
                 isTradeCommission={false}
                 cols="1fr"
                 onCancel={() => {}}
-                mode={{ kind: 'edit', headerId: HEADER_ID, initialDraft: draft, needsReview: false, onSaved: vi.fn() }}
+                mode={{ kind: 'edit', conflict: editorConflictFixture, headerId: HEADER_ID, initialDraft: draft, needsReview: false, onSaved: vi.fn() }}
             />
         </QueryClientProvider>,
     );
@@ -223,7 +225,7 @@ describe('the places limit across securities, occurrences and a second tab', () 
                     cols="1fr"
                     onCancel={() => {}}
                     mode={{
-                        kind: 'edit', headerId: HEADER_ID, needsReview: false, onSaved: vi.fn(),
+                        kind: 'edit', conflict: editorConflictFixture, headerId: HEADER_ID, needsReview: false, onSaved: vi.fn(),
                         initialDraft: { ...BUY, shares: 1.23456, price: 10, amount: 12.35 },
                     }}
                 />

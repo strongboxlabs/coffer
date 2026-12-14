@@ -21,7 +21,7 @@ const HEADER = '00000000-0000-0000-0000-000000000aaa';
 
 function row(over: Partial<BankRow>): BankRow {
     return {
-        kind: 'bank',
+        kind: 'bank', version: 1,
         id: 'leg-1', accountId: ACCOUNT, payee: 'Payee One', amount: -12.5,
         postedAt: '2026-01-02T00:00:00.000Z', transactedAt: null,
         status: 'uncleared', isHidden: false, balanceAfter: 100, origin: 'manual',

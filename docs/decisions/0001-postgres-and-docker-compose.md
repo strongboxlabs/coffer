@@ -15,7 +15,7 @@ Coffer replaces a desktop application (Moneydance) that uses an embedded local f
 
 ## Decision
 
-The deployment substrate is **Docker Compose** orchestrating **PostgreSQL 16** + **Redis 7** + (later) the .NET API and the React SPA. PostgreSQL is the system of record. Redis is a cache only — never authoritative for financial state.
+The deployment substrate is **Docker Compose** orchestrating **PostgreSQL 16** + (later) the .NET API and the React SPA. PostgreSQL is the system of record. (Redis 7 was part of the original decision as a cache only; it was never wired and was removed in v0.5.0. There is no cache in the stack.)
 
 ## Consequences
 

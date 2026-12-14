@@ -215,7 +215,7 @@ describe('the second amount', () => {
     const acct = (id: string, over: Partial<AccountSummary>): AccountSummary => ({
         id, ledgerId: 'l', parentId: null, name: id, accountType: 'bank', categoryKind: null,
         currencyCode: 'USD', isActive: true, isSystem: false, feedConnectionId: null,
-        needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false, ...over,
+        needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false, ...over,
     });
     const accounts = [
         acct('usd-bank', { name: 'Test USD Bank' }),

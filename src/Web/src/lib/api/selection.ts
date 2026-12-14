@@ -1,11 +1,15 @@
 // Bulk selection endpoints (ADR-0024).
 
 import type {
+    BulkApproveResponse,
     BulkDeleteResponse,
+    BulkEditResponse,
+    BulkEditValue,
     BulkMoveAccountResponse,
     BulkReconStatusResponse,
     BulkUnhideResponse,
     SelectionRequest,
+    VersionedSelectionRequest,
     SelectionSummary,
 } from '../types/selection';
 import type { ReconStatus } from '../types/register';
@@ -66,7 +70,7 @@ export function bulkSetReconStatus(
  */
 export function bulkDeleteTransactions(
     ledgerId: string,
-    selection: SelectionRequest,
+    selection: VersionedSelectionRequest,
 ): Promise<BulkDeleteResponse> {
     return request<BulkDeleteResponse>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/transactions/bulk-delete`,
@@ -82,12 +86,68 @@ export function bulkDeleteTransactions(
  */
 export function bulkUnhideTransactions(
     ledgerId: string,
-    selection: SelectionRequest,
+    selection: VersionedSelectionRequest,
 ): Promise<BulkUnhideResponse> {
     return request<BulkUnhideResponse>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/transactions/bulk-unhide`,
         { method: 'POST', body: { selection } },
     );
+}
+
+/**
+ * POST /api/ledgers/{ledgerId}/transactions/bulk-approve (FU-030) — approve
+ * every selected row that still needs review, whole or not at all. The
+ * response is the count; the register reloads its window. A selection that
+ * names a read-only row or one an in-kind transfer holds is refused whole
+ * (`selection-includes-read-only`, `in-kind-row-locked`).
+ */
+export function bulkApproveTransactions(
+    ledgerId: string,
+    selection: VersionedSelectionRequest,
+): Promise<BulkApproveResponse> {
+    return request<BulkApproveResponse>(
+        `/api/ledgers/${encodeURIComponent(ledgerId)}/transactions/bulk-approve`,
+        { method: 'POST', body: { selection } },
+    );
+}
+
+/**
+ * POST /api/ledgers/{ledgerId}/transactions/bulk-set-{payee,memo,date,tags,category}
+ * (FU-027) — set one field on the whole selection, all-or-nothing. An explicit selection
+ * that names a row that cannot take the edit is refused whole (`bulk-edit-refused`, its
+ * detail naming the rows and why); a select-all leaves such rows out and the answer counts
+ * them by reason. Also `selection-includes-read-only`, `in-kind-row-locked`,
+ * `transaction-date-null`, `transaction-patch-empty`, `account-not-in-ledger` and
+ * `account-inactive` (category), verbatim via `ApiError`.
+ */
+export function bulkEditTransactions(
+    ledgerId: string,
+    selection: VersionedSelectionRequest,
+    value: BulkEditValue,
+): Promise<BulkEditResponse> {
+    const base = `/api/ledgers/${encodeURIComponent(ledgerId)}/transactions`;
+    switch (value.field) {
+        case 'payee':
+            return request<BulkEditResponse>(`${base}/bulk-set-payee`, {
+                method: 'POST', body: { selection, payee: value.payee },
+            });
+        case 'memo':
+            return request<BulkEditResponse>(`${base}/bulk-set-memo`, {
+                method: 'POST', body: { selection, memo: value.memo },
+            });
+        case 'date':
+            return request<BulkEditResponse>(`${base}/bulk-set-date`, {
+                method: 'POST', body: { selection, date: value.date },
+            });
+        case 'tags':
+            return request<BulkEditResponse>(`${base}/bulk-set-tags`, {
+                method: 'POST', body: { selection, tags: value.tags },
+            });
+        case 'category':
+            return request<BulkEditResponse>(`${base}/bulk-set-category`, {
+                method: 'POST', body: { selection, categoryId: value.categoryId },
+            });
+    }
 }
 
 /**
@@ -119,7 +179,7 @@ export function bulkUnhideTransactions(
  */
 export function bulkMoveToAccount(
     ledgerId: string,
-    selection: SelectionRequest,
+    selection: VersionedSelectionRequest,
     targetAccountId: string,
 ): Promise<BulkMoveAccountResponse> {
     return request<BulkMoveAccountResponse>(

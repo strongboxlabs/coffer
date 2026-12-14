@@ -36,7 +36,7 @@ const ledger = (role: string): LedgerSummary => ({ id: LEDGER_ID, name: 'Ledger 
 const base = {
     ledgerId: LEDGER_ID, parentId: null, categoryKind: null, currencyCode: 'USD', isActive: true,
     isSystem: false, feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -46,7 +46,7 @@ const ACCOUNTS: AccountSummary[] = [
 
 const row = (over: Partial<InvestmentRow> = {}): InvestmentRow => ({
     ...NO_NOTES,
-    kind: 'investment', id: 'leg-1', accountId: BROKERAGE, payee: 'Payee One', amount: -10,
+    kind: 'investment', version: 1, id: 'leg-1', accountId: BROKERAGE, payee: 'Payee One', amount: -10,
     postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 90, origin: 'simplefin', isPending: false, investmentAction: 'misc',
     currencyCode: 'USD',
@@ -226,7 +226,7 @@ describe.each([
         const bar = await screen.findByRole('region', { name: 'Bulk actions' });
         expect(await within(bar).findByText(SUM)).toBeInTheDocument();
         expect(stub.callsTo('POST', /\/transactions\/selection-summary$/)).not.toHaveLength(0);
-        for (const name of ['✓ Cleared', '· Reconciling', 'Delete']) {
+        for (const name of ['Approve', '✓ Cleared', '· Reconciling', 'Delete']) {
             if (writes) expect(screen.getByRole('button', { name })).toBeInTheDocument();
             else expect(screen.queryByRole('button', { name })).toBeNull();
         }

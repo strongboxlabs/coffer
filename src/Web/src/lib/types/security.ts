@@ -33,6 +33,9 @@ export interface SecuritySummary {
  */
 export interface SecurityDetail {
     id: string;
+    /** The security's edit version (FU-100, ADR-0126): the editor's PATCH and component
+     *  replace send it back; each answers with the next one. */
+    version: number;
     ticker: string | null;
     cusip: string | null;
     name: string;
@@ -107,7 +110,8 @@ export interface SecurityDetail {
 export interface SecurityPricePoint {
     asOf: string;
     price: number;
-    source: string | null;
+    /** Price origin (ADR-0054 D2): import | fetch | manual | simplefin. */
+    source: string;
 }
 
 /** Body of `POST /api/ledgers/{lid}/securities`. */
@@ -132,6 +136,9 @@ export interface CreateSecurityRequest {
  *  "leave alone" when omitted; empty-string clears the value (matches
  *  the override-style PATCH semantics elsewhere in the API). */
 export interface PatchSecurityRequest {
+    /** The version of the security as the editor loaded it, or as the editor's previous
+     *  request answered (the PATCH and the component replace are sequenced). */
+    version: number;
     ticker?: string | null;
     cusip?: string | null;
     name?: string | null;
@@ -154,6 +161,12 @@ export interface PatchSecurityRequest {
     fiDuration?: string;
     fiCredit?: string;
     taxCharacter?: string;
+}
+
+/** What a security write answers: the security's NEW version, which the next request of
+ *  a sequenced pair (the editor's PATCH, then its component replace) sends. */
+export interface SecurityVersionAnswer {
+    version: number;
 }
 
 /** One multi-asset look-through sleeve (ADR-0067): percent (0-100) of the
@@ -220,6 +233,8 @@ export interface SecurityPricesPage {
 
 /** Body of `POST .../securities/{sid}/prices`. */
 export interface CreateSecurityPriceRequest {
+    /** The SECURITY's version as the page holds it (FU-100): a price write checks and bumps it. */
+    version: number;
     price: number;
     priceDate: string;
     /** ISO 4217 (ADR-0114 D5). Omitted or blank, the security's default
@@ -234,6 +249,8 @@ export interface CreateSecurityPriceRequest {
 
 /** Body of `PATCH .../securities/{sid}/prices/{priceId}`. */
 export interface PatchSecurityPriceRequest {
+    /** The SECURITY's version as the page holds it (FU-100): a price write checks and bumps it. */
+    version: number;
     price?: number | null;
     priceDate?: string | null;
     currencyCode?: string | null;

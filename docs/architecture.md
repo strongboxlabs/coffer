@@ -47,9 +47,8 @@ something, a deferral is work that is queued.
 
 **Deferred** — intended, not scheduled:
 
-- Tax-lot selection UI. The schema supports it and the per-security "Edit Lots"
-  affordance is a shaped, queued item in the maintainer backlog — it waits on the
-  editor and FIFO lot-closure work, not on a decision.
+- Tax-lot selection UI (the per-security "Edit Lots" affordance). The schema
+  supports it; parked until specific-lot selection is needed.
 
 ### 1.3 Technology stack
 
@@ -59,11 +58,11 @@ something, a deferral is work that is queued.
 | ORM / data access | **EF Core end-to-end** in the API (LINQ for queries; `HasDbFunction` for complex Postgres functions; `ExecuteUpdate`/`ExecuteDelete` for set-based mutations). Dapper stays in the importer for its bulk-insert hot path. See [decisions/0005-dapper-and-efcore.md](decisions/0005-dapper-and-efcore.md) as realigned in PR 3.6.5. |
 | Database | PostgreSQL 16+ |
 | Caching | None. Redis was provisioned but never wired and was removed in v0.5.0; the product is single-instance self-hosted. A cache (report/balance, or a distributed sync lock) is a later call if a multi-instance shape ever lands. |
-| Real-time | **Not built.** ADR-0012 chose Server-Sent Events over SignalR/WebSockets *when* real-time lands, and that choice stands — but no SSE endpoint, no `LISTEN`/`NOTIFY` and no push of any kind exists in the app today. The SPA refreshes by invalidating React Query keys (ADR-0079). ADR-0096 states the position plainly: Coffer has no way to tell anyone anything. See [decisions/0012-sse-and-plain-http-no-signalr.md](decisions/0012-sse-and-plain-http-no-signalr.md). |
+| Real-time | **Not built.** ADR-0012 chose Server-Sent Events over SignalR/WebSockets *when* real-time lands, and that choice stands — but no SSE endpoint, no `LISTEN`/`NOTIFY` and no browser push exists in the app today. The SPA refreshes by invalidating React Query keys (ADR-0079). ADR-0096 added a notification bus; outbound notifications go to webhook and healthchecks subscribers (`src/Api/Notifications`). See [decisions/0012-sse-and-plain-http-no-signalr.md](decisions/0012-sse-and-plain-http-no-signalr.md). |
 | Authentication | WebAuthn / FIDO2 passkeys (YubiKey, Windows Hello, Touch ID, phone) via `Fido2.AspNet`; multi-credential per account; one-time recovery codes; cookie session. See [decisions/0013-webauthn-passkey-auth.md](decisions/0013-webauthn-passkey-auth.md). |
 | API documentation | Built-in OpenAPI generator (`Microsoft.AspNetCore.OpenApi`, .NET 10 in-box) |
 | Frontend | Vite + React + TypeScript + Tailwind v4 + TanStack Query + TanStack Router + react-virtuoso. UI primitives are hand-rolled in the shadcn/ui idiom (`class-variance-authority` + `cn(twMerge(clsx))`), not pulled via the shadcn CLI — see ADR-0021 + `src/Web/src/components/ui/` for the in-repo primitives (Button, Typeahead, ContextMenu, ConfirmDialog, StatusBadge, etc.). |
-| Charts | **No charting library.** ADR-0099 decided against one: the single chart in the product (`SpendCurve`) is hand-rolled inline SVG. `package.json` carries neither Recharts nor Nivo. |
+| Charts | **No charting library.** ADR-0099 decided against one: every chart is hand-rolled inline SVG (the shared kit is `src/Web/src/components/chart/`, ADR-0104 D6). `package.json` carries neither Recharts nor Nivo. |
 | Containerization | Docker Compose — postgres + the single-container api/spa (ADR-0059) |
 | Reverse proxy | Traefik — TLS termination, routing, internet-accessible |
 | Bank feed | SimpleFIN Bridge (via MX) — a low flat subscription, up to 25 institutions |
@@ -117,10 +116,11 @@ flowchart TD
 ### 2.2 Real-time / streaming — **planned, not built**
 
 > **Status (2026-09-24): none of this exists.** There is no SSE endpoint, no
-> `LISTEN`/`NOTIFY`, and no push of any kind. The SPA keeps itself current by
+> `LISTEN`/`NOTIFY`, and no browser push. The SPA keeps itself current by
 > invalidating React Query keys after its own writes (ADR-0079); a change made in
-> another tab, by MCP, or by a background sync is not pushed. ADR-0096 says it
-> outright: Coffer has no way to tell anyone anything.
+> another tab, by MCP, or by a background sync is not pushed. ADR-0096 added a
+> notification bus; outbound notifications go to webhook and healthchecks
+> subscribers (`src/Api/Notifications`).
 >
 > The section is kept because the DECISION stands — when real-time lands it will be
 > SSE, not SignalR — and because the diagrams in §2.1 and §2.3 still show the intended
@@ -222,7 +222,7 @@ flowchart LR
     API --- PG
 ```
 
-> **SSE buffering:** The `X-Accel-Buffering=no` header on the API router is required. Without it Traefik buffers SSE responses and the real-time sync feed loses its low-latency behaviour.
+> **SSE buffering:** If SSE is built (see 2.2, not built), the API router must set `X-Accel-Buffering=no` so Traefik does not buffer the stream.
 
 ### 2.6 Authentication
 
@@ -308,9 +308,10 @@ The full ERD lives in [database-schema.md](database-schema.md) alongside the col
 | `tags` | User-defined transaction tags (ADR-0009); joined at transaction level (`txn_header_tags`, a split or a multi-posting event) or per leg (`txn_leg_tags`, each side or line). One tag per name per ledger under `tag_name_key`, whatever its case (migrations 263 and 264). |
 
 **The eighteen rows above are the ledger's core, not the schema.** `AppDbContext`
-maps **65** tables. The rest fall into groups that this document does not otherwise
+maps **68** tables. The rest fall into groups that this document does not otherwise
 describe, listed here so the omission is deliberate rather than a gap someone has to
-rediscover:
+rediscover (`security_splits` and `ledger_snapshot_parts` exist in the schema but
+`AppDbContext` does not map them):
 
 | Group | Tables |
 |---|---|
@@ -318,6 +319,7 @@ rediscover:
 | Sidebar folders | `account_folders`, `account_folder_members` (ADR-0106) |
 | Derived / materialized | `txn_header_account_balances` (where the running balance lives), `realized_gains`, `txn_header_originals`, `txn_header_tags`, `txn_leg_recon`, `txn_leg_note_tags` (with the `txn_legs.notes_*` columns, the stored memo-and-tags presentation) |
 | Investment detail | `security_components`, `security_splits`, `provider_security_mappings`, `loan_terms` |
+| In-kind conversion | `in_kind_conversions`, `in_kind_conversion_originals` |
 | Budgets + reminders | `budget_targets`, `recurring_occurrence_exceptions` |
 | Ingest config | `feed_connection_accounts`, `feed_csv_mappings` |
 | Scheduling | `scheduled_jobs`, `global_scheduled_jobs` |
@@ -430,7 +432,7 @@ That distinction is why the flip left it alone.
 
 ## 5. Transaction Merge Pipeline
 
-> **Note (2026-05-18 — migration 044):** This section describes the *original* Phase 0 design for an auto-merge pipeline with `merge_candidates` / `merge_rules` staging tables. **That design was never implemented**; in Phase 5 slice 2c.6 we shipped a hand-driven merge flow instead (manual chip-pick in the editor; server-side enforcement of accept-flow gates). The `merge_candidates`, `merge_rules`, and `pending_transactions` tables were dropped because no code path wrote to them. The text below remains as historical context — the canonical reference for what shipped is the slice 2c.6 work in [decisions/0019-symmetric-postings.md](decisions/0019-symmetric-postings.md) and the merge-candidates DTO documented in [database-schema.md](database-schema.md).
+> **Note (2026-05-18 — migration 044):** This section describes the *original* Phase 0 design for an auto-merge pipeline with `merge_candidates` / `merge_rules` staging tables. **That design was never implemented**; in Phase 5 slice 2c.6 we shipped a hand-driven merge flow instead (manual chip-pick in the editor; server-side enforcement of accept-flow gates). The `merge_candidates`, `merge_rules`, and `pending_transactions` tables were dropped because no code path wrote to them. The text below remains as historical context — the canonical reference for what shipped is the slice 2c.6 work in [decisions/0019-symmetric-postings.md](decisions/0019-symmetric-postings.md).
 
 ### 5.1 The problem
 
@@ -616,8 +618,9 @@ pending rows in the recon views. Three POST endpoints consume this shape:
   its date into the reporting currency, null with `rateUnavailable` when
   a rate is missing (ADR-0114 D7, D9). No
   selection covers a recurring template, which no register lists.
-- `bulk-recon-status` → one atomic `UPDATE txn_headers SET status
-  = …` over the matching set.
+- `bulk-recon-status` → one transaction that updates the selected legs'
+  `txn_leg_recon` rows (`ExecuteUpdate`) and inserts a row for each leg on
+  the account that has none.
 - `bulk-delete` → two `ExecuteUpdate/Delete` calls in one
   transaction (hard-delete manual rows; soft-hide feed/import
   rows).
@@ -640,7 +643,7 @@ to enable Confirm — the typed-confirm primitive lives on
 
 ### 6.3 PostgreSQL extensions required
 
-- `pg_trgm` — trigram similarity for fuzzy payee matching in merge pipeline
+- `pg_trgm` — installed for the planned payee fuzzy matching; no current query uses it (the backup/restore path treats it as a trusted extension)
 - `pgcrypto` — `digest()` and friends; `gen_random_uuid()` is built into PG13+
 - `pg_stat_statements` — query performance monitoring (recommended, optional)
 
@@ -651,13 +654,13 @@ See [database-schema.md](database-schema.md) §"Indexes" for the complete list w
 - `idx_txn_headers_ledger_posted_seq` — `(ledger_id, posted_at DESC, seq DESC)` (migration 095) — the read-path index that drives register pagination (`RegisterQuery`), matching the cursor's own ordering. (`idx_txn_headers_ledger_visible` on `(…, id DESC)` cannot serve it: `id` is not a time order, which is why 095 added `seq` and an index over it.) The same visible headers in the same order serve the ledger-wide entries, the balance forecast's committed rows and every current balance (`account_balances_as_of_now`), whose walk since migration 279 reads at most as many headers as the account has running balances.
 - `idx_thab_account_ledger` — `txn_header_account_balances(account_id, ledger_id)` (migration 089) — an account's running balances. Since migration 279 every current balance counts them here, to bound its walk of `idx_txn_headers_ledger_posted_seq`, and reads them here, each row's header by key, only when the walk finds none. A walk with nothing to stop it sooner reads every header of the ledger for an account with no row; reading the account's own rows alone costs every row a busy account has ever had; together the lookup costs at most a small multiple of the account's row count.
 - `uq_txn_legs_posting` — `(header_id, posting_index, account_id)` — two-legs-per-posting invariant + leg upsert key.
-- `idx_txn_legs_account_id` — per-account leg lookup + running-balance trigger scan.
+- `idx_txn_legs_account_id` — per-account leg lookup + the balance recompute's per-account leg scan.
 - `uq_txn_headers_ledger_external_id` — `(ledger_id, external_id) WHERE external_id IS NOT NULL` — idempotent re-import / re-sync key at the event level (ADR-0022).
-- Merge-pipeline + payee-trigram indexes will come back when the merge surface lands (Phase 7) — the legacy `feed_payee` / `feed_amount` indexes on the dropped `transactions` table are no longer present.
+- No merge-pipeline or payee-trigram indexes exist (the auto-merge pipeline was not built) — the legacy `feed_payee` / `feed_amount` indexes on the dropped `transactions` table are no longer present.
 
 ### 6.5 Materialized view for net worth history (deferred)
 
-A materialized view pre-aggregating account balances by month is planned for Phase 8 (reports). The original draft SQL had a defect (window function inside an aggregate `FILTER` clause is invalid in PostgreSQL); the corrected design will use a CTE that first identifies the latest row per (account, month), then aggregates. Tracked in [decisions/0008-defer-monthly-balances-mview.md](decisions/0008-defer-monthly-balances-mview.md).
+A materialized view pre-aggregating account balances by month is not built: the Phase 8 reports shipped and aggregate live, and the view stays deferred until live aggregation proves too slow. The original draft SQL had a defect (window function inside an aggregate `FILTER` clause is invalid in PostgreSQL); the corrected design will use a CTE that first identifies the latest row per (account, month), then aggregates. Tracked in [decisions/0008-defer-monthly-balances-mview.md](decisions/0008-defer-monthly-balances-mview.md).
 
 ### 6.6 .NET service boundaries
 
@@ -746,7 +749,7 @@ flowchart TD
     B[2. Import the export through the in-app wizard\ninto a new ledger]
     C{3. Verify running balances\nmatch MD closing balances?}
     D[4. Connect SimpleFIN\nrun first sync]
-    E[5. Work through merge review queue\nteach transaction rules]
+    E[5. Review the rows flagged needs_review\nand merge by hand]
     F[6. Validate reports\nagainst known MD values]
 
     A --> B --> C
@@ -788,9 +791,9 @@ gantt
     Vite + React register with react-virtuoso     :4, 5
 
     section Feed and Overrides
-    SimpleFIN sync worker + SSE push           :5, 6
-    Override UI - payee edit, rules            :6, 7
-    Merge review queue UI                      :7, 8
+    SimpleFIN sync worker                      :5, 6
+    Override UI - payee edit                   :6, 7
+    Hand-driven merge UI                       :7, 8
 
     section Reports and Investments
     Dashboard + reports (MCP layer, ADR-0063)  :8, 9

@@ -59,6 +59,13 @@ export interface BudgetCategoryRow {
      * Absent when nothing is missing.
      */
     rateUnavailable?: RateUnavailable[];
+    /**
+     * The edit version of this category's stored target cell for the reported month
+     * (FU-100, ADR-0126 D3), 0 when no cell is stored. A set sends it as `version`, a
+     * clear as `If-Match`, a fill in its `versions` map: 0 means "this cell must not have
+     * a row yet", so a cell another tab created meanwhile is refused as stale.
+     */
+    targetVersion: number;
 }
 
 /** One day's spend in one category. Sparse — no spend, no cell. */

@@ -42,8 +42,8 @@ literal MD-register clone.
 
 | # | Slot                          | Width                |
 |---|-------------------------------|----------------------|
-| 1 | status badge                  | 1.75rem              |
-| 2 | selection checkbox            | 2.25rem              |
+| 1 | selection checkbox            | 1.75rem              |
+| 2 | status badge                  | 2.25rem              |
 | 3 | date + check# / tax-date sub  | 6.5rem               |
 | 4 | action chip                   | 6rem                 |
 | 5 | description (payee + memo)    | `minmax(5rem, 1fr)`  |

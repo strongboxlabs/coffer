@@ -27,8 +27,8 @@ describe('This month\'s Uncategorized dot', () => {
             budget: budget({
                 actualTotal: 100,
                 rows: [
-                    { categoryId: SYSTEM_ID, name: 'Uncategorized', parentId: null, actual: 60, typical: 10, target: null, targetCurrencyCode: null, mark: 10 },
-                    { categoryId: OWN_ID, name: 'Own category', parentId: null, actual: 40, typical: 10, target: null, targetCurrencyCode: null, mark: 10 },
+                    { categoryId: SYSTEM_ID, name: 'Uncategorized', parentId: null, actual: 60, typical: 10, target: null, targetCurrencyCode: null, targetVersion: 0, mark: 10 },
+                    { categoryId: OWN_ID, name: 'Own category', parentId: null, actual: 40, typical: 10, target: null, targetCurrencyCode: null, targetVersion: 0, mark: 10 },
                 ],
             }),
         });

@@ -202,6 +202,7 @@ function makeAccount(
         needsReviewCount: 0,
         holdingsAccountId: null,
         isTradeCommission: false,
+        version: 1,
         ...overrides,
     };
 }
@@ -1203,7 +1204,7 @@ describe('AuthedSidebar — balances and folders', () => {
         fireEvent.contextMenu(accountRow('Checking'));
         await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Deactivate' }));
         await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
-        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'chk', false));
+        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'chk', false, 1));
         await waitFor(() => expect(keys()).toContainEqual(['accounts', LEDGER_ID]));
         for (const key of homeReads) expect(keys()).toContainEqual(key);
 
@@ -1211,9 +1212,34 @@ describe('AuthedSidebar — balances and folders', () => {
         await user.click(screen.getByRole('checkbox', { name: 'Show inactive accounts' }));
         fireEvent.contextMenu(accountRow('Savings'));
         await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Reactivate' }));
-        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'sav', true));
+        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'sav', true, 1));
         await waitFor(() => expect(keys()).toContainEqual(['accounts', LEDGER_ID]));
         for (const key of homeReads) expect(keys()).toContainEqual(key);
+    });
+
+    it('asks when the account has changed since the list was read, and Keep mine resends at the current version (FU-100)', async () => {
+        fakeServer();
+        const setActive = vi.spyOn(apiModule, 'setAccountActive')
+            .mockRejectedValueOnce(new apiModule.ApiError(
+                409, 'This account was changed by someone else.', 'accounts-version-conflict',
+                undefined, [], [], undefined, [], undefined, undefined,
+                { entity: 'accounts', entityId: 'chk', currentVersion: 9, current: { id: 'chk', version: 9 } },
+            ))
+            .mockResolvedValue(undefined);
+        renderRail({});
+        const user = userEvent.setup();
+        await screen.findByText('Checking');
+
+        fireEvent.contextMenu(accountRow('Checking'));
+        await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Deactivate' }));
+        await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Deactivate' }));
+
+        const dialog = await screen.findByRole('dialog', { name: /changed while you were editing/ });
+        expect(setActive).toHaveBeenCalledTimes(1);
+        await user.click(within(dialog).getByRole('button', { name: 'Keep mine' }));
+
+        await waitFor(() => expect(setActive).toHaveBeenCalledTimes(2));
+        expect(setActive).toHaveBeenLastCalledWith(LEDGER_ID, 'chk', false, 9);
     });
 
     describe('focus when a deactivated account leaves the rail', () => {

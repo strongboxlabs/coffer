@@ -40,9 +40,32 @@ public sealed class BalanceGuardCatalogTests
     {
         ["Db/Repositories/AccountsRepository.cs:MergeCategoryAsync"] = Guarded,
         ["Db/Repositories/AccountsRepository.cs:SetIsTradeCommissionAsync"] = Guarded,
+        ["Db/Repositories/AccountsRepository.cs:BindFeedMappingAsync"] = "an account's own columns only",
+        ["Db/Repositories/AccountsRepository.cs:CreateAsync"] = "a new account or category with no legs",
+        ["Db/Repositories/AccountsRepository.cs:DeleteCategoryAsync"] = "a category's own row and the account defaults that name it",
+        ["Db/Repositories/AccountsRepository.cs:ReparentCategoryAsync"] = "a category's parent only",
+        ["Db/Repositories/AccountsRepository.cs:SetIsActiveAsync"] = "an account's own columns only",
+        ["Db/Repositories/AccountsRepository.cs:SetSyncFromDateAsync"] = "an account's own columns only",
+        ["Db/Repositories/AccountsRepository.cs:UnbindFeedMappingAsync"] = "an account's own columns only",
+        ["Db/Repositories/TagsRepository.cs:CreateAsync"] = "tags only",
+        ["Db/Repositories/TagsRepository.cs:PatchAsync"] = "tags only",
         ["Db/Repositories/AccountsRepository.cs:UpdateAsync"] = Guarded,
         ["Db/Repositories/BudgetTargetsRepository.cs:ApplyManyAsync"] = "budget targets only",
         ["Db/Repositories/BudgetTargetsRepository.cs:SetAsync"] = "budget targets only",
+        ["Db/Repositories/BudgetTargetsRepository.cs:DeleteAsync"] = "budget targets only",
+        ["Db/Repositories/RemindersRepository.cs:SetActiveAsync"] = "a series' active flag only",
+        ["Db/Repositories/RemindersRepository.cs:SkipAsync"] = "a series' skip rows and cursor only, no leg",
+        ["Db/Repositories/RemindersRepository.cs:UnskipAsync"] = "a series' skip rows and cursor only, no leg",
+        ["Db/Repositories/SecuritiesRepository.cs:CreateAsync"] = "a new security row only, which no leg references yet",
+        ["Db/Repositories/SecuritiesRepository.cs:PatchAsync"] = "a security's descriptive fields only, none a frame field",
+        ["Db/Repositories/SecuritiesRepository.cs:ReplaceComponentsAsync"] = "a security's classification components only",
+        ["Db/Repositories/SecuritiesRepository.cs:AddPriceAsync"] = "price rows only, no leg",
+        ["Db/Repositories/SecuritiesRepository.cs:PatchPriceDetailedAsync"] = "price rows only, no leg",
+        ["Db/Repositories/SecuritiesRepository.cs:DeletePriceAsync"] = "price rows only, no leg",
+        ["Db/Repositories/SecuritiesRepository.cs:DeletePricesAsync"] = "price rows only, no leg",
+        ["Db/Repositories/BulkTransactionsRepository.cs:BulkApproveAsync"] =
+            "a header's review flag only, which is no frame field; it takes the lock so a selection is all-or-nothing",
+        ["Db/Repositories/BulkTransactionsRepository.BulkEdit.cs:BulkEditAsync"] = Guarded,
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkDeleteAsync"] = Guarded,
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkMoveAccountAsync"] = Guarded,
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkSetReconStatusAsync"] = Guarded,
@@ -51,17 +74,19 @@ public sealed class BalanceGuardCatalogTests
         ["Db/Repositories/FeedConnectionsRepository.cs:DeleteAsync"] =
             "the connection row; its cascade clears accounts' references to it",
         ["Db/Repositories/InvestmentTransactionsRepository.InKind.cs:ConvertInKindTransferAsync"] = Guarded,
+        ["Db/Repositories/InvestmentTransactionsRepository.cs:ApproveAsync"] =
+            "a header's review flag and edit version only, no frame field; it takes the lock so the version is checked under it",
         ["Db/Repositories/InvestmentTransactionsRepository.cs:CreateAsync"] = Guarded,
         ["Db/Repositories/InvestmentTransactionsRepository.cs:DeleteAsync"] = Guarded,
         ["Db/Repositories/InvestmentTransactionsRepository.cs:PatchCoreAsync"] = Guarded,
         ["Db/Repositories/InvestmentTransactionsRepository.cs:ReplanTransferSharesAsync"] = Guarded,
         ["Db/Repositories/LedgerConsistencyRepository.cs:RepairCategoryAmountsAsync"] = Guarded,
         ["Db/Repositories/LedgerConsistencyRepository.cs:RepairHoldingsCurrencyAsync"] = Guarded,
+        ["Db/Repositories/LedgerConsistencyRepository.cs:RepairStoredNotesAsync"] =
+            "the stored notes columns (LegNotes.RecomputeAsync) and the headers' edit version, none a frame field",
         ["Db/Repositories/LedgerConsistencyRepository.cs:RewriteCoreAsync#1"] = "the reminder auto-post schedule",
-        ["Db/Repositories/LedgerConsistencyRepository.cs:RewriteCoreAsync#2"] =
-            "the stored notes columns (LegNotes.RecomputeAsync), none a frame field",
-        ["Db/Repositories/LedgerConsistencyRepository.cs:RewriteCoreAsync#3"] = "trade-derived security prices",
-        ["Db/Repositories/LedgerConsistencyRepository.cs:RewriteCoreAsync#4"] =
+        ["Db/Repositories/LedgerConsistencyRepository.cs:RewriteCoreAsync#2"] = "trade-derived security prices",
+        ["Db/Repositories/LedgerConsistencyRepository.cs:RewriteCoreAsync#3"] =
             "a header's posting counts, not a frame field",
         ["Db/Repositories/LedgerConsistencyRepository.StrayClearedMarks.cs:RepairStrayClearedMarksAsync"] = Guarded,
         ["Db/Repositories/LedgersRepository.cs:DeleteAsync"] =
@@ -88,6 +113,8 @@ public sealed class BalanceGuardCatalogTests
         ["Db/Repositories/TransactionsRepository.cs:PatchCoreAsync"] = Guarded,
         ["Db/Repositories/TransactionsRepository.cs:RecategorizeAsync"] = Guarded,
         ["Db/Repositories/TransactionsRepository.cs:RecategorizeSplitPostingsAsync"] = Guarded,
+        ["Db/Repositories/TransactionsRepository.cs:RefuseStaleBatchAsync"] =
+            "reads edit versions and writes nothing; it releases the lock without committing",
         ["Db/Repositories/TransactionsRepository.cs:SetReconStatusAsync"] = Guarded,
         ["Db/Repositories/TransactionsRepository.cs:SetTransactionTagsAsync"] =
             "tags and their notes only; the lock orders its in-kind check against a convert",
@@ -140,6 +167,8 @@ public sealed class BalanceGuardCatalogTests
     private static readonly Dictionary<string, string> SetStatements = new(StringComparer.Ordinal)
     {
         ["Db/Repositories/AccountsRepository.cs:MergeCategoryAsync"] = Guarded,
+        ["Db/Repositories/BulkTransactionsRepository.cs:BulkApproveAsync"] =
+            "a header's review flag, which is no frame field",
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkDeleteAsync"] = Guarded,
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkMoveAccountAsync"] = Guarded,
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkSetReconStatusAsync"] = Guarded,
@@ -148,6 +177,10 @@ public sealed class BalanceGuardCatalogTests
             "a header's action and its legs' posting roles, neither a frame field",
         ["Db/Repositories/SecuritiesRepository.cs:MergeSecuritiesAsync"] = Guarded,
         ["Db/Repositories/LedgerConsistencyRepository.StrayClearedMarks.cs:RepairStrayClearedMarksAsync"] = Guarded,
+        ["Db/TransactionBackgroundBumps.cs:BumpAsync"] =
+            "the headers' edit version only (ADR-0125 D6), which is no frame field; its callers hold the guard of the write it follows",
+        ["Snapshots/LedgerSnapshotsRepository.cs:RestoreAsync"] =
+            "the restored headers' edit version only (ADR-0125), which is no frame field; the restore's own digest comparison guards the rest",
     };
 
     internal static readonly Regex SetCall = new(@"\bExecute(Update|Delete)Async\(", RegexOptions.Compiled);

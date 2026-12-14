@@ -19,7 +19,7 @@ Add `recurring_transactions` to the Phase 1 schema, with columns sufficient to r
 - `start_date`, `end_date`, `next_due_date`, `last_acknowledged_date`.
 - `is_loan_reminder`, `is_active`, `origin`.
 
-Importer (Phase 2) populates this table from the `reminder` rows. UI for managing recurring transactions is deferred — the schema is in place so importer doesn't lose data.
+Importer (Phase 2) populates this table from the `reminder` rows. UI for managing recurring transactions was deferred — the schema is in place so importer doesn't lose data. (Since shipped: the reminders API and UI exist, and the table was later reshaped around a template header in migration 124, so the target account, description, memo, amount, frequency, `monthly_day`, `weekly_dow` and `interval_units` columns above no longer exist; `source_account_id` was re-added in migration 125 as a nullable display pointer.)
 
 ## Consequences
 
@@ -29,7 +29,7 @@ Importer (Phase 2) populates this table from the `reminder` rows. UI for managin
 - One ADR documents the deviation from the architecture doc.
 
 **Negative**
-- The table sits unused at the application layer until the recurring-transaction UI ships. The cost is one CREATE TABLE statement.
+- The table sat unused at the application layer until the recurring-transaction UI shipped (it now has). The cost was one CREATE TABLE statement.
 
 ## Alternatives considered
 

@@ -43,7 +43,7 @@ function makeAccount(overrides: Partial<AccountSummary> & { id: string }): Accou
         feedConnectionId: null,
         needsReviewCount: 0,
         holdingsAccountId: null,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
         ...overrides,
     };
 }

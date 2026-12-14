@@ -74,10 +74,12 @@ public static class FileIngestEndpoints
                  LedgersRepository ledgers,
                  AccountsRepository accounts,
                  IngestOrchestrator orchestrator,
+                 ProviderSecurityMappingsRepository securityMappings,
                  CancellationToken cancellationToken) =>
                     PreviewAsync(ledgerId, file, currentUser, ledgers, orchestrator,
                                  providerKey, errorPrefix, cancellationToken,
-                                 accountId: accountId, accounts: accounts))
+                                 accountId: accountId, accounts: accounts,
+                                 securityMappings: securityMappings))
              .WithMetadata(new RequestSizeLimitAttribute(MaxUploadBytes));
 
         group.MapPost("/import",
@@ -85,16 +87,20 @@ public static class FileIngestEndpoints
                  IFormFile? file,
                  [FromForm] Guid accountId,
                  [FromForm] string providerAccountId,
+                 [FromForm] string? securityMappings,
                  ICurrentUserAccessor currentUser,
                  LedgersRepository ledgers,
                  AccountsRepository accounts,
                  IngestOrchestrator orchestrator,
                  Quotes.MarketSeries.MarketSeriesBackfill backfill,
                  Db.AppDbContext db,
+                 ProviderSecurityMappingsRepository providerSecurityMappings,
                  CancellationToken cancellationToken) =>
                     ImportAsync(ledgerId, file, accountId, providerAccountId, currentUser,
                                 ledgers, accounts, orchestrator, backfill, db,
-                                providerKey, errorPrefix, cancellationToken))
+                                providerKey, errorPrefix, cancellationToken,
+                                securityMappingsJson: securityMappings,
+                                providerSecurityMappings: providerSecurityMappings))
              .WithMetadata(new RequestSizeLimitAttribute(MaxUploadBytes));
 
         return routes;
@@ -119,6 +125,9 @@ public static class FileIngestEndpoints
     /// (ADR-0114 D15). Without it the preview parses with no currency.
     /// </param>
     /// <param name="accounts">Required with <paramref name="accountId"/>.</param>
+    /// <param name="securityMappings">When given, each security an account block references
+    /// reports the ledger security an existing mapping already resolves it to (FU-023).
+    /// Read only.</param>
     internal static async Task<IResult> PreviewAsync(
         Guid ledgerId,
         IFormFile? file,
@@ -130,7 +139,8 @@ public static class FileIngestEndpoints
         CancellationToken cancellationToken,
         Ingest.Csv.CsvMapping? csvMapping = null,
         Guid? accountId = null,
-        AccountsRepository? accounts = null)
+        AccountsRepository? accounts = null,
+        ProviderSecurityMappingsRepository? securityMappings = null)
     {
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
@@ -173,14 +183,54 @@ public static class FileIngestEndpoints
             return BusinessError.Problem($"{errorPrefix}_parse_failed", ex.Message);
         }
 
+        // The mapping each referenced security already has, so the dialog asks only
+        // about the ones still open. Keyed by the id the provider resolved, which is the
+        // key an import stores it under.
+        IReadOnlyDictionary<string, Guid> mapped = new Dictionary<string, Guid>(StringComparer.Ordinal);
+        if (securityMappings is not null)
+        {
+            var ids = parsed.DiscoveredAccounts
+                .SelectMany(a => a.Securities ?? [])
+                .Select(s => s.ProviderSecurityId)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            mapped = await securityMappings.ResolveManyAsync(
+                ledgerId, providerKey, ids, cancellationToken).ConfigureAwait(false);
+        }
+
         return Results.Ok(new FileIngestPreviewResponse(
             Accounts: parsed.DiscoveredAccounts
                 .Select(a => new FileIngestAccountDto(
-                    a.ProviderAccountId, a.AccountType, a.Currency, a.TransactionCount))
+                    a.ProviderAccountId, a.AccountType, a.Currency, a.TransactionCount,
+                    (a.Securities ?? [])
+                        .Select(s => new FileIngestSecurityDto(
+                            s.ProviderSecurityId, s.Name, s.Ticker, s.Cusip, s.IdType, s.TransactionCount,
+                            mapped.TryGetValue(s.ProviderSecurityId, out var sid) ? sid : null))
+                        .ToList()))
                 .ToList(),
             Errors: parsed.Errors
                 .Select(e => new FileIngestErrorDto(e.Code, e.Message))
                 .ToList()));
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions MappingJson =
+        new(System.Text.Json.JsonSerializerDefaults.Web);
+
+    /// <summary>The <c>securityMappings</c> field as a list, or null when it is not a
+    /// JSON list of the right shape.</summary>
+    private static List<FileIngestSecurityMappingDto>? ParseSecurityMappings(string json)
+    {
+        try
+        {
+            var list = System.Text.Json.JsonSerializer
+                .Deserialize<List<FileIngestSecurityMappingDto?>>(json, MappingJson);
+            if (list is null || list.Any(m => m is null)) return null;
+            return list!.ConvertAll(m => m!);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -206,7 +256,9 @@ public static class FileIngestEndpoints
         string providerKey,
         string errorPrefix,
         CancellationToken cancellationToken,
-        Ingest.Csv.CsvMapping? csvMapping = null)
+        Ingest.Csv.CsvMapping? csvMapping = null,
+        string? securityMappingsJson = null,
+        ProviderSecurityMappingsRepository? providerSecurityMappings = null)
     {
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
@@ -228,6 +280,32 @@ public static class FileIngestEndpoints
         if (!belongs)
             return BusinessError.Problem(BusinessError.Codes.AccountNotInLedger,
                 "Account does not belong to this ledger.");
+
+        // FU-023: the security mappings the user chose in the dialog, applied BEFORE the
+        // run so every row of a matched security resolves on its next read (ADR-0038).
+        // All or nothing: a refused entry returns here with no mapping and no import row
+        // written.
+        if (!string.IsNullOrWhiteSpace(securityMappingsJson))
+        {
+            ArgumentNullException.ThrowIfNull(providerSecurityMappings);
+            var parsedMappings = ParseSecurityMappings(securityMappingsJson);
+            if (parsedMappings is null)
+                return BusinessError.Problem($"{errorPrefix}_security_mappings_invalid",
+                    "securityMappings must be a JSON list of { providerSecurityId, securityId }.");
+            var applied = await providerSecurityMappings.UpsertManyAsync(
+                ledgerId, providerKey,
+                parsedMappings.Select(m => (m.ProviderSecurityId, m.SecurityId)).ToList(),
+                currentUser.UserId, cancellationToken).ConfigureAwait(false);
+            switch (applied)
+            {
+                case ProviderSecurityMappingsRepository.UpsertManyResult.EmptyProviderSecurityId:
+                    return BusinessError.Problem($"{errorPrefix}_security_mappings_invalid",
+                        "Every security mapping needs a non-empty providerSecurityId.");
+                case ProviderSecurityMappingsRepository.UpsertManyResult.SecurityNotInLedger:
+                    return BusinessError.Problem(BusinessError.Codes.SecurityNotInLedger,
+                        "A mapped security does not belong to this ledger.");
+            }
+        }
 
         // ADR-0114 D11: an imported row dated before the ledger's earliest day, or on a
         // brokerage before its first funding, moves the starts earlier. A file import is the

@@ -96,7 +96,7 @@ export function scheduleIn(state: LoanScheduleResult['state'], over: Partial<Loa
 /** The Home Mortgage's detail, as the account editor reads it. */
 export const MORTGAGE_DETAIL: AccountDetail = {
     id: HOME_MORTGAGE, ledgerId: 'ledger-1', parentId: null, name: 'Home Mortgage', accountType: 'loan',
-    categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false, institutionName: null,
+    categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false, version: 1, institutionName: null,
     accountNumber: null, routingNumber: null, accountUrl: null, notes: null, openingBalance: -240000,
     openedOn: '2022-08-01', taxStatus: null, countsInNetWorth: true,
     loanTerms: {

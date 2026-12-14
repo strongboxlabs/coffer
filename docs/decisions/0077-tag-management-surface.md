@@ -132,6 +132,10 @@ zero-usage tag on demand. No automatic/on-write cleanup.
 The register tag filter remains a single exact-match dimension, now with
 autocomplete (existing tags only — no "create"). Multi-tag (`ANY`/`ALL`)
 and an "untagged" filter are deferred (follow-ups).
+*(Amended 2026-12-07: the filter takes several tags, OR'd within the
+dimension, and an untagged option exists; see
+[ADR-0076](0076-register-filter-single-source-of-truth.md) and
+[ADR-0121](0121-multi-item-filters-are-checkbox-lists.md).)*
 
 ### D7 — Placement: a top-level destination, not a Settings tab
 
@@ -152,6 +156,7 @@ change.
   the editor autocomplete, the filter autocomplete, the chip colours, and
   the management panel — one fetch, one cache, and a mutation there
   repaints all of them.
-- **Deferred:** bulk-tag from the register selection (still blocked on the
-  Phase 6 override-write surface), multi-tag / untagged filtering, and
-  clear-colour-to-gray. Tracked in `docs/maintainer/follow-ups.md`.
+- **Deferred at the time, since shipped:** bulk-tag from the register
+  selection (`bulk-set-tags`, FU-027) and multi-tag / untagged filtering
+  (ADR-0076, ADR-0121). Clear-colour-to-gray is still deferred: a
+  PATCH with no colour leaves the colour unchanged, and an invalid one is refused.

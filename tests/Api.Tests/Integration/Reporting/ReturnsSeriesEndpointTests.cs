@@ -321,7 +321,7 @@ public sealed class ReturnsSeriesEndpointTests : DatabaseTest
         foreach (var name in new[]
                  {
                      "startDate", "endDate", "startValue", "endValue", "netContributions", "contributionsIn",
-                     "contributionsOut", "gain", "moneyWeightedReturn", "timeWeightedReturn", "currencyCode",
+                     "contributionsOut", "gain", "moneyWeightedReturn", "timeWeightedReturn", "timeWeightedCumulative", "currencyCode",
                  })
             Assert.True(summary.TryGetProperty(name, out _), $"summary is missing {name}");
         // The payment from A to B is inside the group: only the bank's money came in.
@@ -409,7 +409,7 @@ public sealed class ReturnsSeriesEndpointTests : DatabaseTest
                          "scope", "startDate", "endDate", "startValue", "endValue", "netContributions",
                          "contributionsIn", "contributionsOut", "contributionsBySource", "gain",
                          "moneyWeightedReturn", "moneyWeightedUnavailableReason", "timeWeightedReturn",
-                         "timeWeightedUnavailableReason", "timeWeightedCoveredYears", "timeWeightedCoveredDays",
+                         "timeWeightedCumulative", "timeWeightedUnavailableReason", "timeWeightedCoveredYears", "timeWeightedCoveredDays",
                          "accounts", "currencyCode", "rateUnavailable",
                      })
                 Assert.Equal(scalar.GetProperty(name).GetRawText(), summary.GetProperty(name).GetRawText());

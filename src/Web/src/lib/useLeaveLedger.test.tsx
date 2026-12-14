@@ -38,7 +38,7 @@ const ACCOUNT_A: AccountSummary = {
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
     institutionName: null,
     importProviderKey: null,
 };

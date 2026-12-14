@@ -37,7 +37,7 @@ const account = (over: Partial<AccountSummary>): AccountSummary => ({
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
     ...over,
 });
 

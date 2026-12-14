@@ -15,6 +15,8 @@ import type { AccountSummary } from '@/lib/types';
  * switch the layout; the browser applying them is not shown here.
  */
 
+import { editorConflictFixture } from '@/routes/ledgers/register/shell/editorConflictFixture';
+
 const LEDGER_ID = '00000000-0000-0000-0000-000000000010';
 const ACCOUNT_ID = '00000000-0000-0000-0000-000000000200';
 const CATEGORY_ID = '00000000-0000-0000-0000-000000000300';
@@ -25,7 +27,7 @@ const NARROW = '@max-3xl/dialog:';
 const base: Omit<AccountSummary, 'id' | 'name' | 'accountType'> = {
     ledgerId: LEDGER_ID, parentId: null, categoryKind: null, currencyCode: 'USD', isActive: true,
     isSystem: false, feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 };
 const ACCOUNTS: AccountSummary[] = [
     { ...base, id: ACCOUNT_ID, name: 'Brokerage A', accountType: 'investment' },
@@ -45,9 +47,9 @@ function renderEditor(layout: 'dialog' | 'register') {
         ledgerId: LEDGER_ID,
         brokerageAccountId: ACCOUNT_ID,
         accounts: ACCOUNTS,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
         onCancel: () => {},
-        mode: { kind: 'edit' as const, headerId: HEADER_ID, initialDraft: DRAFT, onSaved: () => {} },
+        mode: { kind: 'edit' as const, conflict: editorConflictFixture, headerId: HEADER_ID, initialDraft: DRAFT, onSaved: () => {} },
     };
     return render(
         <QueryClientProvider client={client}>
@@ -127,7 +129,7 @@ describe('the investment editor in a dialog', () => {
 describe('the investment editor\'s hint chips', () => {
     beforeEach(() => {
         vi.spyOn(apiModule, 'fetchInvestmentMergeCandidates').mockResolvedValue([{
-            headerId: '00000000-0000-0000-0000-000000000bbb', postedAt: '2026-04-30T00:00:00Z', dayDelta: -1,
+            headerId: '00000000-0000-0000-0000-000000000bbb', version: 1, postedAt: '2026-04-30T00:00:00Z', dayDelta: -1,
             action: 'misc', derivedAction: 'misc', securityTicker: null, shares: null, unitPrice: null,
             amount: -75, payee: 'Payee Two', counterpartyAccountId: null, counterpartyAccountName: null,
             origin: 'manual',

@@ -574,6 +574,65 @@ public sealed class LaterTransfersWritersTests : DatabaseTest
         Assert.Equal([(10m, OwnLot), (5m, LaterLot)], await CarriedAsync(rig, second));
     }
 
+    /// <summary>
+    /// A re-plan rewrites the slices and legs of the transfers it plans again, which their editors
+    /// load: each is bumped once (ADR-0125 D6, background bump), an editor open on one is refused
+    /// when it saves, and a repair that finds the chain healthy bumps nothing.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task A_re_plan_bumps_each_transfer_it_rewrites_once_and_a_healthy_repair_bumps_none(Boundary.Position p)
+    {
+        await using var rig = await RigAsync(p);
+        var early = await LotsAsync(rig);
+        var (first, second) = await rig.ChainAsync();
+        await using (var context = Db.NewServiceFactory().Create())
+        {
+            var row = await context.TxnHeaders.SingleAsync(h => h.Id == early);
+            row.PostedAt = Utc(2026, 6, 1);
+            await context.SaveUncheckedUnderGuardAsync(rig.Id,
+                "a lot re-dated by a write that re-plans no later transfer, which leaves the first move out of step");
+        }
+        async Task<(long First, long Second)> VersionsAsync()
+        {
+            await using var db = Db.NewDbContext();
+            var rows = await db.TxnHeaders.AsNoTracking().Where(h => h.Id == first || h.Id == second)
+                .ToDictionaryAsync(h => h.Id, h => h.Version);
+            return (rows[first], rows[second]);
+        }
+        var opened = await VersionsAsync();
+
+        await BalanceEffects.AssertTransferLotsHealthyAsync(Db, rig.Id, BalanceWriter.TransferReplan, async () =>
+        {
+            await using var context = Db.NewRequestDbContextAsUser(rig.Ledger.UserId);
+            Assert.True((await new InvestmentTransactionsRepository(context, TimeProvider.System)
+                .ReplanTransferSharesAsync(rig.Id, first, CancellationToken.None)).Succeeded);
+        }, healthyBefore: false);
+
+        // The first move and the second it changes: one bump each.
+        Assert.Equal((opened.First + 1, opened.Second + 1), await VersionsAsync());
+
+        // An editor opened before the re-plan is refused, and nothing changes.
+        await using var factory = new ApiFactory(Db).WithoutDevAuth().WithoutVersionFill();
+        var cookie = await rig.Ledger.IssueSessionCookieAsync();
+        using var stale = factory.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
+        stale.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
+        var request = new HttpRequestMessage(HttpMethod.Delete, $"/api/ledgers/{rig.Id}/investment-transactions/{first}");
+        request.Headers.TryAddWithoutValidation("If-Match", $"\"{opened.First}\"");
+        var refused = await stale.SendAsync(request);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Equal((opened.First + 1, opened.Second + 1), await VersionsAsync());
+
+        // The ledger is healthy, so the Transfer lots repair finds nothing to re-plan.
+        await using (var context = Db.NewRequestDbContextAsUser(rig.Ledger.UserId))
+        {
+            var consistency = new LedgerConsistencyRepository(
+                context, new RegisterRepository(context, TimeProvider.System), new HoldingsRecomputeService(context), TimeProvider.System);
+            await consistency.RewriteAsync(rig.Id, ConsistencyProjections.TransferLots, default, CancellationToken.None);
+        }
+        Assert.Equal((opened.First + 1, opened.Second + 1), await VersionsAsync());
+    }
+
     /// <summary>A sale of five on the first brokerage and a buy of five on the second, one
     /// instant, after the chain is planned: the convert's move brings five of the early lot to
     /// the second brokerage before its own move out, where the hidden buy brought a late lot.
@@ -676,6 +735,32 @@ public sealed class LaterTransfersWritersTests : DatabaseTest
 
     [Theory]
     [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task A_bulk_date_edit_of_a_bank_row_on_a_brokerage_before_a_chain_leaves_both_moves_healthy(Boundary.Position p)
+    {
+        await using var rig = await RigAsync(p);
+        await LotsAsync(rig);
+        // The statement's bank-shaped row holds no shares: moving it across the chain's dates
+        // takes the later transfers' step, finds nothing to re-plan, and leaves both moves as
+        // they were.
+        var imported = await rig.ImportAsync(Db);
+        var (first, second) = await rig.ChainAsync();
+        var before = (await CarriedAsync(rig, first), await CarriedAsync(rig, second));
+
+        await BalanceEffects.AssertTransferLotsHealthyAsync(Db, rig.Id, BalanceWriter.BulkEdit, async () => await rig.OkAsync(await rig.Client.PostAsJsonAsync(
+            $"/api/ledgers/{rig.Id}/transactions/bulk-set-date", new BulkSetDateRequest
+            {
+                Selection = new SelectionRequest { Kind = "explicit", AccountId = rig.A, HeaderIds = [imported] },
+                Date = new DateOnly(2026, 2, 15),
+            })));
+        Assert.Equal(before.Item1, await CarriedAsync(rig, first));
+        Assert.Equal(before.Item2, await CarriedAsync(rig, second));
+        await using var db = Db.NewDbContext();
+        Assert.Equal(new DateOnly(2026, 2, 15),
+            DateOnly.FromDateTime((await db.TxnHeaders.AsNoTracking().SingleAsync(h => h.Id == imported)).PostedAt));
+    }
+
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
     public async Task A_bank_delete_of_a_winner_whose_merged_row_was_edited_into_a_sale_re_plans_both_moves(Boundary.Position p)
     {
         await using var rig = await RigAsync(p);
@@ -725,6 +810,52 @@ public sealed class LaterTransfersWritersTests : DatabaseTest
         Assert.Equal([(10m, Utc(2024, 6, 1)), (5m, OwnLot)], await CarriedAsync(rig, second));
     }
 
+    /// <summary>
+    /// A security merge bumps every header with a line on the folded security (ADR-0125 D6) and
+    /// re-plans the transfers whose lots change, which bumps each of those once: a transfer that is
+    /// both on the folded security and re-planned is bumped once, not twice, and so is each transfer
+    /// that is only re-planned and each header that is only on the folded security.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task A_security_merge_bumps_a_transfer_that_is_both_on_the_folded_security_and_re_planned_once(Boundary.Position p)
+    {
+        await using var rig = await RigAsync(p);
+        await LotsAsync(rig);
+        var other = await rig.Ledger.AddSecurityAsync("Index Fund Admiral", "IDXA");
+        var otherBuy = await rig.BuyAsync(rig.A, 10m, 1m, Utc(2024, 6, 1), security: other);
+        var (first, second) = await rig.ChainAsync();
+        // The folded security's own move of ten, after the chain's first: it carries the folded buy's lot.
+        var otherMove = await rig.PostAsync(new()
+        {
+            BrokerageAccountId = rig.A, Action = "transfer_shares", SecurityId = other, Shares = rig.S(10m),
+            TransferAccountId = rig.C, PostedAt = Utc(2026, 2, 10),
+        });
+        async Task<Dictionary<Guid, long>> VersionsAsync()
+        {
+            await using var db = Db.NewDbContext();
+            return await db.TxnHeaders.AsNoTracking().Where(h => h.LedgerId == rig.Id).ToDictionaryAsync(h => h.Id, h => h.Version);
+        }
+        var before = await VersionsAsync();
+        var carriedBefore = await CarriedAsync(rig, otherMove);
+
+        await using (var context = Db.NewRequestDbContextAsUser(rig.Ledger.UserId))
+        {
+            var outcome = await new SecuritiesRepository(context, TimeProvider.System)
+                .MergeSecuritiesAsync(rig.Id, other, rig.Security, dryRun: false);
+            Assert.Equal(SecuritiesRepository.MergeSecuritiesResult.Ok, outcome.Result);
+        }
+
+        // The move of the folded security now takes an older lot of the merged one: it was re-planned.
+        Assert.NotEqual(carriedBefore, await CarriedAsync(rig, otherMove));
+        var after = await VersionsAsync();
+        foreach (var header in new[] { otherBuy, otherMove, first, second })
+            Assert.Equal(before[header] + 1, after[header]);
+        // Nothing else of the ledger moved.
+        foreach (var header in before.Keys.Except([otherBuy, otherMove, first, second]))
+            Assert.Equal(before[header], after[header]);
+    }
+
     // ---- The account and repair writers --------------------------------------------------
 
     [Theory]
@@ -736,8 +867,7 @@ public sealed class LaterTransfersWritersTests : DatabaseTest
         var (first, second) = await rig.ChainAsync();
         Assert.Equal([(10m, EarlyLot)], await CarriedAsync(rig, first));
 
-        await BalanceEffects.AssertTransferLotsHealthyAsync(Db, rig.Id, BalanceWriter.TradeCommission, async () => await rig.OkAsync(await rig.Client.PatchAsJsonAsync(
-            $"/api/ledgers/{rig.Id}/accounts/{rig.A}/trade-commission", new PatchAccountTradeCommissionRequest { Enabled = true })));
+        await BalanceEffects.AssertTransferLotsHealthyAsync(Db, rig.Id, BalanceWriter.TradeCommission, async () => await rig.OkAsync(await TradeCommission.PatchAsync(rig.Factory, rig.Id, rig.A, enabled: true)));
         Assert.Equal([(10m, EarlyLot)], await CarriedAsync(rig, first));
         Assert.Equal([(10m, EarlyLot), (5m, OwnLot)], await CarriedAsync(rig, second));
     }
@@ -747,8 +877,7 @@ public sealed class LaterTransfersWritersTests : DatabaseTest
     public async Task The_category_amounts_repair_re_plans_both_moves_onto_the_fee_it_mirrors(Boundary.Position p)
     {
         await using var rig = await RigAsync(p);
-        await rig.OkAsync(await rig.Client.PatchAsJsonAsync(
-            $"/api/ledgers/{rig.Id}/accounts/{rig.A}/trade-commission", new PatchAccountTradeCommissionRequest { Enabled = true }));
+        await rig.OkAsync(await TradeCommission.PatchAsync(rig.Factory, rig.Id, rig.A, enabled: true));
         var early = await LotsAsync(rig, earlyFee: 7m);
         // The fee's category line no longer the cash line negated: what the finding repairs.
         await using (var context = Db.NewServiceFactory().Create())
@@ -882,8 +1011,7 @@ public sealed class LaterTransfersWritersTests : DatabaseTest
         // The trade-commission switch judges every transfer out of the brokerage from its
         // start: the first move is left as the write found it, listed, and the switch saves.
         await BalanceEffects.AssertBalanceEffectAsync(rig.Id, BalanceWriter.TradeCommission, async () => await rig.OkAsync(
-            await rig.Client.PatchAsJsonAsync($"/api/ledgers/{rig.Id}/accounts/{rig.A}/trade-commission",
-                new PatchAccountTradeCommissionRequest { Enabled = true })));
+            await TradeCommission.PatchAsync(rig.Factory, rig.Id, rig.A, enabled: true)));
         Assert.Equal(first, Assert.Single((await BalanceEffects.TransferLotsAsync(Db, rig.Id)).Mismatches).HeaderId);
         Assert.Equal(stale, await SnapshotAsync(first));
     }
@@ -893,8 +1021,7 @@ public sealed class LaterTransfersWritersTests : DatabaseTest
     public async Task The_category_amounts_repair_reports_a_fee_line_whose_later_transfer_needs_a_missing_rate_and_mirrors_the_rest(Boundary.Position p)
     {
         await using var rig = await RigAsync(p);
-        await rig.OkAsync(await rig.Client.PatchAsJsonAsync(
-            $"/api/ledgers/{rig.Id}/accounts/{rig.A}/trade-commission", new PatchAccountTradeCommissionRequest { Enabled = true }));
+        await rig.OkAsync(await TradeCommission.PatchAsync(rig.Factory, rig.Id, rig.A, enabled: true));
         var early = await LotsAsync(rig, earlyFee: 7m);
         // A bank row with a category line, beside the trade: no transfer reads it.
         var checking = await rig.Ledger.AddBankAccountAsync("Checking");

@@ -57,7 +57,8 @@ public sealed class FeedNotesWriterTests : DatabaseTest
         }
     }
 
-    private async Task<Feed> FeedAsync(Func<string> transaction, NotesTableCommandCounter? counter = null)
+    private async Task<Feed> FeedAsync(
+        Func<string> transaction, Microsoft.EntityFrameworkCore.Diagnostics.IInterceptor? counter = null)
     {
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var keys = Db.NewLedgerKeyService();
@@ -205,6 +206,181 @@ public sealed class FeedNotesWriterTests : DatabaseTest
         Assert.Equal("Cafe Corner", (await RowAsync(feed)).Payee);
         var originals = await OriginalsAsync(row.Id);
         Assert.Equal(("Corner Cafe", "CORNER CAFE 0042"), (originals.Payee, originals.Memo));
+    }
+
+    private async Task<long> VersionAsync(Guid headerId)
+    {
+        await using var db = Db.NewDbContext();
+        return await db.TxnHeaders.AsNoTracking().Where(h => h.Id == headerId).Select(h => h.Version).SingleAsync();
+    }
+
+    /// <summary>A save made from a copy of the row that was read at <paramref name="version"/>.</summary>
+    private static Task<HttpResponseMessage> StalePayeeSaveAsync(Feed feed, Guid headerId, long version) =>
+        feed.Client.PatchAsJsonAsync($"/api/ledgers/{feed.Ledger.LedgerId}/transactions/{headerId}",
+            new PatchTransactionRequest { Payee = "Typed by hand", Version = version });
+
+    /// <summary>
+    /// The backfill changes the payee and memo an editor loaded (ADR-0125 D6, background bump): the
+    /// row's version moves once, an editor open on the old copy is refused with nothing written,
+    /// and a resync that finds nothing left to backfill leaves the version alone.
+    /// </summary>
+    [Fact]
+    public async Task The_resync_backfill_bumps_the_row_once_and_an_editor_open_before_it_is_refused()
+    {
+        var transaction = WithoutPayee;
+        await using var feed = await FeedAsync(() => transaction);
+        await feed.SyncAsync();
+        var row = await RowAsync(feed);
+        var opened = await VersionAsync(row.Id);
+
+        transaction = WithPayee;
+        await feed.SyncAsync();
+        Assert.Equal(opened + 1, await VersionAsync(row.Id));
+
+        var refused = await StalePayeeSaveAsync(feed, row.Id, opened);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Contains("transaction-version-conflict", await refused.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal("Corner Cafe", (await RowAsync(feed)).Payee);
+        Assert.Equal(opened + 1, await VersionAsync(row.Id));
+
+        await feed.SyncAsync();
+        Assert.Equal(opened + 1, await VersionAsync(row.Id));
+    }
+
+    /// <summary>
+    /// A bank that posts a pending row clears is_pending and takes its figure: the row's version
+    /// moves once, an editor open on the pending copy is refused with nothing written, and the
+    /// next sync of the posted row changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task A_promotion_on_clear_bumps_the_row_once_and_an_editor_open_on_the_pending_row_is_refused()
+    {
+        var pending = true;
+        await using var feed = await FeedAsync(() =>
+            $$"""{"id":"t-1","posted":1715000000,"amount":"-42.50","payee":"Corner Cafe","description":"CORNER CAFE 0042","pending":{{(pending ? "true" : "false")}}}""");
+        await feed.SyncAsync();
+        var row = await RowAsync(feed);
+        var opened = await VersionAsync(row.Id);
+
+        pending = false;
+        await feed.SyncAsync();
+        Assert.Equal(opened + 1, await VersionAsync(row.Id));
+
+        var refused = await StalePayeeSaveAsync(feed, row.Id, opened);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+        Assert.Equal("Corner Cafe", (await RowAsync(feed)).Payee);
+
+        await feed.SyncAsync();
+        Assert.Equal(opened + 1, await VersionAsync(row.Id));
+    }
+
+    /// <summary>
+    /// The run reads a row before it takes the ledger lock, so a person's save of that row can
+    /// commit between the read and the lock. The run's bump adds one to the stored version under the
+    /// lock rather than writing the value it read plus one, so both writes count: here the person's
+    /// save lands at the version read (204), the sync's promotion follows, and the row ends two
+    /// versions past the copy both started from. An editor reloaded after the person's save, which
+    /// holds the version in between, is refused: the promotion changed the amount it shows.
+    /// </summary>
+    [Fact]
+    public async Task A_person_save_between_the_run_reading_a_row_and_taking_the_lock_is_not_cancelled_by_the_bump()
+    {
+        var pending = true;
+        var gate = new UserSaveBeforeIngestLock();
+        await using var feed = await FeedAsync(() =>
+            $$"""{"id":"t-1","posted":1715000000,"amount":"-42.50","payee":"Corner Cafe","description":"CORNER CAFE 0042","pending":{{(pending ? "true" : "false")}}}""",
+            gate);
+        await feed.SyncAsync();
+        var row = await RowAsync(feed);
+        var opened = await VersionAsync(row.Id);
+
+        var saveStatus = (HttpStatusCode)0;
+        gate.Action = async () =>
+        {
+            var saved = await feed.Client.PatchAsJsonAsync(
+                $"/api/ledgers/{feed.Ledger.LedgerId}/transactions/{row.Id}",
+                new PatchTransactionRequest { Payee = "Typed by hand", Version = opened });
+            saveStatus = saved.StatusCode;
+        };
+        pending = false;
+        gate.Active = true;
+        await feed.SyncAsync();
+
+        // The contention happened: the person's save ran after the run's read and before its lock.
+        Assert.True(gate.Fired, "the run never reached its lock after reading the row, so nothing was contended");
+        Assert.Equal(HttpStatusCode.NoContent, saveStatus);
+        Assert.Equal(opened + 2, await VersionAsync(row.Id));
+
+        var refused = await StalePayeeSaveAsync(feed, row.Id, opened + 1);
+        Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+    }
+
+    /// <summary>
+    /// A sync moves the account's last-sync stamp, which the feed panel's sync-from editor shows,
+    /// pre-fills and sends back (ADR-0126 D2, rule b): the account's version moves once with it, and
+    /// an editor opened before the sync is refused with the stamp as the sync left it.
+    /// </summary>
+    [Fact]
+    public async Task A_sync_that_moves_the_last_sync_stamp_bumps_the_account_once_and_a_stale_sync_from_editor_is_refused()
+    {
+        await using var feed = await FeedAsync(() => WithPayee);
+        async Task<(long Version, DateTime? Stamp)> AccountAsync()
+        {
+            await using var db = Db.NewDbContext();
+            var row = await db.Accounts.AsNoTracking().SingleAsync(a => a.Id == feed.Bank);
+            return (row.Version, row.LastSimpleFinSyncAt);
+        }
+
+        var opened = await AccountAsync();
+        await feed.SyncAsync();
+        var synced = await AccountAsync();
+        Assert.NotNull(synced.Stamp);
+        Assert.NotEqual(opened.Stamp, synced.Stamp);
+        Assert.Equal(opened.Version + 1, synced.Version);
+
+        var stale = await feed.Client.PatchAsJsonAsync(
+            $"/api/ledgers/{feed.Ledger.LedgerId}/accounts/{feed.Bank}/sync-from-date",
+            new PatchAccountSyncFromDateRequest { SyncFromDate = new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc), Version = opened.Version });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Equal(synced, await AccountAsync());
+
+        var current = await feed.Client.PatchAsJsonAsync(
+            $"/api/ledgers/{feed.Ledger.LedgerId}/accounts/{feed.Bank}/sync-from-date",
+            new PatchAccountSyncFromDateRequest { SyncFromDate = new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc), Version = synced.Version });
+        Assert.Equal(HttpStatusCode.NoContent, current.StatusCode);
+        var set = await AccountAsync();
+        Assert.Equal(new DateTime(2026, 1, 5, 0, 0, 0, DateTimeKind.Utc), set.Stamp);
+        Assert.Equal(synced.Version + 1, set.Version);
+    }
+
+    /// <summary>Runs <see cref="Action"/> once, in the run that is being watched, just before its
+    /// first ledger-lock command that follows a read of the transaction headers.</summary>
+    private sealed class UserSaveBeforeIngestLock : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _state;
+
+        public bool Active { get; set; }
+
+        public Func<Task>? Action { get; set; }
+
+        public bool Fired => Volatile.Read(ref _state) == 2;
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Active && Action is not null)
+            {
+                var text = command.CommandText;
+                if (Volatile.Read(ref _state) == 0 && text.Contains("FROM txn_headers", StringComparison.Ordinal))
+                    Interlocked.CompareExchange(ref _state, 1, 0);
+                else if (text.Contains("fn_ledger_write_lock", StringComparison.Ordinal)
+                         && Interlocked.CompareExchange(ref _state, 2, 1) == 1)
+                    await Action();
+            }
+            return result;
+        }
     }
 
     private async Task<Coffer.Api.Db.Entities.TxnHeaderOriginalRow> OriginalsAsync(Guid headerId)

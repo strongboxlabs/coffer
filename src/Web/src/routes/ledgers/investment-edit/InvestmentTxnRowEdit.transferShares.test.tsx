@@ -20,6 +20,8 @@ import type { AccountSummary } from '@/lib/types';
  * is synthetic.
  */
 
+import { editorConflictFixture } from '@/routes/ledgers/register/shell/editorConflictFixture';
+
 const LEDGER_ID = '00000000-0000-0000-0000-000000000010';
 const SOURCE_ID = '00000000-0000-0000-0000-000000000201';
 const SOURCE_HOLDINGS_ID = '00000000-0000-0000-0000-000000000211';
@@ -34,7 +36,7 @@ const brokerage = (
 ): AccountSummary => ({
     id, name, ledgerId: LEDGER_ID, parentId: null, accountType: 'investment', categoryKind: null,
     currencyCode, isActive: true, isSystem: false, feedConnectionId: null, needsReviewCount: 0,
-    holdingsAccountId, isTradeCommission: false,
+    holdingsAccountId, version: 1, isTradeCommission: false,
 });
 
 // The destination keeps another currency, so the preview's costs say whose they are:
@@ -137,7 +139,7 @@ function renderFrom(registerAccountId: string) {
                 cols="1fr"
                 onCancel={() => {}}
                 mode={{
-                    kind: 'edit',
+                    kind: 'edit', conflict: editorConflictFixture,
                     headerId: HEADER_ID,
                     initialDraft: legsToDraft('transfer_shares', registerAccountId, header, LEGS),
                     needsReview: false,
@@ -308,7 +310,7 @@ describe.each(TRANSFER_SHAPES.map((s) => [s.name, s] as const))('a transfer of s
                     cols="1fr"
                     onCancel={() => {}}
                     mode={{
-                        kind: 'edit',
+                        kind: 'edit', conflict: editorConflictFixture,
                         headerId: HEADER_ID,
                         initialDraft: legsToDraft('transfer_shares', registerAccountId, shapeHeader,
                             transferLegs(shape, ids)),

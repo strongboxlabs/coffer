@@ -26,6 +26,10 @@ export interface RegisterScrollSurfaceProps {
     children: ReactNode;
     /** Scroll-track overlay (RegisterScrollTrack), sibling of the list. */
     scrollTrack?: ReactNode;
+    /** Position indicator (RegisterPositionIndicator), a sibling of the list that
+     *  takes no pointer events. Unlike `scrollTrack` it does not hide the native
+     *  scrollbar: it only says where the window sits, it cannot scroll. */
+    positionIndicator?: ReactNode;
 }
 
 export function RegisterScrollSurface({
@@ -33,6 +37,7 @@ export function RegisterScrollSurface({
     scrollRegionId,
     children,
     scrollTrack,
+    positionIndicator,
 }: RegisterScrollSurfaceProps) {
     // Hide the native scrollbar ONLY when the custom date-rail is mounted (it's
     // then the scroll affordance). When the rail is absent — a sort it can't
@@ -100,6 +105,7 @@ export function RegisterScrollSurface({
                 {children}
             </div>
             {scrollTrack}
+            {positionIndicator}
         </div>
     );
 }

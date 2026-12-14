@@ -13,14 +13,28 @@ import type { PatchTransactionRequest, RegisterEntry } from '@/lib/types';
  *
  * With `accountId`, both answer the saved header's entries on that account,
  * which the register swaps in place.
+ *
+ * `version` is the edited header's version the editor opened on (FU-100); the PATCH
+ * carries it in its body, the merge names it beside the survivor's
+ * (`body.mergeFromVersion`). The server refuses a stale one with 409.
  */
 export function saveBankEdit(
     ledgerId: string,
     headerId: string,
     body: PatchTransactionRequest,
-    accountId?: string,
+    accountId: string | undefined,
+    version: number,
 ): Promise<RegisterEntry[]> {
-    return body.mergeFromHeaderId
-        ? mergeTransaction(ledgerId, headerId, body.mergeFromHeaderId, accountId)
-        : patchTransaction(ledgerId, headerId, body, accountId);
+    if (body.mergeFromHeaderId) {
+        if (body.mergeFromVersion === undefined) {
+            throw new Error('A merge names the survivor\'s version, and this one has none.');
+        }
+        return mergeTransaction(ledgerId, headerId, body.mergeFromHeaderId, accountId, {
+            version,
+            fromVersion: body.mergeFromVersion,
+        });
+    }
+    // `mergeFromVersion` rides with a merge only; the PATCH contract has no such member.
+    const { mergeFromVersion: _ignored, ...patch } = body;
+    return patchTransaction(ledgerId, headerId, { ...patch, version }, accountId);
 }

@@ -184,6 +184,12 @@ public abstract record RegisterRowDto : IRegisterRowNotes
     /// figure, so the row is the winner it was folded into (ADR-0114 D15).</summary>
     public bool ReviewClearedByMatch { get; init; }
 
+    /// <summary>The header's edit version (ADR-0125, migration 316): 1 when created, plus 1
+    /// per user-visible write. A client sends it back (body <c>version</c>, <c>If-Match</c>,
+    /// or <c>headerVersions</c>) to have a write refused when the row has moved on. The rows
+    /// of one split transaction share it.</summary>
+    public long Version { get; init; }
+
     // ADR-0031 follow-up (migration 078/079): original provider JSON
     // payload, surfaced to the SPA's "Show raw provider data" diagnostic
     // modal. Universal — any provider-sourced row can carry it.
@@ -407,10 +413,18 @@ public sealed record RegisterEntryDto(
 /// than this page's newest. <c>null</c> when there are no newer
 /// entries to load (the timeline head — typically the first
 /// "Load most recent" page).</param>
+/// <param name="FirstEntryRank">How many entries of the register, under the filter and sort
+/// that produced this page, come strictly before the page's first entry: its 0-based
+/// position. Counted in entries (what the page cuts by), not rendered rows. 0 on an empty page
+/// and on the date order, which has its own month rail and skips the count.</param>
+/// <param name="TotalEntries">How many entries the filter keeps in all, read in the same
+/// state as the page. 0 on an empty page and on the date order.</param>
 public sealed record RegisterPage(
     IReadOnlyList<RegisterEntryDto> Entries,
     string? CursorForOlder,
-    string? CursorForNewer);
+    string? CursorForNewer,
+    int FirstEntryRank = 0,
+    int TotalEntries = 0);
 
 /// <summary>
 /// One entry of <c>GET /api/ledgers/{ledgerId}/transactions/entries</c>: a register

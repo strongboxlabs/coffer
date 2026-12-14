@@ -23,7 +23,7 @@ function appValidateSearch() {
 
 export const account = (over: Partial<AccountSummary> & Pick<AccountSummary, 'id' | 'name' | 'accountType'>): AccountSummary => ({
     ledgerId: LEDGER, parentId: null, categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
-    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false, ...over,
+    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false, ...over,
 });
 
 /**

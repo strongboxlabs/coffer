@@ -28,7 +28,8 @@ navigation role — it cannot be summary-only or it orphans every register.
 What exists to build from:
 
 - **Reusable read endpoints** — `GET /reminders/upcoming?from&to` (ADR-0049)
-  and `GET /provider-runs?provider&days&limit` (ADR-0055), both per-ledger.
+  and `GET /ledger-operations?provider&days&limit` (ADR-0055; renamed from
+  `provider-runs`, ADR-0086, mig 185), both per-ledger.
 - **Per-account holdings** — `GET /accounts/{id}/holdings` returns a
   `PortfolioSummaryDto` (value / cost basis / unrealized) but only per
   investment account; there's no ledger-wide roll-up.
@@ -77,8 +78,8 @@ we do not sum N register balances in the browser). Shape (v1):
 - `portfolio`: ledger-wide `{ value, costBasis, unrealizedGain, percentChange }`
   rolled up across investment accounts.
 
-Balances reuse the **register's own balance source** — the trigger-maintained
-`txn_header_account_balances` (the override-aware header-walk, ADR-0034), never a
+Balances reuse the **register's own balance source** — the call-site-recomputed
+(mig 102, ADR-0034) `txn_header_account_balances` (the override-aware header-walk, ADR-0034), never a
 parallel re-sum. Per-account balance = `opening_balance + Σ net_amount` (one
 `GROUP BY` for the whole ledger; the cumulative `balance_after` equals that sum,
 so no per-account "latest row" lookup). Investment accounts add holdings market
@@ -89,7 +90,7 @@ straight sum of every account balance** — not assets-minus-liabilities on
 positive magnitudes. Repository is LINQ/EF (no raw SQL in the API).
 
 The **Upcoming** and **Recent activity** widgets do **not** go through this
-endpoint — they reuse `/reminders/upcoming` and `/provider-runs` directly.
+endpoint — they reuse `/reminders/upcoming` and `/ledger-operations` directly.
 
 *Amended 2026-10-31 (ADR-0109 D8).* Every figure is still computed on the server,
 but there is no single aggregate call: each widget uses its own endpoints, so it
@@ -145,8 +146,9 @@ for this surface.
 - **Slice 1** — the `overview` endpoint (net worth + balances + portfolio
   roll-up) and the Overview page with the fixed D3 widget set, replacing the Hub
   and absorbing its navigation (D1).
-- **Slice 2** — pick-and-choose config (`user_dashboard_prefs` + show/hide +
-  reorder UI).
+- **Slice 2** (shipped) — pick-and-choose config (show/hide + reorder UI), built
+  as the `dashboard` namespace of ADR-0057 rather than a `user_dashboard_prefs`
+  table; reworked by ADR-0109.
 
 ## Consequences
 

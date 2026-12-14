@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { Panel } from '@/components/ui/Panel';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { useFocusHandOff, useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 
 import { matchesQuery, normalizeQuery, rowLinkClass, transactionCountLabel } from '../structure/rowStyles';
@@ -87,8 +88,18 @@ export function TagsPanel({ ledgerId }: { ledgerId: string }) {
     // goes on to New tag, beside it, not to the page (ADR-0023 §L).
     const cleanupControl = useFocusHandOff(() => newTagRef.current);
 
+    // A dialog or a confirm keeps the row it was opened on, version and all, so a write made
+    // meanwhile conflicts rather than being overwritten (ADR-0126).
+    const conflict = useEntityConflict();
+
     const deleteMut = useMutation({
-        mutationFn: (id: string) => deleteTag(ledgerId, id),
+        mutationFn: (tag: TagDto) => conflict.guard<void, unknown>({
+            noun: 'tag',
+            action: 'delete',
+            version: tag.version,
+            send: (version) => deleteTag(ledgerId, tag.id, version),
+        }),
+        // Use current abandons the delete: the list is read again and the confirm closes.
         onSuccess: () => { onSaved(); setDeleteTarget(null); },
     });
     const cleanupMut = useMutation({
@@ -227,8 +238,8 @@ export function TagsPanel({ ledgerId }: { ledgerId: string }) {
                     allTags={tags}
                     onClose={() => setDialog(null)}
                     onSaved={onSaved}
-                    onRequestMerge={(target) =>
-                        setDialog({ kind: 'merge', tag: dialog.tag, presetTargetId: target.id })}
+                    onRequestMerge={(target, source) =>
+                        setDialog({ kind: 'merge', tag: source, presetTargetId: target.id })}
                 />
             ) : null}
             {dialog?.kind === 'merge' ? (
@@ -279,10 +290,11 @@ export function TagsPanel({ ledgerId }: { ledgerId: string }) {
                             ) : null}
                         </>
                     }
-                    onConfirm={() => deleteMut.mutate(deleteTarget.id)}
+                    onConfirm={() => deleteMut.mutate(deleteTarget)}
                     onCancel={() => setDeleteTarget(null)}
                 />
             ) : null}
+            {conflict.dialog}
         </div>
     );
 }

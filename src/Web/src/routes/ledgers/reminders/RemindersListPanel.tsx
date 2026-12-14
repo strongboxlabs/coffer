@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
-import { fetchReminders, setReminderActive, skipReminder } from '@/lib/api';
-import type { ReminderSummary } from '@/lib/types';
+import { fetchReminderDetail, fetchReminders, setReminderActive, skipReminder } from '@/lib/api';
+import type { ReminderDetail, ReminderSummary, SkipReminderResponse } from '@/lib/types';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { formatLedgerDate } from '@/lib/dates';
 import { formatSignedAmount } from '@/lib/money';
 import { humanizeRrule } from '@/lib/recurrence';
@@ -43,14 +44,36 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
         queryClient.invalidateQueries({ queryKey: ['reminders', 'upcoming', ledgerId] });
     };
 
+    // The series' version (FU-100, ADR-0126) as the list holds it when the action is taken
+    // (a re-fetched list is picked up); read from the server only for a series the list
+    // does not hold.
+    const conflict = useEntityConflict();
+    async function versionOf(id: string): Promise<number> {
+        const held = queryClient.getQueryData<ReminderSummary[]>(['reminders', ledgerId])
+            ?.find((r) => r.id === id);
+        return held !== undefined ? held.version : (await fetchReminderDetail(ledgerId, id)).version;
+    }
+
     const activeMutation = useMutation({
-        mutationFn: (v: { id: string; active: boolean }) =>
-            setReminderActive(ledgerId, v.id, { active: v.active }),
+        mutationFn: async (v: { id: string; active: boolean }) =>
+            conflict.guard<void, ReminderDetail>({
+                noun: 'reminder',
+                action: 'change',
+                version: await versionOf(v.id),
+                send: (version) => setReminderActive(ledgerId, v.id, { version, active: v.active }),
+            }),
+        // Use current: nothing was sent, the list shows the series as it is now.
         onSuccess: invalidate,
     });
     const skipMutation = useMutation({
-        mutationFn: (v: { id: string; occurrenceDate: string }) =>
-            skipReminder(ledgerId, v.id, { occurrenceDate: v.occurrenceDate }),
+        mutationFn: async (v: { id: string; occurrenceDate: string }) =>
+            conflict.guard<SkipReminderResponse, ReminderDetail>({
+                noun: 'reminder',
+                action: 'change',
+                version: await versionOf(v.id),
+                send: (version) => skipReminder(
+                    ledgerId, v.id, { version, occurrenceDate: v.occurrenceDate }),
+            }),
         onSuccess: invalidate,
     });
 
@@ -156,6 +179,7 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
                 }}
                 onCancel={() => setSkipTarget(null)}
             />
+            {conflict.dialog}
         </div>
     );
 }

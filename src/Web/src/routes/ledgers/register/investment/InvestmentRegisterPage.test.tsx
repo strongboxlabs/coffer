@@ -61,7 +61,7 @@ const TEST_ACCOUNT: AccountSummary = {
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: HOLDINGS_SIBLING_ID,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 };
 
 function makeTxn(
@@ -123,6 +123,7 @@ function makeTxn(
         feeCategoryName: null,
         providerRawPayload: null,
     headerAccountNetAmount: null,
+    version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,
@@ -1534,7 +1535,7 @@ describe('InvestmentRegisterPage', () => {
             // remains is the one that still has meaning — the tag appears, on
             // both registers, rendered the same way.
             vi.spyOn(apiModule, 'fetchTags').mockResolvedValue([
-                { id: 'tag-1', name: 'roth', color: '#336699', usageCount: 1, transactionCount: 1 },
+                { id: 'tag-1', name: 'roth', color: '#336699', version: 1, usageCount: 1, transactionCount: 1 },
             ]);
             const txn = makeTxn({ id: 'coloured', payee: 'coloured buy', tags: ['roth'] });
             vi.spyOn(apiModule, 'fetchRegister').mockResolvedValue({
@@ -1664,7 +1665,7 @@ describe('InvestmentRegisterPage', () => {
         vi.spyOn(apiModule, 'fetchHeaderLegs').mockResolvedValue([loser]);
         vi.spyOn(apiModule, 'fetchInvestmentMergeCandidates').mockResolvedValue([
             {
-                headerId: SURVIVOR_HEADER,
+                headerId: SURVIVOR_HEADER, version: 1,
                 postedAt: '2026-05-01T12:00:00Z',
                 dayDelta: 0,
                 action: 'buy',
@@ -1894,7 +1895,7 @@ describe('InvestmentRegisterPage', () => {
 
         await waitFor(() => {
             expect(approveSpy).toHaveBeenCalledWith(
-                LEDGER_ID, '00000000-0000-0000-0000-0000000000e1', ACCOUNT_ID,
+                LEDGER_ID, '00000000-0000-0000-0000-0000000000e1', ACCOUNT_ID, txn.version,
             );
         });
         // Accepting must not re-save the row's fields.

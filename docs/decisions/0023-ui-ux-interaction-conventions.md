@@ -225,10 +225,14 @@ the cursor. The menu is the canonical home for row-scoped operations
 that aren't first-class enough to merit a dedicated toolbar button.
 
 The bank register's menu today: **Accept** (needs-review rows), **Edit**,
-**Duplicate**, **Create reminder**, **Show other side**, **Delete**. Future
+**Duplicate**, **Create reminder**, **Show other side**, **Show raw data**, **Delete**. Future
 actions (attach receipt, …) land here too. *(2026-11-03,
 [ADR-0109](0109-overview-is-an-attention-first-home.md): a viewer's menu, in both
 registers, holds Show other side and Show raw data only, `rowActionsFor`.)*
+*(2026-12-08: an expanded line of a split the account owns takes a menu too, of one
+item, Show other side. It goes to the line's own counterparty, the category or account the
+line names, with `?focus=<headerId>` as above. Edit, Duplicate and Delete stay on the
+split's parent, because the line is not a transaction of its own.)*
 
 **Edit** (2026-09-16) exists for split parents specifically: without it a
 split parent has no menu route to its own legs, and a double-click is the only
@@ -269,13 +273,15 @@ of the register surfaces bulk actions. The footer is always rendered
 but the action buttons only appear when something is selected — the
 "N selected · Σ $X.XX" readout is the discoverability cue.
 
-Available bulk actions for this PR:
+Bulk actions in the first version (the footer's current set is given after the table):
 
 | Button | Effect |
 |---|---|
 | Mark cleared | Set `status='cleared'` on every selected header. |
 | Delete | Confirm via modal; then call DELETE on each selected header. Server-side per-row policy still applies (hard-vs-soft based on `external_id`). |
 | Clear | Empty the selection set. |
+
+*(2026-12-13: the footer's actions are now Mark cleared, Approve, Edit (Payee, Memo, Date, Category, Tags), Move, Unhide (Hidden view) and Delete, plus Clear.)*
 
 **Esc clears the selection**, as Clear does, with two exceptions. It does nothing
 while focus is in a field (an input, a textarea, a select, editable text), where
@@ -304,8 +310,8 @@ does not open the date jump (pressed inside the open date jump, it closes it). I
 sits on the header popovers' layer, below every dialog, so a dialog opened while
 it is open covers it as it covers the rest of the page.
 
-The footer also reserves slots for Categorize / Tag (disabled today —
-their endpoints don't exist yet). Bulk reconcile is mark-cleared
+Categorize and Tag, once reserved here as disabled slots, are now part of
+the footer's Edit menu. Bulk reconcile is mark-cleared
 only; we don't surface "mark reconciling" / "mark uncleared" because
 the per-row badge click handles those cases more naturally.
 
@@ -347,7 +353,7 @@ transaction.
 **Typed confirmation for large deletes.** When the bulk-delete
 target count exceeds 100, the confirm dialog requires the user to
 type `delete <N>` exactly before the Confirm button enables. The
-threshold is set in `RegisterPage.tsx` and the typed-confirm
+threshold is set in `register/shell/RegisterDeleteConfirm.tsx` and the typed-confirm
 mechanism lives on the `ConfirmDialog` primitive
 (`requireTypedConfirmation` prop) so future destructive bulk
 flows (export-purge, merge-revert, …) reuse it without reinventing.
@@ -364,7 +370,7 @@ explicitly via:
 1. The API's `?starting_at=<headerId>` returns a page with the
    focused entry at index 0 + older entries after it (migration
    031, ADR-0019).
-2. After the fetch lands, RegisterPage mirrors the focused row
+2. After the fetch lands, the register page mirrors the focused row
    into local focus + selection state and calls
    `virtuosoRef.current?.scrollIntoView({ index, align: 'start' })`
    on a 100ms deferred tick so virtuoso's ResizeObserver has

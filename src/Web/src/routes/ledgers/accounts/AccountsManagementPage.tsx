@@ -125,8 +125,15 @@ export function AccountsManagementPage() {
         { id: 'edit', label: 'Edit…', onSelect: () => setEditor({ mode: 'edit', account: a }) },
         a.isActive
             ? { id: 'deactivate', label: 'Deactivate', onSelect: () => { setActive.reset(); setDeactivating(a); } }
-            : { id: 'reactivate', label: 'Reactivate', onSelect: () => setActive.mutate({ accountId: a.id, active: true }) },
+            : {
+                id: 'reactivate',
+                label: 'Reactivate',
+                onSelect: () => setActive.mutate({ accountId: a.id, active: true, version: versionNow(a) }),
+            },
     ];
+    // The version the list holds when the action is taken: the row a menu opened on may
+    // be older than the list now, which a refetch has since replaced.
+    const versionNow = (a: AccountSummary): number => accounts.find((x) => x.id === a.id)?.version ?? a.version;
 
     const loading = accountsQuery.isPending;
     const failed = accountsQuery.isError;
@@ -242,12 +249,14 @@ export function AccountsManagementPage() {
                     isConfirming={setActive.isPending}
                     error={setActive.isError ? errorMessage(setActive.error, 'Could not deactivate the account.') : null}
                     onConfirm={() => setActive.mutate(
-                        { accountId: deactivating.id, active: false },
+                        { accountId: deactivating.id, active: false, version: deactivating.version },
                         { onSuccess: () => setDeactivating(null) },
                     )}
                     onCancel={() => { setActive.reset(); setDeactivating(null); }}
                 />
             ) : null}
+
+            {setActive.dialog}
 
             {editor !== null ? (
                 <AccountEditorDialog

@@ -127,6 +127,9 @@ CREATE TABLE txn_legs (
 );
 ```
 
+(Since replaced: `balance_after`, `investment_action` and `commission` are no longer
+on `txn_legs`; see Rule 4.)
+
 The unique `(header_id, posting_index, account_id)` plus a CHECK that
 each posting_index appears exactly twice within a header enforces the
 two-legs-per-posting invariant. *(Amended 2026-11-14: no CHECK or trigger
@@ -183,14 +186,22 @@ that, not these two columns.
 `security_id`, `quantity`, `unit_price`, `commission`,
 `investment_action`, `balance_after` are per-leg attributes (the
 holdings-side leg carries shares; the cash-side leg carries dollars).
-They stay on `txn_legs`, NULL on legs that don't apply.
+They stay on `txn_legs`, NULL on legs that don't apply. (Since replaced: only
+`security_id`, `quantity` and `unit_price` remain per leg. Migration 046 dropped
+`commission`, migration 047 moved `investment_action` to `txn_headers.action`, and
+migration 092 dropped `balance_after`; see the running-balance note below.)
 
 `balance_after` keeps the per-leg-per-account running balance from
 ADR-0004. The trigger continues to fire on `txn_legs` inserts/updates;
 the chain is `txn_legs.account_id` directly — no JOIN through the
-header.
+header. (Since replaced: ADR-0034 and migration 102 dropped the triggers; the
+running balance is per header and account in `txn_header_account_balances`.)
 
 ### Rule 5 — Overrides split into header and leg tables
+
+(Since replaced: [ADR-0100](0100-canonical-holds-current-sidecar-holds-original.md)
+and migration 230 dropped both override tables; the edited value lives on the
+canonical row and the original in `txn_header_originals`.)
 
 Replaces the single `transaction_overrides` table with two:
 

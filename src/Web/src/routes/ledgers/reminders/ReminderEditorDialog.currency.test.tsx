@@ -24,7 +24,7 @@ const CATEGORY_B = 'cat-b';
 const base = {
     ledgerId: LEDGER, parentId: null, categoryKind: null, currencyCode: 'EUR',
     isActive: true, isSystem: false, feedConnectionId: null, needsReviewCount: 0,
-    holdingsAccountId: null, isTradeCommission: false,
+    holdingsAccountId: null, isTradeCommission: false, version: 1,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 /** The series' source, deactivated: only the inactive-inclusive list holds it. */
@@ -41,7 +41,7 @@ const leg = (accountId: string, accountName: string, postingIndex: number, amoun
 
 /** A two-line template: the editor shows it as a split, whose sum it prints. */
 const DETAIL: ReminderDetail = {
-    id: 'r1', kind: 'bank', payee: 'Payee A', memo: null, tags: [], checkNumber: null, action: null,
+    id: 'r1', version: 4, kind: 'bank', payee: 'Payee A', memo: null, tags: [], checkNumber: null, action: null,
     rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', startDate: '2026-01-01', endDate: null,
     nextDueDate: '2026-11-01', autoCommitDaysBefore: null, isActive: true,
     isLoanReminder: false, origin: 'manual', sourceAccountId: SOURCE,

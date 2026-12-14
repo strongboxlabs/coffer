@@ -152,7 +152,7 @@ unavailable estimate is counted.*
   occurrence stays due for the next run. It is not a failure, so it never walks the job
   toward the auto-disable. The existing no-history case changes with it: the job counts
   every fire that does not post as resolved by hand, a person having acted on the slot
-  between the scan and the fire (`ReminderAutoPostJobHandler.cs:177-187`), so an
+  between the scan and the fire (the `resolvedByHand` branch of the fire loop in `ReminderAutoPostJobHandler.cs`), so an
   unavailable estimate is logged and counted nowhere today. A refusal by
   `EstimateUnavailableForFire` leaves that count and takes the new key. With a rate, the
   job posts the source side's estimate and the other side at that rate.

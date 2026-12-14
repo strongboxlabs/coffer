@@ -3,6 +3,8 @@
 * Status: Accepted
 * Amended: 2026-10-27 (D5: the flag's delivery, and a start with the flag and a key refuses;
   see the amendment at the end)
+* Amended by [ADR-0101](0101-a-backup-too-big-to-send.md) (restore by held backup id and by
+  parts; the proxy-limit remedy and the single restore path no longer stand)
 * Date: 2026-08-12
 * Amends: [ADR-0060](0060-whole-db-backup-and-admin-role.md) (the operator CLI),
   [ADR-0061](0061-bootstrap-restore.md) (which kept the CLI "for headless DR and very
@@ -88,11 +90,12 @@ is correct — minting over live wrapped material would orphan it — and the re
 both remedies. Neither loses ledger data or passkeys, which do not depend on the KEK:
 
 1. **Write the key to the key file** (loses nothing). The file lives on the
-   `coffer_data` volume, mounted at `/app/data`:
+   `coffer_keys` volume, mounted at `/app/keys` (ADR-0092's 2026-10-17 amendment moved it
+   off `coffer_data`):
 
    ```bash
    printf '%s' "$KEY" > master.key
-   docker compose cp master.key api:/app/data/master.key && rm master.key
+   docker compose cp master.key api:/app/keys/master.key && rm master.key
    ```
 
    Or point `COFFER_MASTER_KEY_PATH` at an injected secret — with the caveat ADR-0092
@@ -120,7 +123,10 @@ from a fresh install — which is the gap `upgrade-drill.sh` covers.
 **A restore over ~4 GiB, or through a proxy that caps bodies, needs operator action** —
 raise `client_max_body_size` or equivalent, or install on localhost with no proxy in
 front. This is a deliberate narrowing: one restore path with a documented environmental
-dependency beats two paths where the second exists to work around the first.
+dependency beats two paths where the second exists to work around the first. (Since
+amended by [ADR-0101](0101-a-backup-too-big-to-send.md): a held backup is restored by id
+with no upload, and a large upload is sent as parts, so neither the proxy-limit remedy nor
+the single restore path stands.)
 
 **A dev stack mints a new key whenever its volumes are wiped.** The well-known dev key
 in `.env.example` is gone with the variable. Nothing depended on it being the same

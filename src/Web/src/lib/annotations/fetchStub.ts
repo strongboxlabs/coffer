@@ -25,6 +25,8 @@ export interface StubbedCall {
     path: string;
     search: URLSearchParams;
     body: unknown;
+    /** The request's headers, names case-blind (`headers.get('If-Match')`). */
+    headers: Headers;
 }
 
 type Handler = (call: StubbedCall) => unknown;
@@ -132,7 +134,9 @@ export function stubFetch(): FetchStub {
         const { method, raw } = requestLine(input, init);
         const url = new URL(raw, 'http://localhost');
         const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-        const call: StubbedCall = { method, path: url.pathname, search: url.searchParams, body };
+        const call: StubbedCall = {
+            method, path: url.pathname, search: url.searchParams, body, headers: new Headers(init?.headers),
+        };
         calls.push(call);
 
         const refused = refuseEmptyPathSegment(method, raw);

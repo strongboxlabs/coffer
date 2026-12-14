@@ -1,7 +1,7 @@
 # 0032 — Triggers as a last resort; validation invariants live in API code
 
-* Status: Accepted (principle locked; per-trigger removal slices tracked
-  in the open-work backlog). Amended 2026-12-02 by
+* Status: Accepted (principle locked; every per-trigger removal slice shipped,
+  see below). Amended 2026-12-02 by
   [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md): the balance guard is the API's
   validation of every write that rewrites transactions, in the write's own transaction, and no
   trigger; a migration may write transaction money only when the guard's SQL catalog lists it.
@@ -215,7 +215,7 @@ entry that tracked it was resolved and deleted:
 5. ~~`trg_accounts_recompute_on_commission_flip`~~ — done in
    migration 088. Moving it needs no raw SQL in the repository:
    `HasDbFunction` is precisely the documented
-   escape hatch (engineering-standards §4.2.1) — a thin scalar
+   escape hatch (the ORM / data access row of [architecture.md](../architecture.md)) — a thin scalar
    wrapper (`recompute_holdings_for_brokerage`) bound to a
    `RETURNS TABLE(recomputed_count INTEGER)` SQL function lets
    the API invoke the recompute via LINQ, same pattern as
@@ -253,8 +253,8 @@ entry that tracked it was resolved and deleted:
 
 ### Mitigations
 
-* Code review checklist (engineering-standards §3.3) prohibits
-  raw `INSERT INTO txn_legs` outside repository code.
+* Engineering-standards §3.3 keeps coherence rules in repository code
+  that constructs the rows.
 * Integration tests cover every write-path action × shape
   combination at the API surface.
 * The repository layer is small (one investment repository,

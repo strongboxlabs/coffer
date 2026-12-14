@@ -13,9 +13,9 @@ import type { TagDto } from '@/lib/types';
 // pairings (7) are not the transactions (5): the two figures differ on purpose,
 // so a test can tell which one the list shows.
 const TAGS: TagDto[] = [
-    { id: 't1', name: 'work', color: '#3b82f6', usageCount: 7, transactionCount: 5 },
-    { id: 't2', name: 'home', color: null, usageCount: 2, transactionCount: 2 },
-    { id: 't3', name: 'Wolf', color: null, usageCount: 1, transactionCount: 1 },
+    { id: 't1', name: 'work', color: '#3b82f6', version: 1, usageCount: 7, transactionCount: 5 },
+    { id: 't2', name: 'home', color: null, version: 1, usageCount: 2, transactionCount: 2 },
+    { id: 't3', name: 'Wolf', color: null, version: 1, usageCount: 1, transactionCount: 1 },
 ];
 
 describe('TagCombobox', () => {
@@ -37,7 +37,7 @@ describe('TagCombobox', () => {
 
     it('lists every matching tag, so a long dictionary can be scrolled to its end', async () => {
         const many: TagDto[] = Array.from({ length: 40 }, (_, i) => ({
-            id: `m${i}`, name: `Tag ${String(i).padStart(2, '0')}`, color: null, usageCount: 1, transactionCount: 1,
+            id: `m${i}`, name: `Tag ${String(i).padStart(2, '0')}`, color: null, version: 1, usageCount: 1, transactionCount: 1,
         }));
         const user = userEvent.setup();
         render(<TagCombobox tags={many} onCommit={vi.fn()} aria-label="Add tag" />);
@@ -110,7 +110,7 @@ describe('TagCombobox', () => {
         const pinned = (onPinned = vi.fn(), onCommit = vi.fn()) => {
             render(
                 <TagCombobox
-                    tags={[...TAGS, { id: 't4', name: 'Untagged', color: null, usageCount: 1, transactionCount: 1 }]}
+                    tags={[...TAGS, { id: 't4', name: 'Untagged', color: null, version: 1, usageCount: 1, transactionCount: 1 }]}
                     allowCreate={false}
                     onCommit={onCommit}
                     pinnedOption={{ label: 'Untagged', onCommit: onPinned }}

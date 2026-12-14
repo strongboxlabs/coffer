@@ -13,6 +13,7 @@ import type {
 import type { RegisterEntry } from '../types/register';
 import { request } from './_request';
 import { requestSavedEntries } from './savedEntries';
+import { ifMatchHeaders, mergeBody, type MergeVersions } from './transactionVersion';
 
 /**
  * POST /api/ledgers/{ledgerId}/transactions — create a manual
@@ -66,7 +67,7 @@ export function createTransaction(
 export function patchTransaction(
     ledgerId: string,
     headerId: string,
-    body: PatchTransactionRequest,
+    body: PatchTransactionRequest & { version: number },
     accountId?: string,
 ): Promise<RegisterEntry[]> {
     const url = accountId
@@ -89,11 +90,12 @@ export function patchTransaction(
 export function approveTransaction(
     ledgerId: string,
     headerId: string,
-    accountId?: string,
+    accountId: string | undefined,
+    version: number,
 ): Promise<RegisterEntry[]> {
     const base = `/api/ledgers/${encodeURIComponent(ledgerId)}/transactions/${encodeURIComponent(headerId)}/approve`;
     const url = accountId ? `${base}?account_id=${encodeURIComponent(accountId)}` : base;
-    return requestSavedEntries(url, { method: 'POST' });
+    return requestSavedEntries(url, { method: 'POST', headers: ifMatchHeaders(version) });
 }
 
 /**
@@ -111,11 +113,12 @@ export function mergeTransaction(
     ledgerId: string,
     headerId: string,
     fromHeaderId: string,
-    accountId?: string,
+    accountId: string | undefined,
+    versions: MergeVersions,
 ): Promise<RegisterEntry[]> {
     const base = `/api/ledgers/${encodeURIComponent(ledgerId)}/transactions/${encodeURIComponent(headerId)}/merge`;
     const url = accountId ? `${base}?account_id=${encodeURIComponent(accountId)}` : base;
-    return requestSavedEntries(url, { method: 'POST', body: { fromHeaderId } });
+    return requestSavedEntries(url, { method: 'POST', body: mergeBody(fromHeaderId, versions) });
 }
 
 /**

@@ -23,7 +23,7 @@ const CATEGORY = 'cat-x';
 const base = {
     ledgerId: LEDGER, parentId: null, categoryKind: null, currencyCode: 'USD',
     isActive: true, isSystem: false, feedConnectionId: null, needsReviewCount: 0,
-    holdingsAccountId: null, isTradeCommission: false,
+    holdingsAccountId: null, isTradeCommission: false, version: 1,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -38,7 +38,7 @@ const leg = (accountId: string, accountName: string, amount: number, postingRole
 });
 
 const BANK: ReminderDetail = {
-    id: 'r1', kind: 'bank', payee: 'Payee A', memo: null, tags: [], checkNumber: null, action: null,
+    id: 'r1', version: 4, kind: 'bank', payee: 'Payee A', memo: null, tags: [], checkNumber: null, action: null,
     rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', startDate: '2026-01-01', endDate: null,
     nextDueDate: '2026-11-01', autoCommitDaysBefore: null, isActive: true,
     isLoanReminder: false, origin: 'manual', sourceAccountId: CHECKING,

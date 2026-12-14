@@ -71,8 +71,7 @@ public sealed class LaterTransfersExemptWritersTests : DatabaseTest
         var client = api.CreateClient(new WebApplicationFactoryClientOptions { HandleCookies = false });
         client.DefaultRequestHeaders.Add("Cookie", $"__Host-coffer.session={cookie}");
 
-        var commission = await client.PatchAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/accounts/{a.Id}/trade-commission",
-            new PatchAccountTradeCommissionRequest { Enabled = true });
+        var commission = await TradeCommission.PatchAsync(api, ledger.LedgerId, a.Id, enabled: true);
         Assert.True(commission.IsSuccessStatusCode, await commission.Content.ReadAsStringAsync());
         async Task<Guid> PostAsync(CreateInvestmentTransactionRequest req)
         {
@@ -104,6 +103,28 @@ public sealed class LaterTransfersExemptWritersTests : DatabaseTest
                 .ToListAsync())
             .Select(l => (l.Quantity, l.CarriedAcquiredAt!.Value, l.CarriedUnitCost!.Value))
             .OrderBy(l => l.Item2).ToList();
+    }
+
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task A_snapshot_restore_raises_the_versions_and_leaves_a_later_transfer_as_it_is(Boundary.Position p)
+    {
+        var (rig, _) = await RigAsync(p);
+        await using var _r = rig;
+        var before = await CarriedAsync(rig.Move);
+        Assert.Single(before);
+        var url = $"/api/ledgers/{rig.Id}/snapshots";
+        var capture = await rig.Client.PostAsJsonAsync(url, new CreateSnapshotRequest("before"));
+        Assert.Equal(HttpStatusCode.OK, capture.StatusCode);
+        var snapshot = (await capture.Content.ReadFromJsonAsync<CreateSnapshotResponse>())!.Snapshot!;
+
+        // The restore sets only the headers' edit version; every walk field is what it captured.
+        var held = await BalanceEffects.TransferLotsAsync(Db, rig.Id);
+        Assert.True(held.Checked > 0 && held.Healthy, "the ledger holds a transfer of shares and its lots are healthy before the restore");
+        var restore = await rig.Client.PostAsync($"{url}/{snapshot.Id}/restore", content: null);
+        Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
+        Assert.Equal(before, await CarriedAsync(rig.Move));
+        Assert.True((await BalanceEffects.TransferLotsAsync(Db, rig.Id)).Healthy);
     }
 
     [Theory]
@@ -211,6 +232,30 @@ public sealed class LaterTransfersExemptWritersTests : DatabaseTest
             Postings = [new TransactionPosting { CounterpartyAccountId = rig.Fees, Amount = -1m }],
         });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, bank.StatusCode);
+    }
+
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task A_bulk_approve_of_a_buy_before_a_transfer_leaves_its_lots_as_they_are(Boundary.Position p)
+    {
+        var (rig, buy) = await RigAsync(p);
+        await using var _r = rig;
+        var before = await CarriedAsync(rig.Move);
+        Assert.True((await BalanceEffects.TransferLotsAsync(Db, rig.Id)).Healthy);
+        await using (var db = Db.NewDbContext())
+            await db.TxnHeaders.Where(h => h.Id == buy).ExecuteUpdateAsync(s => s.SetProperty(h => h.NeedsReview, _ => true));
+
+        // Approving clears the review flag and nothing else: the buy's shares, cost and date,
+        // which the transfer's walk reads, are untouched.
+        var approved = await rig.Client.PostAsJsonAsync($"/api/ledgers/{rig.Id}/transactions/bulk-approve",
+            new BulkApproveRequest { Selection = new SelectionRequest { Kind = "explicit", AccountId = rig.A, HeaderIds = [buy] } });
+        await rig.OkAsync(approved);
+        Assert.Equal(1, (await approved.Content.ReadFromJsonAsync<BulkApproveResponse>())!.Approved);
+
+        Assert.Equal(before, await CarriedAsync(rig.Move));
+        var after = await BalanceEffects.TransferLotsAsync(Db, rig.Id);
+        Assert.True(after.Healthy);
+        Assert.Equal(1, after.Checked);
     }
 
     [Theory]

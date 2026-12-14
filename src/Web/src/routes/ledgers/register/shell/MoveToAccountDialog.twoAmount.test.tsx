@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { stubFetch, type FetchStub } from '@/lib/annotations/fetchStub';
 import type { AccountSummary } from '@/lib/types/account';
+import type { RegisterEntry } from '@/lib/types';
 import type { UseSelectionResult } from '@/lib/useSelection';
 
 import { MoveToAccountDialog } from './MoveToAccountDialog';
@@ -32,10 +33,15 @@ function account(id: string, name: string): AccountSummary {
     return {
         id, ledgerId: LEDGER, parentId: null, name, accountType: 'bank', categoryKind: null,
         currencyCode: 'USD', isActive: true, isSystem: false, feedConnectionId: null,
-        needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false, institutionName: null,
+        needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false, institutionName: null,
     };
 }
 const ACCOUNTS = [account(SOURCE, 'Account A'), account(TARGET, 'Account B')];
+
+/** The window the two selected headers sit in. */
+const WINDOW: RegisterEntry[] = ['h-1', 'h-2'].map((headerId) => ({
+    kind: 'txn', groupId: null, legs: null, txn: { headerId, version: 1 } as never,
+}));
 
 let stub: FetchStub;
 beforeEach(() => {
@@ -57,7 +63,7 @@ function renderMove() {
             selection: { kind: 'explicit', accountId: SOURCE, headerIds: ['h-1', 'h-2'] },
             clear: () => { cleared(); setCount(0); },
         }) as unknown as UseSelectionResult, []);
-        const recovery = useRegisterBulkRecovery({ ledgerId: LEDGER, accountId: SOURCE, selection, onRefresh });
+        const recovery = useRegisterBulkRecovery({ ledgerId: LEDGER, accountId: SOURCE, selection, onRefresh, entries: WINDOW });
         return (
             <>
                 <button type="button" onClick={recovery.openMoveDialog}>Open move</button>

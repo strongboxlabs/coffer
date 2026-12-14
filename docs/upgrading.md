@@ -249,14 +249,17 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/readyz
 Both only affect installs created before the relevant release. Both are idempotent,
 and both refuse to act unless they can first prove your current credentials work.
 
-**Role passwords into files.** `install.sh` does this on its upgrade path. Standalone:
+**Role passwords into files.** `install.sh` does this inline on its upgrade path, and
+leaves `.env.pre-secrets` behind, which still contains every password. Delete it by
+hand once Coffer is healthy; `install.sh` does not remove it on a later run.
+Standalone, from a repo checkout:
 
 ```bash
 COFFER_DIR=~/coffer bash scripts/migrate-db-secrets.sh
 ```
 
-It leaves `.env.pre-secrets` behind, which still contains every password. **You no
-longer have to remember to remove it:** the NEXT run of the same script deletes it,
+The standalone script also leaves `.env.pre-secrets` behind, but **you no longer have
+to remember to remove it:** the NEXT run of the standalone script deletes it,
 overwriting the file first, once `secrets/` holds all three passwords. The first run
 keeps it deliberately — if anything about the file-based arrangement is wrong, that
 copy is how you get your passwords back — so the cleanup happens one run later
@@ -274,7 +277,9 @@ If it fails, install.sh says so and prints the command to run by hand:
 
 ```bash
 sudo bash ~/coffer/scripts/harden-pg-hba.sh
-``` Afterwards `psql` needs a password:
+```
+
+Afterwards `psql` needs a password:
 
 ```bash
 sudo docker compose exec -T postgres sh -c \
@@ -3341,7 +3346,7 @@ row is rewritten.
   - a transfer out of an account whose lots changed because a re-planned transfer brought
     it other lots.
 
-  A later release re-plans those too. A sync or an undone import changes no shares by itself.
+  A later release re-plans those too (0.147.3, below). A sync or an undone import changes no shares by itself.
 - **The consistency check's *Cleared marks* is now *Reconciliation marks*.** It lists a
   reconciliation mark of any status, cleared, reconciling or uncleared, on a line no register
   reconciles: a category's, or a holdings account's. Holdings lines can carry them because,

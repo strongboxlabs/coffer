@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useMutation } from '@/lib/mutation';
@@ -6,8 +6,14 @@ import { useMutation } from '@/lib/mutation';
 import {
     ApiError, createAccount, fetchAccount, fetchAccounts, loanPaymentPreview, setupPaymentReminder, updateAccount,
 } from '@/lib/api';
-import type { AccountSummary, LoanPaymentPreviewResponse, LoanTermsInput, RelabelMergedInto } from '@/lib/types';
+import type {
+    AccountDetail, AccountSummary, LoanPaymentPreviewResponse, LoanTermsInput, RelabelMergedInto,
+    UpdateAccountRequest,
+} from '@/lib/types';
 import { Button } from '@/components/ui/Button';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import { useSeeded } from '@/components/conflict/useSeeded';
+import { accountConflictLines } from './accountConflictLines';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { Modal } from '@/components/ui/Modal';
@@ -15,6 +21,7 @@ import { PendingLabel } from '@/components/ui/PendingLabel';
 import { AccountCategoryPicker } from '@/components/register/AccountCategoryPicker';
 import { TwoAmountDone } from '@/components/TwoAmountDone';
 import { cn } from '@/lib/cn';
+import { buildAccountPathMap } from '@/lib/accountPath';
 import { currencyChoices } from '@/lib/currencies';
 import { formatLedgerDate } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
@@ -132,6 +139,10 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
     const [taxStatus, setTaxStatus] = useState('');
     // Count in net worth (ADR-0118, FU-113) — prefilled from the detail, as Tax treatment.
     const [countsInNetWorth, setCountsInNetWorth] = useState(true);
+    // Default dividend and fee categories (FU-055, ADR-0123) — an investment account's own,
+    // prefilled from the detail in edit mode; '' = none.
+    const [dividendCategory, setDividendCategory] = useState('');
+    const [feeCategory, setFeeCategory] = useState('');
     // Loan terms (slice 3) — required on loan accounts.
     const [ltPrincipal, setLtPrincipal] = useState('');
     const [ltRate, setLtRate] = useState('');
@@ -165,16 +176,30 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
     const isBank = accountType === 'bank';
     const isCategory = accountType === 'category';
     const isLoan = accountType === 'loan';
+    const isInvestment = accountType === 'investment';
+    // A default is a live, user-made category: the system Uncategorized one and a
+    // deactivated one are never offered, though a stored one still reads in the field.
+    const isDefaultCategoryEligible = (a: AccountSummary) =>
+        a.accountType === 'category' && !a.isSystem && a.isActive;
 
     // Edit mode: fetch the full detail to prefill the metadata fields.
+    const detailKey = ['account', ledgerId, account?.id] as const;
     const detailQuery = useQuery({
-        queryKey: ['account', ledgerId, account?.id],
+        queryKey: detailKey,
         queryFn: () => fetchAccount(ledgerId, account!.id),
         enabled: isEdit,
     });
-    useEffect(() => {
-        const d = detailQuery.data;
-        if (!d) return;
+    // A refused save (a stale version) is answered here: the reader keeps, replaces or
+    // abandons the edit (FU-100, ADR-0126).
+    const conflict = useEntityConflict();
+    // The account as the form was seeded from it, with its version (ADR-0126): a refetch
+    // while the editor is open (window focus, another save) is not adopted, so the save
+    // names the version the fields were built from and a change made meanwhile conflicts.
+    const { seed: detailSeed, reseat: reseatDetail } = useSeeded(detailQuery.data);
+    // The summary the name, institution, currency and kind were seeded from at open.
+    const summary = useRef(account);
+    const summaryReconciled = useRef(false);
+    const seedDetail = useCallback((d: AccountDetail) => {
         setAccountNumber(d.accountNumber ?? '');
         setRoutingNumber(d.routingNumber ?? '');
         setWebsite(d.accountUrl ?? '');
@@ -187,6 +212,8 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
         setOpenedOn(d.openedOn ?? '');
         setTaxStatus(d.taxStatus ?? '');
         setCountsInNetWorth(d.countsInNetWorth);
+        setDividendCategory(d.defaults?.dividendCategoryId ?? '');
+        setFeeCategory(d.defaults?.feeCategoryId ?? '');
         if (d.loanTerms) {
             const lt = d.loanTerms;
             const principalText = amountText(lt.originalPrincipal, d.currencyCode);
@@ -204,7 +231,23 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
             setLtFixed(fixedText);
             seeded.current = { ...seeded.current, principal: principalText, escrow: escrowText, fixed: fixedText };
         }
-    }, [detailQuery.data]);
+    }, []);
+    useEffect(() => {
+        const d = detailSeed;
+        if (!d) return;
+        seedDetail(d);
+        // The summary came from the accounts list, which can be older than this read: the
+        // fields it seeded that the person has not touched take the detail's values, so
+        // the version sent is the one of everything the form shows. Once, at the first seed.
+        const s = summary.current;
+        if (!summaryReconciled.current && s !== null) {
+            summaryReconciled.current = true;
+            setName((n) => (n === s.name ? d.name : n));
+            setInstitution((n) => (n === (s.institutionName ?? '') ? (d.institutionName ?? '') : n));
+            setCurrency((n) => (n === s.currencyCode ? d.currencyCode : n));
+            setCategoryKind((n) => (n === (s.categoryKind ?? 'expense') ? (d.categoryKind ?? 'expense') : n));
+        }
+    }, [detailSeed, seedDetail]);
 
     // A figure the person typed is sent at the dialog's Currency field's places, which
     // may have changed after it was typed; a seeded figure left alone is sent as stored,
@@ -212,13 +255,30 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
     const atPlaces = (text: string, seededText: string | undefined): number =>
         text === seededText ? toNum(text) : roundToMinorUnits(toNum(text), currency);
 
-    // Ledger accounts feed the interest / escrow pickers (loan only).
+    // Ledger accounts feed the interest / escrow pickers (loan) and the default dividend and
+    // fee category pickers (investment).
     const accountsQuery = useQuery({
         queryKey: ['accounts', ledgerId],
         queryFn: () => fetchAccounts(ledgerId),
-        enabled: isLoan,
+        enabled: isLoan || isInvestment,
     });
     const pickerAccounts = accountsQuery.data ?? [];
+    // The names a conflict dialog prints for the ids two versions of an account point at: from
+    // every account, inactive ones included (the pickers hold only live ones), by path, so two
+    // accounts never read alike; an id on no list is named by the id.
+    const everyAccountQuery = useQuery({
+        queryKey: ['accounts', ledgerId, { includeInactive: true }],
+        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
+        enabled: isEdit && (isLoan || isInvestment),
+    });
+    const accountPathById = useMemo(
+        () => buildAccountPathMap(everyAccountQuery.data ?? accountsQuery.data ?? []),
+        [everyAccountQuery.data, accountsQuery.data],
+    );
+    const referencedName = (id: string): string => {
+        const path = accountPathById.get(id);
+        return path !== undefined && path !== '' ? path : `(unknown account ${id.slice(0, 8)})`;
+    };
     const managedReminder = detailQuery.data?.managedReminder ?? null;
 
     // Live amortization preview (debounced) — server is the single source of
@@ -294,13 +354,75 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
             openingBalance: isCategory ? 0 : atPlaces(openingBalance, seeded.current.openingBalance),
             openedOn: openedOn || null,
             loanTerms: isLoan ? buildTerms() : undefined,
+            // Nothing sent when neither default is set: a new account starts with none.
+            defaults: isInvestment && (dividendCategory || feeCategory)
+                ? { dividendCategoryId: dividendCategory || null, feeCategoryId: feeCategory || null }
+                : undefined,
         }),
         onSuccess: () => { invalidate(); onSaved(); onClose(); },
         onError: (e) => setError(errorMessage(e, 'Could not create the account.')),
     });
 
+    // The account the form was seeded from, which names the version a save is sent at.
+    const loadedDetail = (): AccountDetail => {
+        if (detailSeed === undefined) throw new Error('The account has not been loaded yet.');
+        return detailSeed;
+    };
+
+    // Use current: the editor takes the account as it is now, every field of it, the
+    // ones the summary seeds (name, institution, currency, kind) as well as the detail's.
+    // The account is gone (null): the list is refreshed and the editor closes.
+    const reseatFrom = (current: AccountDetail | null) => {
+        invalidate();
+        setError(null);
+        if (current === null) { onClose(); return; }
+        queryClient.setQueryData(detailKey, current);
+        reseatDetail(current);
+        setName(current.name);
+        setInstitution(current.institutionName ?? '');
+        setCurrency(current.currencyCode);
+        setCategoryKind(current.categoryKind ?? 'expense');
+        seedDetail(current);
+    };
+
     const updateMut = useMutation({
-        mutationFn: () => updateAccount(ledgerId, account!.id, {
+        mutationFn: () => {
+            const body = updateBody();
+            return conflict.guard<Awaited<ReturnType<typeof updateAccount>>, AccountDetail>({
+                noun: 'account',
+                action: 'save',
+                version: loadedDetail().version,
+                send: (version) => updateAccount(ledgerId, account!.id, { ...body, version }),
+                lines: (current) => accountConflictLines(body, current, {
+                    numberLabel,
+                    categoryName: referencedName,
+                }),
+            });
+        },
+        onSuccess: (guarded) => {
+            if (guarded.discarded) { reseatFrom(guarded.current); return; }
+            const result = guarded.value;
+            invalidate();
+            // The editor prefills from the ['account', id] detail query via a
+            // capture-once useEffect; invalidateLedgerRegister refreshes the
+            // plural ['accounts'] list + register but NOT this singular detail
+            // key, so reopening the same account within the cache window re-seeded
+            // stale metadata / loan terms. Invalidate it too (edit mode only —
+            // a create has no detail). Mirrors setupPaymentReminder's onSuccess.
+            void queryClient.invalidateQueries({ queryKey: ['account', ledgerId, account!.id] });
+            onSaved();
+            // A currency change that left transfers keeping two amounts says so, and
+            // the dialog stays open on that line until Done (ADR-0114 D13, decided by
+            // the owner, 2026-11-18); otherwise it closes, as every save did.
+            if (result.becameTwoAmount > 0) setBecameTwoAmount(result.becameTwoAmount);
+            else onClose();
+        },
+        onError: (e) => setError(errorMessage(e, 'Could not save the account.'), mergedIntoOf(e)),
+    });
+
+    /** The save's body but for the version, which the guard names. */
+    function updateBody(): Omit<UpdateAccountRequest, 'version'> {
+        return {
             // Text fields send the full value (incl. "") so the server can
             // set or clear; routing only when it's shown (bank).
             name: name.trim(),
@@ -320,28 +442,18 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
             taxStatus: isCategory ? undefined : taxStatus,
             // Net worth's figures only; a category is never in net worth, so it sends none.
             countsInNetWorth: isCategory ? undefined : countsInNetWorth,
-        }),
-        onSuccess: (result) => {
-            invalidate();
-            // The editor prefills from the ['account', id] detail query via a
-            // capture-once useEffect; invalidateLedgerRegister refreshes the
-            // plural ['accounts'] list + register but NOT this singular detail
-            // key, so reopening the same account within the cache window re-seeded
-            // stale metadata / loan terms. Invalidate it too (edit mode only —
-            // a create has no detail). Mirrors setupPaymentReminder's onSuccess.
-            void queryClient.invalidateQueries({ queryKey: ['account', ledgerId, account!.id] });
-            onSaved();
-            // A currency change that left transfers keeping two amounts says so, and
-            // the dialog stays open on that line until Done (ADR-0114 D13, decided by
-            // the owner, 2026-11-18); otherwise it closes, as every save did.
-            if (result.becameTwoAmount > 0) setBecameTwoAmount(result.becameTwoAmount);
-            else onClose();
-        },
-        onError: (e) => setError(errorMessage(e, 'Could not save the account.'), mergedIntoOf(e)),
-    });
+            // The editor owns both: the pair it holds replaces what is stored, a blank
+            // field clears its default (FU-055).
+            defaults: isInvestment
+                ? { dividendCategoryId: dividendCategory || null, feeCategoryId: feeCategory || null }
+                : undefined,
+        };
+    }
 
     // Managed payment reminder setup (loan, edit mode). Amounts aren't sent —
-    // the server derives the split from the saved loan terms + balance.
+    // the server derives the split from the SAVED loan terms + balance, and the route creates
+    // a reminder without changing a field the editor sends back, so it names no version
+    // (ADR-0126: the payment-reminder route is exempt).
     const setupReminderMut = useMutation({
         mutationFn: () => setupPaymentReminder(ledgerId, account!.id, {
             sourceAccountId: remSource,
@@ -394,6 +506,7 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
     }
 
     return (
+        <>
         <Modal open onClose={onClose} titleId="account-editor-title" className="max-w-md">
             <div className="relative flex max-h-[90vh] flex-col overflow-y-auto p-5">
                 <h2 id="account-editor-title" className="mb-3 text-base font-semibold text-text">
@@ -490,6 +603,40 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
                                         <option value="other">Other (529, HSA)</option>
                                     </select>
                                 </div>
+                            ) : null}
+                            {isInvestment ? (
+                                // FU-055: the categories a new dividend and a typed fee start on.
+                                // They prefill the transaction editor and nothing else.
+                                <>
+                                    <div className="block">
+                                        <AccountCategoryPicker
+                                            id="acct-default-dividend-category"
+                                            accounts={pickerAccounts}
+                                            isEligible={isDefaultCategoryEligible}
+                                            valueId={dividendCategory || null}
+                                            onChangeId={(id) => setDividendCategory(id ?? '')}
+                                            label="Dividend category"
+                                            placeholder="Pick a category…"
+                                        />
+                                        <p className="mt-0.5 text-xs text-text-muted">
+                                            A new dividend in this account starts on it. You can still change it on each transaction.
+                                        </p>
+                                    </div>
+                                    <div className="block">
+                                        <AccountCategoryPicker
+                                            id="acct-default-fee-category"
+                                            accounts={pickerAccounts}
+                                            isEligible={isDefaultCategoryEligible}
+                                            valueId={feeCategory || null}
+                                            onChangeId={(id) => setFeeCategory(id ?? '')}
+                                            label="Fee category"
+                                            placeholder="Pick a category…"
+                                        />
+                                        <p className="mt-0.5 text-xs text-text-muted">
+                                            Fills in when you type a fee amount.
+                                        </p>
+                                    </div>
+                                </>
                             ) : null}
                             {isEdit ? (
                                 // Net worth's figures leave the account out; its register, the
@@ -733,5 +880,8 @@ export function AccountEditorDialog({ ledgerId, account, onClose, onSaved }: Acc
                 </div>
             </div>
         </Modal>
+        {/* A sibling of the editor, never inside it: the editor stays open under the question. */}
+        {conflict.dialog}
+        </>
     );
 }

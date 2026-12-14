@@ -113,6 +113,9 @@ public static class RemindersEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (EditVersionHeader.RequireBodyVersion(Coffer.Api.Db.VersionedEntity.Reminders, request.Version) is { } vr)
+            return vr;
+
         // Validate the EDITED postings exactly like a bank create (shape first). A fire is a
         // new write, so every amount it posts is checked at its currency's places, one equal
         // to the template's line included (ADR-0114 D15): nothing posts a figure that does
@@ -137,7 +140,8 @@ public static class RemindersEndpoints
         // starts earlier, as a bank create does; read before the write that can move them.
         var before = await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false);
         var result = await reminders.FireBankAsync(
-            ledgerId, reminderId, request.OccurrenceDate, request, currentUser.UserId, cancellationToken)
+            ledgerId, reminderId, request.OccurrenceDate, request, currentUser.UserId, cancellationToken,
+            request.Version)
             .ConfigureAwait(false);
         if (result.Outcome == RemindersRepository.FireOutcome.Ok)
             await backfill.StartIfEarlierAsync(db, ledgerId, currentUser.UserId, before, cancellationToken)
@@ -208,13 +212,17 @@ public static class RemindersEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (EditVersionHeader.RequireBodyVersion(Coffer.Api.Db.VersionedEntity.Reminders, request.Version) is { } vr)
+            return vr;
+
         if (await NotVisibleAsync(ledgers, currentUser, ledgerId, cancellationToken).ConfigureAwait(false) is { } gate)
             return gate;
 
         // ADR-0114 D11: as the bank fire, read before the write that can move the starts.
         var before = await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false);
         var result = await reminders.FireInvestmentAsync(
-            ledgerId, reminderId, request.OccurrenceDate, request.Transaction, currentUser.UserId, cancellationToken)
+            ledgerId, reminderId, request.OccurrenceDate, request.Transaction, currentUser.UserId, cancellationToken,
+            request.Version)
             .ConfigureAwait(false);
         if (result.Outcome == RemindersRepository.FireOutcome.Ok)
             await backfill.StartIfEarlierAsync(db, ledgerId, currentUser.UserId, before, cancellationToken)
@@ -406,6 +414,9 @@ public static class RemindersEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (EditVersionHeader.RequireBodyVersion(Coffer.Api.Db.VersionedEntity.Reminders, request.Version) is { } vr)
+            return vr;
+
         if (ValidateBankEdit(expander, request) is { } editRejection) return editRejection;
 
         if (request.Postings is { } postings)
@@ -443,7 +454,8 @@ public static class RemindersEndpoints
                 return ar;
         }
 
-        var result = await reminders.EditBankAsync(ledgerId, reminderId, request, cancellationToken).ConfigureAwait(false);
+        var result = await reminders.EditBankAsync(ledgerId, reminderId, request, cancellationToken, request.Version)
+            .ConfigureAwait(false);
         await EnableAutoPostIfSavedAsync(
                 ledgerId, result, request.AutoCommitDaysBefore, currentUser.UserId, schedules,
                 clock, cancellationToken)
@@ -470,6 +482,9 @@ public static class RemindersEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (EditVersionHeader.RequireBodyVersion(Coffer.Api.Db.VersionedEntity.Reminders, request.Version) is { } vr)
+            return vr;
+
         var hasField = request.Rrule is not null || request.StartDate is not null
             || request.ClearEndDate || request.EndDate is not null
             || request.ClearAutoCommit || request.AutoCommitDaysBefore is not null
@@ -492,7 +507,8 @@ public static class RemindersEndpoints
         if (await NotVisibleAsync(ledgers, currentUser, ledgerId, cancellationToken).ConfigureAwait(false) is { } gate)
             return gate;
 
-        var result = await reminders.EditInvestmentAsync(ledgerId, reminderId, request, cancellationToken).ConfigureAwait(false);
+        var result = await reminders.EditInvestmentAsync(ledgerId, reminderId, request, cancellationToken, request.Version)
+            .ConfigureAwait(false);
         await EnableAutoPostIfSavedAsync(
                 ledgerId, result, request.AutoCommitDaysBefore, currentUser.UserId, schedules,
                 clock, cancellationToken)
@@ -518,10 +534,14 @@ public static class RemindersEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (EditVersionHeader.RequireBodyVersion(Coffer.Api.Db.VersionedEntity.Reminders, request.Version) is { } vr)
+            return vr;
+
         if (await NotVisibleAsync(ledgers, currentUser, ledgerId, cancellationToken).ConfigureAwait(false) is { } gate)
             return gate;
 
-        var outcome = await reminders.SetActiveAsync(ledgerId, reminderId, request.Active, cancellationToken)
+        var outcome = await reminders.SetActiveAsync(
+                ledgerId, reminderId, request.Active, cancellationToken, request.Version)
             .ConfigureAwait(false);
         return outcome == RemindersRepository.ActiveOutcome.Ok
             ? Results.NoContent()
@@ -539,21 +559,31 @@ public static class RemindersEndpoints
     private static async Task<IResult> UnskipAsync(
         Guid ledgerId,
         Guid reminderId,
-        DateOnly occurrenceDate,
+        DateOnly? occurrenceDate,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         RemindersRepository reminders,
         CancellationToken cancellationToken)
     {
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(
+            httpRequest, Coffer.Api.Db.VersionedEntity.Reminders);
+        if (versionRefusal is not null) return versionRefusal;
+        // The slot is optional in the signature only so that a request without it reaches the
+        // version check above first; without it the request is malformed.
+        if (occurrenceDate is not { } slot)
+            return Results.Problem(
+                title: "Bad Request", detail: "occurrenceDate is required (yyyy-MM-dd).", statusCode: StatusCodes.Status400BadRequest);
+
         if (await NotVisibleAsync(ledgers, currentUser, ledgerId, cancellationToken).ConfigureAwait(false) is { } gate)
             return gate;
 
         var result = await reminders.UnskipAsync(
-            ledgerId, reminderId, occurrenceDate, cancellationToken).ConfigureAwait(false);
+            ledgerId, reminderId, slot, cancellationToken, version).ConfigureAwait(false);
         return result.Outcome switch
         {
             RemindersRepository.UnskipOutcome.Ok =>
-                Results.Ok(new UnskipReminderResponse(occurrenceDate, result.NextDueDate)),
+                Results.Ok(new UnskipReminderResponse(slot, result.NextDueDate)),
             RemindersRepository.UnskipOutcome.NotFound =>
                 BusinessError.Problem(BusinessError.Codes.ReminderNotInLedger, "Reminder not found in this ledger."),
             RemindersRepository.UnskipOutcome.NotMaterialized =>
@@ -562,7 +592,7 @@ public static class RemindersEndpoints
             // Not an error worth a distinct code: the caller asked for a state the slot is
             // already in, and answering 200 keeps un-skip idempotent the way skip is.
             RemindersRepository.UnskipOutcome.NotSkipped =>
-                Results.Ok(new UnskipReminderResponse(occurrenceDate, result.NextDueDate)),
+                Results.Ok(new UnskipReminderResponse(slot, result.NextDueDate)),
             _ => Results.StatusCode(500),
         };
     }
@@ -582,11 +612,15 @@ public static class RemindersEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        if (EditVersionHeader.RequireBodyVersion(Coffer.Api.Db.VersionedEntity.Reminders, request.Version) is { } vr)
+            return vr;
+
         if (await NotVisibleAsync(ledgers, currentUser, ledgerId, cancellationToken).ConfigureAwait(false) is { } gate)
             return gate;
 
         var result = await reminders.SkipAsync(
-            ledgerId, reminderId, request.OccurrenceDate, currentUser.UserId, cancellationToken).ConfigureAwait(false);
+            ledgerId, reminderId, request.OccurrenceDate, currentUser.UserId, cancellationToken,
+            request.Version).ConfigureAwait(false);
         return result.Outcome switch
         {
             RemindersRepository.SkipOutcome.Ok =>

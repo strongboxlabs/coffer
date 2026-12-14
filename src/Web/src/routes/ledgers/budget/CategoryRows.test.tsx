@@ -36,6 +36,7 @@ const ROW: BudgetCategoryRow = {
     typical: 100,
     target: null,
     targetCurrencyCode: null,
+    targetVersion: 0,
     mark: 100,
 };
 // A child, so the parent is a ROLLUP — which is the only shape where any of
@@ -49,6 +50,7 @@ const CHILD: BudgetCategoryRow = {
     typical: 100,
     target: null,
     targetCurrencyCode: null,
+    targetVersion: 0,
     mark: 100,
 };
 
@@ -331,7 +333,7 @@ describe('CategoryRows — lines in another currency (ADR-0114 D7, D9)', () => {
     // delete what is stored.
     const unconverted: BudgetCategoryRow = {
         categoryId: PARENT_ID, name: 'Food', parentId: null,
-        actual: 40, typical: 100, target: null, targetCurrencyCode: 'EUR', mark: null,
+        actual: 40, typical: 100, target: null, targetCurrencyCode: 'EUR', targetVersion: 0, mark: null,
         // A spend in a third currency is missing a rate too: the target cell names
         // only the target's own pair.
         rateUnavailable: [{ ...MISSING, fromCurrency: 'GBP' }, { ...MISSING, date: '2026-04-30' }],
@@ -361,14 +363,15 @@ describe('CategoryRows — lines in another currency (ADR-0114 D7, D9)', () => {
     it('clears a stored target with no rate on Enter, as clearing any target does', async () => {
         const user = userEvent.setup();
         const onSetTarget = vi.fn();
-        renderRows([unconverted], null, onSetTarget);
+        renderRows([{ ...unconverted, targetVersion: 4 }], null, onSetTarget);
 
         const tr = (await screen.findByRole('button', { name: 'Food' })).closest('tr')!;
         await user.click(within(within(tr).getAllByRole('cell')[2]!).getByRole('button'));
         expect(screen.getByLabelText('Target for Food')).toHaveValue(null);
         await user.keyboard('{Enter}');
 
-        expect(onSetTarget).toHaveBeenCalledExactlyOnceWith(PARENT_ID, null);
+        // With the cell's version as the field opened on it.
+        expect(onSetTarget).toHaveBeenCalledExactlyOnceWith(PARENT_ID, null, 4);
     });
 
     it('sends no clear for a row whose mark has no rate but that stores no target', async () => {
@@ -388,20 +391,20 @@ describe('CategoryRows — lines in another currency (ADR-0114 D7, D9)', () => {
     it('still clears a target it showed when the field is emptied', async () => {
         const user = userEvent.setup();
         const onSetTarget = vi.fn();
-        renderRows([{ ...ROW, target: 90, mark: 90 }], null, onSetTarget);
+        renderRows([{ ...ROW, target: 90, mark: 90, targetVersion: 2 }], null, onSetTarget);
 
         const tr = (await screen.findByRole('button', { name: 'Food' })).closest('tr')!;
         await user.click(within(tr).getByTitle('Your target. Clear it to go back to the usual.'));
         await user.clear(screen.getByLabelText('Target for Food'));
         await user.keyboard('{Enter}');
 
-        expect(onSetTarget).toHaveBeenCalledWith(PARENT_ID, null);
+        expect(onSetTarget).toHaveBeenCalledWith(PARENT_ID, null, 2);
     });
 });
 
 describe('CategoryRows — over is over', () => {
     const root = (categoryId: string, name: string, actual: number, mark: number | null): BudgetCategoryRow =>
-        ({ categoryId, name, parentId: null, actual, typical: mark, target: null, targetCurrencyCode: null, mark });
+        ({ categoryId, name, parentId: null, actual, typical: mark, target: null, targetCurrencyCode: null, targetVersion: 0, mark });
 
     /** A row's Difference cell and its bar's overflow, by the row's name. */
     const cellsOf = async (name: string) => {
@@ -450,7 +453,7 @@ describe('CategoryRows — over is over', () => {
 // focus somewhere else, and it stays there.
 describe('CategoryRows — the target cell hands focus on', () => {
     const root = (categoryId: string, name: string): BudgetCategoryRow =>
-        ({ categoryId, name, parentId: null, actual: 10, typical: 20, target: null, targetCurrencyCode: null, mark: 20 });
+        ({ categoryId, name, parentId: null, actual: 10, typical: 20, target: null, targetCurrencyCode: null, targetVersion: 0, mark: 20 });
     const targetOf = async (name: string) =>
         within((await screen.findByRole('button', { name })).closest('tr')!).getByTitle('Set a target');
 

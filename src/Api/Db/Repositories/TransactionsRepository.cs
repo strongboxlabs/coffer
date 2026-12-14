@@ -371,7 +371,7 @@ public sealed class TransactionsRepository
     /// </summary>
     public async Task<RecategorizeOutcome> RecategorizeAsync(
         Guid ledgerId, Guid headerId, Guid newCategoryId, bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, EditStamp stamp = default)
     {
         // The ledger write lock (migration 275) before the reads the reshape is built
         // from, so no other write to the ledger lands between them and the reshape. A dry
@@ -389,6 +389,12 @@ public sealed class TransactionsRepository
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (header is null) return new(RecategorizeResult.HeaderNotInLedger, null, null);
         if (header.Action is not null) return new(RecategorizeResult.HeaderNotBankShape, null, null);
+
+        // ADR-0125: checked under the lock this method took, before the reshape is built; a
+        // dry run reads and neither checks nor bumps.
+        if (!dryRun)
+            await TransactionVersions.RefuseStaleAsync(_db, ledgerId, headerId, stamp.Expected, cancellationToken)
+                .ConfigureAwait(false);
 
         var legs = await (
             from l in _db.TxnLegs.AsNoTracking()
@@ -445,7 +451,7 @@ public sealed class TransactionsRepository
                     },
                 },
             },
-        }, repointTarget: newCategoryId, cancellationToken).ConfigureAwait(false);
+        }, repointTarget: newCategoryId, new EditStamp(stamp.Bumps), cancellationToken).ConfigureAwait(false);
         if (patch.Result != PatchResult.Ok)
             return new(RecategorizeResult.ApplyFailed, categoryLeg.Name, newCat.Name);
 
@@ -477,7 +483,7 @@ public sealed class TransactionsRepository
     /// </summary>
     public async Task<SplitPostingRecategorizeOutcome> RecategorizeSplitPostingsAsync(
         Guid ledgerId, Guid headerId, Guid fromCategoryId, Guid toCategoryId,
-        bool dryRun, CancellationToken cancellationToken = default)
+        bool dryRun, CancellationToken cancellationToken = default, EditStamp stamp = default)
     {
         // The ledger write lock first, as RecategorizeAsync takes it: a reshape built from
         // a split read before another write changed it would drop or misplace lines.
@@ -494,6 +500,11 @@ public sealed class TransactionsRepository
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (header is null) return new(SplitPostingRecategorizeResult.HeaderNotInLedger, 0, null, null);
         if (header.Action is not null) return new(SplitPostingRecategorizeResult.HeaderNotBankShape, 0, null, null);
+
+        // ADR-0125: checked under the lock this method took; a dry run neither checks nor bumps.
+        if (!dryRun)
+            await TransactionVersions.RefuseStaleAsync(_db, ledgerId, headerId, stamp.Expected, cancellationToken)
+                .ConfigureAwait(false);
 
         var legs = await (
             from l in _db.TxnLegs.AsNoTracking()
@@ -589,7 +600,7 @@ public sealed class TransactionsRepository
                 SourceAccountId = sourceAccountId,
                 Items = items.ToArray(),
             },
-        }, repointTarget: toCategoryId, cancellationToken).ConfigureAwait(false);
+        }, repointTarget: toCategoryId, new EditStamp(stamp.Bumps), cancellationToken).ConfigureAwait(false);
         if (patch.Result != PatchResult.Ok)
             return new(SplitPostingRecategorizeResult.ApplyFailed, moved, fromName, toCat.Name);
 
@@ -614,6 +625,26 @@ public sealed class TransactionsRepository
     /// in-kind conversion locks it (InKindLinks): the lock's own code. It wrote nothing.</summary>
     public const string InKindLockedReject = Errors.BusinessError.Codes.InKindRowLocked;
 
+    /// <summary>The reject reason of a header a bulk recategorize did not move because
+    /// another write changed it after the batch's version check (ADR-0125): the conflict's
+    /// own code. It wrote nothing.</summary>
+    public const string VersionConflictReject = Errors.BusinessError.Codes.TransactionVersionConflict;
+
+    /// <summary>
+    /// ADR-0125: verifies the versions a batch named, once, under the ledger write lock, and
+    /// refuses the whole batch if any is stale. The lock is released with nothing written;
+    /// the batch's per-header writes take it again and check again. No check for a dry run
+    /// or a batch that named no versions.
+    /// </summary>
+    private async Task RefuseStaleBatchAsync(
+        Guid ledgerId, BatchStamp stamp, bool dryRun, CancellationToken cancellationToken)
+    {
+        if (dryRun || !stamp.Checks) return;
+        await using var gate = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        await TransactionVersions.RefuseAnyStaleAsync(_db, ledgerId, stamp.Expected, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public enum BulkSplitPostingResult { Ok, TargetNotInLedger, NoHeaders }
 
     public sealed record BulkSplitPostingReject(Guid HeaderId, string Reason);
@@ -633,9 +664,10 @@ public sealed class TransactionsRepository
     /// for a bad target category or an empty list (mirrors
     /// <see cref="BulkRecategorizeAsync"/>). dryRun previews the tally without writing.
     /// </summary>
+    /// <remarks>ADR-0125: versioned as <see cref="BulkRecategorizeAsync"/> is.</remarks>
     public async Task<BulkSplitPostingOutcome> BulkRecategorizeSplitPostingsAsync(
         Guid ledgerId, IReadOnlyList<Guid> headerIds, Guid fromCategoryId, Guid toCategoryId,
-        bool dryRun, CancellationToken cancellationToken = default)
+        bool dryRun, CancellationToken cancellationToken = default, BatchStamp stamp = default)
     {
         if (headerIds.Count == 0)
             return new(BulkSplitPostingResult.NoHeaders, 0, 0, null, Array.Empty<BulkSplitPostingReject>());
@@ -649,6 +681,8 @@ public sealed class TransactionsRepository
         if (toCat is null || toCat.AccountType != "category")
             return new(BulkSplitPostingResult.TargetNotInLedger, 0, 0, null, Array.Empty<BulkSplitPostingReject>());
 
+        await RefuseStaleBatchAsync(ledgerId, stamp, dryRun, cancellationToken).ConfigureAwait(false);
+
         var moved = 0;
         var unchanged = 0;
         var rejects = new List<BulkSplitPostingReject>();
@@ -658,8 +692,16 @@ public sealed class TransactionsRepository
             try
             {
                 r = await RecategorizeSplitPostingsAsync(
-                    ledgerId, headerId, fromCategoryId, toCategoryId, dryRun, cancellationToken)
+                    ledgerId, headerId, fromCategoryId, toCategoryId, dryRun, cancellationToken, stamp.For(headerId))
                     .ConfigureAwait(false);
+            }
+            catch (TransactionVersionConflictException)
+            {
+                // As in the single-category bulk: another write moved this header on after
+                // the batch's check; it wrote nothing and is rejected.
+                _db.ChangeTracker.Clear();
+                rejects.Add(new(headerId, VersionConflictReject));
+                continue;
             }
             catch (LedgerWriteBusyException)
             {
@@ -731,9 +773,14 @@ public sealed class TransactionsRepository
     /// precondition, not a per-row one; an empty id list is likewise a no-op reject.
     /// dryRun previews the split (recategorized / unchanged / rejects) without writing.
     /// </summary>
+    /// <remarks>ADR-0125: <paramref name="stamp"/> is the batch's version stamp. Versions the
+    /// caller named are verified once, up front, under the ledger write lock, and any stale
+    /// one refuses the whole batch with nothing written; each header then checks its own
+    /// again under its own lock, and one a write slipped in on since is rejected as
+    /// <see cref="VersionConflictReject"/>. A dry run checks and bumps nothing.</remarks>
     public async Task<BulkRecategorizeOutcome> BulkRecategorizeAsync(
         Guid ledgerId, IReadOnlyList<Guid> headerIds, Guid newCategoryId, bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, BatchStamp stamp = default)
     {
         var ids = headerIds.Distinct().ToList();
         if (ids.Count == 0)
@@ -748,6 +795,8 @@ public sealed class TransactionsRepository
         if (newCat is null || newCat.AccountType != "category")
             return new(BulkRecategorizeResult.TargetNotInLedger, null, 0, 0, Array.Empty<BulkRecategorizeReject>());
 
+        await RefuseStaleBatchAsync(ledgerId, stamp, dryRun, cancellationToken).ConfigureAwait(false);
+
         var rejects = new List<BulkRecategorizeReject>();
         int recategorized = 0, unchanged = 0;
         foreach (var headerId in ids)
@@ -755,8 +804,16 @@ public sealed class TransactionsRepository
             RecategorizeOutcome r;
             try
             {
-                r = await RecategorizeAsync(ledgerId, headerId, newCategoryId, dryRun, cancellationToken)
+                r = await RecategorizeAsync(ledgerId, headerId, newCategoryId, dryRun, cancellationToken, stamp.For(headerId))
                     .ConfigureAwait(false);
+            }
+            catch (TransactionVersionConflictException)
+            {
+                // Another write moved this header on after the batch's check: it wrote
+                // nothing, and is rejected; the headers moved before it stay moved.
+                _db.ChangeTracker.Clear();
+                rejects.Add(new(headerId, VersionConflictReject));
+                continue;
             }
             catch (LedgerWriteBusyException)
             {
@@ -849,7 +906,8 @@ public sealed class TransactionsRepository
         Guid accountId,
         IReadOnlyList<string> tags,
         bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        BatchStamp stamp = default)
     {
         var ids = headerIds.Distinct().ToList();
         var requested = tags.Select(t => t.Trim()).Where(t => t.Length > 0).Distinct(StringComparer.Ordinal).ToList();
@@ -873,6 +931,18 @@ public sealed class TransactionsRepository
         var unknown = ids.Where(id => !foundSet.Contains(id)).ToList();
         if (unknown.Count > 0)
             return new(SetTagsResult.HeadersNotInLedger, 0, requested, unknown, []);
+
+        // ADR-0125: the versions the caller named, checked under the lock for the whole batch;
+        // one stale refuses it all. A dry run checks and bumps nothing.
+        if (!dryRun && stamp.Checks)
+        {
+            var stale = headers
+                .Where(h => stamp.Expected!.TryGetValue(h.Id, out var named) && named != h.Version)
+                .Select(h => h.Id).Order().ToList();
+            if (stale.Count > 0)
+                throw new BulkVersionConflictException(
+                    stale.Take(BulkVersionConflictException.ListLimit).ToList(), stale.Count);
+        }
 
         // Resolve ONCE for the batch; names that share a key are one tag, reported
         // under the first spelling given.
@@ -905,6 +975,10 @@ public sealed class TransactionsRepository
             return new(SetTagsResult.Ok, ids.Count, names, [], placements);
 
         await AnnotationWriter.ApplyManyAsync(_db, planned, cancellationToken).ConfigureAwait(false);
+
+        // ADR-0125: one tag change is one bump per transaction, in the same save.
+        if (stamp.Bumps)
+            foreach (var header in headers) header.BumpVersion();
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -1291,6 +1365,7 @@ public sealed class TransactionsRepository
                 rv.Payee,
                 rv.PostedAt,
                 rv.Origin,
+                Version = rv.HeaderVersion,
             })
             .Distinct()
             .ToListAsync(cancellationToken)
@@ -1336,7 +1411,8 @@ public sealed class TransactionsRepository
                 h.Payee,
                 h.PostedAt,
                 legsByHeader.GetValueOrDefault(h.Id, Array.Empty<MergeCandidatePostingDto>()),
-                h.Origin));
+                h.Origin,
+                h.Version));
         }
         return result;
     }
@@ -1372,12 +1448,18 @@ public sealed class TransactionsRepository
     /// account. The intermediate <c>SaveChangesAsync</c> inside
     /// <see cref="ApplyPostingsReshapeAsync"/> also triggers the
     /// interceptor — each save is atomic with its own recompute.</remarks>
+    /// <param name="stamp">How the write treats the header's edit version (ADR-0125): the
+    /// default is a system write, which neither checks nor bumps; a user-visible write passes
+    /// <see cref="EditStamp.User"/> (or <see cref="EditStamp.Merge"/>), is checked against the
+    /// version it names under the ledger write lock, and bumps in the same save. A stale
+    /// version throws <see cref="TransactionVersionConflictException"/> with nothing written.</param>
     public Task<PatchOutcome> PatchAsync(
         Guid ledgerId,
         Guid headerId,
         PatchTransactionRequest request,
-        CancellationToken cancellationToken = default) =>
-        PatchCoreAsync(ledgerId, headerId, request, repointTarget: null, cancellationToken);
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default) =>
+        PatchCoreAsync(ledgerId, headerId, request, repointTarget: null, stamp, cancellationToken);
 
     /// <param name="repointTarget">Set by the recategorize paths, which reuse the
     /// reshape to move legs to another account: no notes are planned or written (every
@@ -1389,6 +1471,7 @@ public sealed class TransactionsRepository
         Guid headerId,
         PatchTransactionRequest request,
         Guid? repointTarget,
+        EditStamp stamp,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -1427,6 +1510,10 @@ public sealed class TransactionsRepository
         // belong on /investment-transactions; reject early so the
         // caller can route the user there.
         if (header.Action is not null) return PatchResult.HeaderNotBankShape;
+
+        // ADR-0125: the version the client read is checked here, under the lock, against
+        // the row as it is now, before anything is planned or written.
+        TransactionVersions.RefuseStale(header, stamp.Expected);
 
         // Migration 230 — the header fields clear on an explicit null. posted_at
         // is NOT NULL, so naming it and setting it null is a request the schema
@@ -1549,6 +1636,10 @@ public sealed class TransactionsRepository
             {
                 return PatchResult.MergeSourceInvalid;
             }
+
+            // ADR-0125: the survivor is a user-visible write too: its version, when the
+            // client named it, is checked with the folded row's.
+            TransactionVersions.RefuseStale(mergeSource, stamp.PartnerExpected);
         }
 
         // Notes and ownership, planned against the stored transaction before anything
@@ -1726,6 +1817,14 @@ public sealed class TransactionsRepository
                     }
                 }
             }
+        }
+
+        // ADR-0125: one user-visible write is one bump, whatever number of fields it
+        // changed; a merge moves both rows it touches.
+        if (stamp.Bumps)
+        {
+            header.BumpVersion();
+            mergeSource?.BumpVersion();
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -2270,7 +2369,8 @@ public sealed class TransactionsRepository
     public async Task<DeleteOutcome> DeleteAsync(
         Guid ledgerId,
         Guid headerId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
@@ -2290,6 +2390,10 @@ public sealed class TransactionsRepository
         // to /investment-transactions.
         if (header.Action is not null)
             return DeleteOutcome.HeaderNotBankShape;
+
+        // ADR-0125: the version the client read, checked under the lock. A hard delete has
+        // no row left to bump; a hide bumps below.
+        TransactionVersions.RefuseStale(header, stamp.Expected);
 
         // A bank row holds no shares, but a row merged into it may: an imported row edited
         // into a trade while it awaited review, which an investment merge folds into any
@@ -2344,6 +2448,7 @@ public sealed class TransactionsRepository
         // still counted in the review queue (the hidden-but-pending limbo).
         header.IsHidden = true;
         header.NeedsReview = false;
+        if (stamp.Bumps) header.BumpVersion();
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } hiddenRefused)
             throw LaterTransfers.Refused(hiddenRefused);

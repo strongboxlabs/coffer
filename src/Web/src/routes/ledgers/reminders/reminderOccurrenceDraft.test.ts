@@ -14,7 +14,7 @@ const leg = (over: Partial<ReminderLegDto>): ReminderLegDto => ({
 });
 
 const detail = (over: Partial<ReminderDetail>): ReminderDetail => ({
-    id: 'r1', kind: 'bank', payee: 'Payee A', memo: null, tags: [], checkNumber: null, action: null,
+    id: 'r1', version: 1, kind: 'bank', payee: 'Payee A', memo: null, tags: [], checkNumber: null, action: null,
     rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', startDate: '2026-01-01', endDate: null, nextDueDate: '2026-11-01',
     autoCommitDaysBefore: null, isActive: true, isLoanReminder: false, origin: 'manual',
     sourceAccountId: 'usd-bank', legs: [], ...over,

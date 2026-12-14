@@ -216,6 +216,19 @@ public sealed class SchemaDriftGuardTests : DatabaseTest
         return list;
     }
 
+    private static async Task<(long Lowest, long Highest)> HeaderVersionsAsync(DbConnection conn, Guid ledgerId)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT COALESCE(min(version), 0), COALESCE(max(version), 0) FROM txn_headers WHERE ledger_id = @l";
+        var p = cmd.CreateParameter();
+        p.ParameterName = "l";
+        p.Value = ledgerId;
+        cmd.Parameters.Add(p);
+        await using var r = await cmd.ExecuteReaderAsync();
+        await r.ReadAsync();
+        return (r.GetInt64(0), r.GetInt64(1));
+    }
+
     // Row count plus a digest of every row's full content, so a round-trip that
     // keeps the count but loses a column — or nulls a reference — still fails.
     private static async Task<(long Rows, string Digest)> FingerprintAsync(
@@ -223,9 +236,17 @@ public sealed class SchemaDriftGuardTests : DatabaseTest
     {
         if (!SafeIdent.IsMatch(table)) throw new ArgumentException($"unsafe table ident: {table}");
         await using var cmd = conn.CreateCommand();
+        // A restore raises every restored header's edit version above any the ledger held
+        // before it (ADR-0125), so that one column is held to its own rule, below, and not
+        // to the captured value. The same holds for the rest that carry one (ADR-0126), whose
+        // floor is held in EntityVersionSnapshotRestoreTests.
+        var row = table is "txn_headers" or "accounts" or "securities" or "recurring_transactions"
+                or "tags" or "budget_targets"
+            ? "(to_jsonb(t) - 'version')"
+            : "to_jsonb(t)";
         cmd.CommandText = $@"
             SELECT count(*),
-                   md5(COALESCE(string_agg(to_jsonb(t)::text, E'\n' ORDER BY to_jsonb(t)::text), ''))
+                   md5(COALESCE(string_agg({row}::text, E'\n' ORDER BY {row}::text), ''))
             FROM {table} t WHERE t.ledger_id = @l";
         var p = cmd.CreateParameter();
         p.ParameterName = "l";
@@ -928,9 +949,13 @@ public sealed class SchemaDriftGuardTests : DatabaseTest
             await db3.SaveChangesAsync();
         }
 
+        var highestBefore = await HeaderVersionsAsync(conn, ledger.LedgerId);
         var restoreResp = await client.PostAsync(
             $"/api/ledgers/{ledger.LedgerId}/snapshots/{snap.Id}/restore", content: null);
         Assert.Equal(HttpStatusCode.NoContent, restoreResp.StatusCode);
+        var restoredVersions = await HeaderVersionsAsync(conn, ledger.LedgerId);
+        Assert.True(restoredVersions.Lowest > highestBefore.Highest,
+            $"A restored header's version ({restoredVersions.Lowest}) is not above every version the ledger held before it ({highestBefore.Highest}).");
 
         // Every captured table must return to the snapshot state, row for row.
         var mismatches = new List<string>();

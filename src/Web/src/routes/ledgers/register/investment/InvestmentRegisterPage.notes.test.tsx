@@ -50,7 +50,7 @@ function account(over: Partial<AccountSummary> & { id: string; name: string }): 
         feedConnectionId: null,
         needsReviewCount: 0,
         holdingsAccountId: null,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
         ...over,
     };
 }
@@ -118,6 +118,7 @@ function row(over: Partial<InvestmentRow> & { id: string }): InvestmentRow {
         feeCategoryName: null,
         providerRawPayload: null,
         headerAccountNetAmount: null,
+        version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,
@@ -390,7 +391,7 @@ describe('a merge into a transaction with several rows here', () => {
 
         await waitFor(() => expect(stub.callsTo('POST', /\/investment-transactions\/hdr-imp\/merge$/)).toHaveLength(1));
         const merge = stub.callsTo('POST', /\/investment-transactions\/hdr-imp\/merge$/)[0]!;
-        expect(merge.body).toEqual({ fromHeaderId: 'hdr-sur' });
+        expect(merge.body).toEqual({ fromHeaderId: 'hdr-sur', fromVersion: 1, version: 1 });
         expect(merge.search.get('account_id')).toBe(BROKERAGE_ID);
 
         // Both rows arrive in the same swap, so once one shows the other must.

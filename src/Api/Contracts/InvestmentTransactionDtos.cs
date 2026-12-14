@@ -210,6 +210,14 @@ public sealed class PatchInvestmentTransactionRequest : IInvestmentWriteNotes
     private readonly string? _memo;
 
     /// <summary>
+    /// The row version the client read (ADR-0125). Required by the HTTP route
+    /// (<c>transaction-version-required</c>); different from the current version is
+    /// refused with HTTP 409 <c>transaction-version-conflict</c>, nothing written.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? Version { get; init; }
+
+    /// <summary>
     /// When <c>true</c>, clears <c>needs_review</c> on this transaction in the
     /// same Postgres transaction as the edit — the same contract the bank PATCH
     /// has always had. Idempotent on an already-accepted row.
@@ -370,6 +378,8 @@ public sealed class PatchInvestmentTransactionRequest : IInvestmentWriteNotes
 ///   row's <c>origin</c>: <c>manual</c>, <c>online_import</c> or
 ///   <c>file_import</c>. The chip's tooltip names the row a merge keeps by it:
 ///   the person's own entry, or a row imported earlier.</param>
+/// <param name="Version">The candidate's edit version (ADR-0125): the merge's
+///   <c>fromVersion</c>, as its register row carries it.</param>
 public sealed record InvestmentMergeCandidateDto(
     Guid HeaderId,
     DateTime PostedAt,
@@ -383,7 +393,8 @@ public sealed record InvestmentMergeCandidateDto(
     string? DerivedAction,
     Guid? CounterpartyAccountId,
     string? CounterpartyAccountName,
-    string Origin);
+    string Origin,
+    long Version);
 
 /// <summary>
 /// Optional payload field on the investment create + PATCH endpoints

@@ -25,7 +25,7 @@ const ledger = (role: string): LedgerSummary => ({ id: LEDGER_ID, name: 'Ledger 
 const base = {
     ledgerId: LEDGER_ID, parentId: null, categoryKind: null, currencyCode: 'USD', isActive: true,
     isSystem: false, feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const ACCOUNTS: AccountSummary[] = [

@@ -35,7 +35,11 @@ public sealed record SecuritySummaryDto(
     /// <summary>The most decimal places a typed share count of this security may carry
     /// (<c>securities.share_decimals</c>, 0 to 12; ADR-0120). The trade editor reads it to
     /// refuse a typed count with more.</summary>
-    int ShareDecimals);
+    int ShareDecimals,
+    /// <summary>The security's edit version (ADR-0126): the catalog's own list does not feed
+    /// an editor, the detail's <see cref="SecurityDetailDto.Version"/> does; carried here so a
+    /// client holding a row from the list can open the editor without a second read.</summary>
+    long Version = 1);
 
 /// <summary>
 /// Body of <c>POST /api/ledgers/{lid}/securities</c>. Mirrors the Add
@@ -99,6 +103,10 @@ public sealed class PatchSecurityRequest
     /// 422 <c>security-share-decimals-invalid</c>). Editable on every security, a
     /// Moneydance-imported one included: lowering it never rewrites a stored trade.</summary>
     public int? ShareDecimals { get; init; }
+    /// <summary>The security's edit version as read (ADR-0126): required over HTTP. A different
+    /// stored version is refused with 409 <c>securities-version-conflict</c> and nothing is
+    /// written; the answer carries the new version in <c>ETag</c>.</summary>
+    public long? Version { get; init; }
 }
 
 /// <summary>
@@ -197,7 +205,11 @@ public sealed record SecurityDetailDto(
     /// <see cref="ShareDecimals"/> (ADR-0084 D7, migration 314). Read from the legs, not the
     /// security's <c>external_id</c>, because a merge moves imported legs to a keeper that
     /// has none.</summary>
-    bool HasMoneydanceImportedTrades);
+    bool HasMoneydanceImportedTrades,
+    /// <summary>The security's edit version (ADR-0126). The editor sends it back as
+    /// <c>version</c> on the PATCH and on the components PUT, and as the version of a price
+    /// write; each answers with the new one in <c>ETag</c>.</summary>
+    long Version = 1);
 
 /// <summary>One multi-asset look-through sleeve (ADR-0067): the percent (0-100)
 /// of the wrapper in an asset class + optional region.</summary>
@@ -209,14 +221,16 @@ public sealed record SecurityComponentDto(string AssetClass, string? Region, dec
 public sealed class ReplaceSecurityComponentsRequest
 {
     public IReadOnlyList<SecurityComponentDto> Components { get; init; } = [];
+    /// <summary>The security's edit version as read (ADR-0126); required over HTTP.</summary>
+    public long? Version { get; init; }
 }
 
 public sealed record SecurityPricePointDto(
     DateOnly AsOf,
     decimal Price,
-    /// <summary>Free-form source label — e.g. "moneydance_import",
-    /// "manual", or a future feed identifier.</summary>
-    string? Source);
+    /// <summary>Price origin, as <see cref="SecurityPriceRowDto"/> carries it (ADR-0054 D2 /
+    /// ADR-0070): import | fetch | manual | simplefin. Never null: the column is NOT NULL.</summary>
+    string Source);
 
 /// <summary>
 /// One row of the prices table (richer than <see cref="SecurityPricePointDto"/>:
@@ -263,6 +277,9 @@ public sealed class CreateSecurityPriceRequest
 {
     public decimal Price { get; init; }
     public DateOnly PriceDate { get; init; }
+    /// <summary>The security's edit version as read (ADR-0126): a price write checks and bumps the
+    /// security's version. Required over HTTP.</summary>
+    public long? Version { get; init; }
     /// <summary>The price's ISO 4217 currency (ADR-0114 D5), trimmed and upper-cased; not
     /// three characters is <c>security-price-currency-invalid</c>. Omitted or blank, the
     /// security's latest price's currency, else its holding accounts' when they agree,
@@ -279,6 +296,8 @@ public sealed class CreateSecurityPriceRequest
 /// row of the same security surfaces as 422.</summary>
 public sealed class PatchSecurityPriceRequest
 {
+    /// <summary>The security's edit version as read (ADR-0126); required over HTTP.</summary>
+    public long? Version { get; init; }
     public decimal? Price { get; init; }
     public DateOnly? PriceDate { get; init; }
     public string? CurrencyCode { get; init; }

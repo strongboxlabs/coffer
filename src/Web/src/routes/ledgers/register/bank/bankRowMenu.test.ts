@@ -38,6 +38,7 @@ function makeRow(overrides: Partial<BankRow> & { id: string }): BankRow {
         needsReview: false,
         providerRawPayload: null,
         headerAccountNetAmount: null,
+        version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,
@@ -58,8 +59,49 @@ const noopActions = {
     onShowRawData: () => {},
 };
 
-const ids = (row: BankRow, opts?: { originatingSplit?: boolean; noAuthoring?: boolean }) =>
+const ids = (row: BankRow, opts?: { originatingSplit?: boolean; noAuthoring?: boolean; splitLine?: boolean }) =>
     buildBankRowMenuItems(row, noopActions, opts).map((i) => i.id);
+
+describe('buildBankRowMenuItems — one line of a split this account owns', () => {
+    const line = (counterpartyAccountId: string | null) => makeRow({
+        id: 'leg',
+        txnGroupId: '00000000-0000-0000-0000-0000000000bb',
+        counterpartyAccountId,
+        headerId: '00000000-0000-0000-0000-0000000000bb',
+    });
+
+    it('offers Show other side and nothing else', () => {
+        const row = line('00000000-0000-0000-0000-0000000000c1');
+        expect(ids(row, { splitLine: true })).toEqual(['show-other-side']);
+    });
+
+    it('goes to the line\'s own counterparty, with the split\'s header', () => {
+        const calls: Array<[string, string]> = [];
+        const row = line('00000000-0000-0000-0000-0000000000c1');
+        const [item] = buildBankRowMenuItems(
+            row,
+            { ...noopActions, onShowOtherSide: (a, h) => calls.push([a, h]) },
+            { splitLine: true },
+        );
+        item.onSelect();
+        expect(calls).toEqual([[
+            '00000000-0000-0000-0000-0000000000c1',
+            '00000000-0000-0000-0000-0000000000bb',
+        ]]);
+    });
+
+    it('is disabled, and goes nowhere, for a line with no counterparty', () => {
+        const calls: string[] = [];
+        const [item] = buildBankRowMenuItems(
+            line(null),
+            { ...noopActions, onShowOtherSide: (a) => calls.push(a) },
+            { splitLine: true },
+        );
+        expect(item.disabled).toBe(true);
+        item.onSelect();
+        expect(calls).toEqual([]);
+    });
+});
 
 describe('buildBankRowMenuItems — originating split-parent', () => {
     // An originating split-parent's canonical leg has txnGroupId set

@@ -26,7 +26,7 @@ function acct(over: Partial<AccountSummary>): AccountSummary {
         id: 'a1', ledgerId: LEDGER_ID, parentId: null, name: 'Checking', accountType: 'bank',
         categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
         feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-        isTradeCommission: false, institutionName: null, ...over,
+        isTradeCommission: false, institutionName: null, version: 1, ...over,
     };
 }
 
@@ -205,7 +205,7 @@ describe('AccountsManagementPage', () => {
         expect(setActive).not.toHaveBeenCalled();
         await userEvent.click(within(dialog).getByRole('button', { name: 'Deactivate' }));
 
-        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'a1', false));
+        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'a1', false, 1));
     });
 
     it('reactivates an inactive account from its menu without asking', async () => {
@@ -217,7 +217,7 @@ describe('AccountsManagementPage', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Actions for Old Savings' }));
         await userEvent.click(await screen.findByRole('menuitem', { name: 'Reactivate' }));
 
-        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'old', true));
+        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'old', true, 1));
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 

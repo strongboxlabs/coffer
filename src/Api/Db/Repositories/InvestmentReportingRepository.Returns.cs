@@ -1114,6 +1114,7 @@ public sealed partial class InvestmentReportingRepository
         // batched queries above. A boundary that needs a missing rate leaves the chain
         // unbuilt rather than chained over a partial sum.
         double? twr = null;
+        double? twrCumulative = null;
         string? twrReason = ReturnsRateUnavailableReason;
         DateTime? twrFrom = null;
         DateTime? twrTo = null;
@@ -1139,6 +1140,7 @@ public sealed partial class InvestmentReportingRepository
         {
             var twrResult = ReturnsCalculator.Twr(boundaries);
             twr = twrResult.Rate;
+            twrCumulative = twrResult.Cumulative;
             twrFrom = twrResult.CoveredFrom;
             twrTo = twrResult.CoveredTo;
             twrYears = twrResult.Outcome == ReturnsCalculator.TwrOutcome.Solved
@@ -1176,7 +1178,7 @@ public sealed partial class InvestmentReportingRepository
 
         return new ReturnsResult(
             scope, startDate, endDate, startValue, endValue, netContributions, gain,
-            irr, irrReason, twr, twrReason, twrFrom, twrTo, twrYears, twrDays, accountRows,
+            irr, irrReason, twr, twrCumulative, twrReason, twrFrom, twrTo, twrYears, twrDays, accountRows,
             contributionsIn, contributionsOut, contributionsBySource,
             target, missing,
             ComputedAt, EngineVersion);
@@ -1535,8 +1537,8 @@ public sealed partial class InvestmentReportingRepository
         }
 
         // The combined line's whole range, by the scalar report's own code over the same scope
-        // and the same valuation: the summary's six figures (ADR-0118 D10), and the documented equality with the line's
-        // last point (its gain; its index is the time-weighted return before annualizing).
+        // and the same valuation: the summary's figures (ADR-0118 D10), and the documented equality with the line's
+        // last point (its gain; its last index equals timeWeightedCumulative: index / 100 - 1).
         var summary = Figures(primary, valuation, primaryCurrency);
 
         return new ReturnsSeriesResult(

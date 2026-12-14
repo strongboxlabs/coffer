@@ -187,8 +187,9 @@ asks neither as-of-now function again: each reader reads `holdings_as_of_now` an
 rows, and looks up a newest price row only for a security no close named.
 `TradePriceCheckCostTests` times the catalog and the consistency report, the advisory in
 it, on the long-history ledger; pinned by
-`CurrentBalanceAsOfNowTests.The_unbacked_price_advisory_names_the_currency_its_holding_value_is_in`
-and `An_unpriced_advisory_holding_is_named_in_its_holders_currency_and_says_mixed_across_two`.
+`CurrentBalanceAsOfNowTests.The_unbacked_price_advisory_values_its_holding_in_the_reporting_currency`
+and `An_unpriced_advisory_holding_converts_each_holders_cost_and_fails_closed_without_a_rate`
+(these replace two earlier pins that asserted the holding's own currency and a mixed-currency note; the 2026-11-13 amendment below superseded that behaviour).
   *(Amended 2026-11-13, [ADR-0114](0114-benchmarks-and-currency-conversion.md) D7 and D9: a figure that combines holding accounts
   converts. The detail's total cost basis is in the ledger's reporting currency
   (`costBasisCurrencyCode`), each lot converted at its acquisition date's rate (migration

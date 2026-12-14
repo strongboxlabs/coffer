@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 
 using Coffer.Api.Auth;
 using Coffer.Api.Contracts;
+using Coffer.Api.Db;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
 
@@ -152,6 +153,9 @@ public static class InvestmentTransactionsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0125: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(request.Version) is { } versionRequired) return versionRequired;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -167,8 +171,9 @@ public static class InvestmentTransactionsEndpoints
         // ADR-0114 D11: the body is the row's new state, its date included, so read the
         // starts before the write that can move them.
         var before = await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false);
+        // ADR-0125: a user-visible write; the version the body names is checked under the lock.
         var result = await investmentTxns.PatchAsync(
-            ledgerId, headerId, request, cancellationToken).ConfigureAwait(false);
+            ledgerId, headerId, request, cancellationToken, EditStamp.User(request.Version)).ConfigureAwait(false);
 
         if (result.PatchFail is { } pf)
         {
@@ -272,19 +277,24 @@ public static class InvestmentTransactionsEndpoints
         Guid ledgerId,
         Guid headerId,
         Guid? account_id,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         InvestmentTransactionsRepository investmentTxns,
         RegisterRepository register,
         CancellationToken cancellationToken)
     {
+        // ADR-0125: the version the client read, in If-Match, which the route requires.
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
                 "Ledger not found or not visible to this user.");
 
-        var outcome = await investmentTxns.ApproveAsync(ledgerId, headerId, cancellationToken)
+        var outcome = await investmentTxns.ApproveAsync(ledgerId, headerId, cancellationToken, EditStamp.User(version))
             .ConfigureAwait(false);
         if (outcome == InvestmentTransactionsRepository.ApproveOutcome.HeaderNotFound)
             return BusinessError.Problem(BusinessError.Codes.TransactionNotInLedger,
@@ -309,6 +319,10 @@ public static class InvestmentTransactionsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0125: both rows' versions, which the route requires.
+        if (EditVersionHeader.RequireBodyVersion(request.Version) is { } versionRequired) return versionRequired;
+        if (EditVersionHeader.RequireBodyVersion(request.FromVersion, "fromVersion") is { } fromRequired) return fromRequired;
+
         if (request.FromHeaderId == Guid.Empty)
             return BusinessError.Problem(BusinessError.Codes.TransactionAccountRequired,
                 "fromHeaderId is required.");
@@ -325,7 +339,7 @@ public static class InvestmentTransactionsEndpoints
         var result = await investmentTxns.PatchAsync(
             ledgerId, headerId,
             new PatchInvestmentTransactionRequest { MergeFromHeaderId = request.FromHeaderId },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, EditStamp.Merge(request.Version, request.FromVersion)).ConfigureAwait(false);
 
         if (result.PatchFail is { } pf)
         {
@@ -345,11 +359,16 @@ public static class InvestmentTransactionsEndpoints
     private static async Task<IResult> DeleteAsync(
         Guid ledgerId,
         Guid headerId,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         InvestmentTransactionsRepository investmentTxns,
         CancellationToken cancellationToken)
     {
+        // ADR-0125: the version the client read, in If-Match, which the route requires.
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -357,7 +376,7 @@ public static class InvestmentTransactionsEndpoints
                 "Ledger not found or not visible to this user.");
 
         var outcome = await investmentTxns.DeleteAsync(
-            ledgerId, headerId, cancellationToken).ConfigureAwait(false);
+            ledgerId, headerId, cancellationToken, EditStamp.User(version)).ConfigureAwait(false);
 
         return outcome switch
         {

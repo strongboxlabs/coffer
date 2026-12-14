@@ -32,7 +32,11 @@ public sealed record ReminderSummary(
     // The currency Amount is in: the series' source account's, as the agenda's
     // occurrences carry it. Null when the series has no single source, whose
     // Amount is the 0 above and no figure in any currency.
-    string? CurrencyCode = null);
+    string? CurrencyCode = null,
+
+    // The series' edit version (ADR-0126): what the editor sends back on a save, a
+    // skip, an active toggle and a post. Background posts bump it too.
+    long Version = 1);
 
 /// <summary>
 /// One entry in the upcoming agenda/calendar (ADR-0047):
@@ -143,6 +147,9 @@ public sealed record UpcomingAutoPost(string? ExcludedReason);
 /// </summary>
 public sealed class FireBankReminderRequest
 {
+    /// <summary>The series' edit version as read (ADR-0126): a post moves the series cursor, so
+    /// it checks and bumps it. Required over HTTP.</summary>
+    public long? Version { get; init; }
     public DateOnly OccurrenceDate { get; init; }
     public Guid SourceAccountId { get; init; }
     public IReadOnlyList<TransactionPosting> Postings { get; init; } = Array.Empty<TransactionPosting>();
@@ -171,6 +178,8 @@ public sealed class FireBankReminderRequest
 /// </summary>
 public sealed class FireInvestmentReminderRequest
 {
+    /// <summary>The series' edit version as read (ADR-0126). Required over HTTP.</summary>
+    public long? Version { get; init; }
     public DateOnly OccurrenceDate { get; init; }
     public CreateInvestmentTransactionRequest Transaction { get; init; } = new();
 }
@@ -247,6 +256,10 @@ public sealed class CreateReminderRequest
 /// </summary>
 public sealed class EditReminderRequest
 {
+    /// <summary>The series' edit version as read (ADR-0126). Required over HTTP; a different
+    /// stored version (an edit elsewhere, or an auto-post that moved the cursor) is refused with
+    /// 409 <c>reminders-version-conflict</c> and nothing is written.</summary>
+    public long? Version { get; init; }
     public string? Rrule { get; init; }
     public DateOnly? StartDate { get; init; }
     /// <summary>Explicit clear for the nullable end date (a null
@@ -330,6 +343,8 @@ public sealed class CreateInvestmentReminderRequest
 /// </summary>
 public sealed class EditInvestmentReminderRequest
 {
+    /// <summary>The series' edit version as read (ADR-0126), as on <see cref="EditReminderRequest"/>.</summary>
+    public long? Version { get; init; }
     public string? Rrule { get; init; }
     public DateOnly? StartDate { get; init; }
     public bool ClearEndDate { get; init; }
@@ -351,6 +366,8 @@ public sealed class EditInvestmentReminderRequest
 /// </summary>
 public sealed class SetReminderActiveRequest
 {
+    /// <summary>The series' edit version as read (ADR-0126). Required over HTTP.</summary>
+    public long? Version { get; init; }
     public bool Active { get; init; }
 }
 
@@ -361,6 +378,9 @@ public sealed class SetReminderActiveRequest
 /// </summary>
 public sealed class SkipReminderRequest
 {
+    /// <summary>The series' edit version as read (ADR-0126): a skip moves the series cursor.
+    /// Required over HTTP.</summary>
+    public long? Version { get; init; }
     public DateOnly OccurrenceDate { get; init; }
 }
 
@@ -427,7 +447,12 @@ public sealed record ReminderDetail(
     // PATCHes it back, so writing the estimate into the legs would make opening the
     // editor and saving replace the user's template amount with a computed average —
     // permanently. The estimate travels beside the legs and each surface chooses.
-    ReminderEstimate? Estimate = null);
+    ReminderEstimate? Estimate = null,
+
+    // The series' edit version (ADR-0126), as in ReminderSummary: sent back as `version`
+    // on the PATCH routes, the active toggle, a skip and a post, and as If-Match on an
+    // un-skip. Every write to the series bumps it, an auto-post included.
+    long Version = 1);
 
 /// <summary>One template leg in a <see cref="ReminderDetail"/>. Carries the
 /// bank fields (account, amount, memo) plus the investment metadata

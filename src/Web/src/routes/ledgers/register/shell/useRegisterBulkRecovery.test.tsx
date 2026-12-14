@@ -27,7 +27,7 @@ function setup() {
         <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
     const { result } = renderHook(
-        () => useRegisterBulkRecovery({ ledgerId: LEDGER, accountId: ACCOUNT, selection, onRefresh }),
+        () => useRegisterBulkRecovery({ ledgerId: LEDGER, accountId: ACCOUNT, selection, onRefresh, entries: [] }),
         { wrapper },
     );
     const keys = () => invalidated.mock.calls.map((c) => c[0]?.queryKey);
@@ -52,6 +52,17 @@ describe('useRegisterBulkRecovery', () => {
 
         await waitFor(() => expect(onRefresh).toHaveBeenCalled());
         expectHomeRefreshedNotRegister(keys);
+    });
+
+    it('a landed approve refreshes the home screen\'s reads, not the register\'s window', async () => {
+        vi.spyOn(apiModule, 'bulkApproveTransactions').mockResolvedValue({ approved: 1 });
+        const { result, keys, onRefresh } = setup();
+
+        act(() => result.current.onBulkApprove());
+
+        await waitFor(() => expect(onRefresh).toHaveBeenCalled());
+        expectHomeRefreshedNotRegister(keys);
+        expect(apiModule.bulkApproveTransactions).toHaveBeenCalledWith(LEDGER, { headerIds: ['h-1'] });
     });
 
     it('a landed move refreshes the home screen\'s reads, not the register\'s window', async () => {

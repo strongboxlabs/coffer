@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 
 using Coffer.Api.Auth;
 using Coffer.Api.Contracts;
+using Coffer.Api.Db;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
 using Coffer.Api.Ingest;
@@ -64,12 +65,9 @@ public static class AccountsEndpoints
         // ADR-0043: most-used counterparties for this account, to float
         // to the top of the account/category picker.
         group.MapGet("/{accountId:guid}/frequent-counterparties", GetFrequentCounterpartiesAsync);
-        // Slice A4.a: per-brokerage "treat in-transaction fees as cost
-        // basis" toggle. Flips `accounts.is_trade_commission` and recomputes
-        // the brokerage's holdings in the same transaction so the
-        // holdings.cost_basis + lots.unit_cost converge before the response
-        // returns.
-        group.MapPatch("/{accountId:guid}/trade-commission", PatchTradeCommissionAsync);
+        // (No route flips accounts.is_trade_commission: the SPA never called the old
+        // PATCH /{accountId}/trade-commission, which ADR-0126 removed; only the Demo's seeding
+        // sets the flag, through AccountsRepository.SetIsTradeCommissionAsync.)
         // Inactive-accounts slice: flip the per-account `is_active`
         // flag. Default-list filter excludes inactive accounts, so
         // toggling this hides the account from every picker + the
@@ -184,6 +182,10 @@ public static class AccountsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0126: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Accounts, request.Version) is { } versionRequired)
+            return versionRequired;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -195,7 +197,7 @@ public static class AccountsEndpoints
                 "Account does not belong to this ledger.");
 
         var result = await accounts.SetSyncFromDateAsync(
-            ledgerId, accountId, request.SyncFromDate, cancellationToken)
+            ledgerId, accountId, request.SyncFromDate, cancellationToken, EditStamp.User(request.Version))
             .ConfigureAwait(false);
         return result switch
         {
@@ -220,11 +222,16 @@ public static class AccountsEndpoints
     private static async Task<IResult> DeleteFeedMappingAsync(
         Guid ledgerId,
         Guid accountId,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         AccountsRepository accounts,
         CancellationToken cancellationToken)
     {
+        // ADR-0126: the version the client read, in If-Match, which the route requires.
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest, VersionedEntity.Accounts);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -236,7 +243,7 @@ public static class AccountsEndpoints
             return BusinessError.Problem(BusinessError.Codes.AccountNotInLedger,
                 "Account does not belong to this ledger.");
 
-        await accounts.UnbindFeedMappingAsync(ledgerId, accountId, cancellationToken)
+        await accounts.UnbindFeedMappingAsync(ledgerId, accountId, cancellationToken, EditStamp.User(version))
                       .ConfigureAwait(false);
         return Results.NoContent();
     }
@@ -291,6 +298,10 @@ public static class AccountsEndpoints
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // ADR-0126: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Accounts, request.Version) is { } versionRequired)
+            return versionRequired;
         if (request.FeedConnectionId == Guid.Empty
             || string.IsNullOrWhiteSpace(request.SimpleFinAccountId))
         {
@@ -311,7 +322,7 @@ public static class AccountsEndpoints
         var outcome = await accounts.BindFeedMappingAsync(
             ledgerId, accountId,
             request.FeedConnectionId, request.SimpleFinAccountId.Trim(),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, EditStamp.User(request.Version)).ConfigureAwait(false);
         return outcome.Result switch
         {
             AccountsRepository.BindFeedMappingResult.Ok => Results.NoContent(),
@@ -553,6 +564,12 @@ public static class AccountsEndpoints
             AccountsRepository.CreateAccountFailure.LoanTermsNotAllowed =>
                 BusinessError.Problem(BusinessError.Codes.AccountLoanTermsNotAllowed,
                     "Only loan accounts may carry loan terms."),
+            AccountsRepository.CreateAccountFailure.DefaultsInvalid =>
+                BusinessError.Problem(BusinessError.Codes.AccountDefaultsInvalid,
+                    "A default dividend or fee category must be a category of this ledger."),
+            AccountsRepository.CreateAccountFailure.DefaultsNotAllowed =>
+                BusinessError.Problem(BusinessError.Codes.AccountDefaultsNotAllowed,
+                    "Only an investment account may have default dividend and fee categories."),
             _ => Results.Problem("Unknown create-account result.", statusCode: 500),
         };
     }
@@ -633,6 +650,10 @@ public static class AccountsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0126: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Accounts, request.Version) is { } versionRequired)
+            return versionRequired;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -666,7 +687,8 @@ public static class AccountsEndpoints
             ? await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false)
             : null;
 
-        var outcome = await accounts.UpdateAsync(ledgerId, accountId, request, cancellationToken).ConfigureAwait(false);
+        var outcome = await accounts.UpdateAsync(
+            ledgerId, accountId, request, cancellationToken, EditStamp.User(request.Version)).ConfigureAwait(false);
         if (outcome.Result == AccountsRepository.UpdateAccountResult.Ok)
         {
             if (newCurrency) backfill.Start(ledgerId, currentUser.UserId);
@@ -716,6 +738,12 @@ public static class AccountsEndpoints
             AccountsRepository.UpdateAccountResult.LoanTermsNotAllowed =>
                 BusinessError.Problem(BusinessError.Codes.AccountLoanTermsNotAllowed,
                     "Only loan accounts may carry loan terms."),
+            AccountsRepository.UpdateAccountResult.DefaultsInvalid =>
+                BusinessError.Problem(BusinessError.Codes.AccountDefaultsInvalid,
+                    "A default dividend or fee category must be a category of this ledger."),
+            AccountsRepository.UpdateAccountResult.DefaultsNotAllowed =>
+                BusinessError.Problem(BusinessError.Codes.AccountDefaultsNotAllowed,
+                    "Only an investment account may have default dividend and fee categories."),
             AccountsRepository.UpdateAccountResult.TaxStatusInvalid =>
                 BusinessError.Problem(BusinessError.Codes.AccountTaxStatusInvalid,
                     "Tax status must be 'taxable', 'tax_deferred', 'tax_free', or 'other'."),
@@ -777,55 +805,6 @@ public static class AccountsEndpoints
     }
 
     /// <summary>
-    /// <c>PATCH /api/ledgers/{ledgerId}/accounts/{accountId}/trade-commission</c>
-    /// — slice A4.a. Flip the per-brokerage <c>is_trade_commission</c>
-    /// flag. The repository recomputes the brokerage's holdings in the
-    /// same transaction, which takes the ledger's write lock first, so the
-    /// response returns with the holdings + lots already converged and a
-    /// failed recompute leaves the flag unchanged.
-    ///
-    /// 422 cases: <c>ledger-not-visible</c>, <c>account-not-in-ledger</c>,
-    /// <c>account-not-investment</c> (CHECK constraint refuses TRUE on
-    /// non-investment accounts; we surface it as a friendly 422 rather
-    /// than letting the DB throw).
-    /// </summary>
-    private static async Task<IResult> PatchTradeCommissionAsync(
-        Guid ledgerId,
-        Guid accountId,
-        PatchAccountTradeCommissionRequest request,
-        ICurrentUserAccessor currentUser,
-        LedgersRepository ledgers,
-        AccountsRepository accounts,
-        CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        var visible = await ledgers.GetVisibleByIdAsync(
-            currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
-        if (visible is null)
-            return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
-                "Ledger not found or not visible to this user.");
-
-        if (!await accounts.BelongsToLedgerAsync(ledgerId, accountId, cancellationToken)
-                           .ConfigureAwait(false))
-            return BusinessError.Problem(BusinessError.Codes.AccountNotInLedger,
-                "Account does not belong to this ledger.");
-
-        var result = await accounts.SetIsTradeCommissionAsync(
-            ledgerId, accountId, request.Enabled, cancellationToken)
-            .ConfigureAwait(false);
-        return result switch
-        {
-            AccountsRepository.SetIsTradeCommissionResult.Ok =>
-                Results.NoContent(),
-            AccountsRepository.SetIsTradeCommissionResult.AccountNotInvestment =>
-                BusinessError.Problem(BusinessError.Codes.AccountNotInvestment,
-                    "Treat-fees-as-commission is only meaningful on investment accounts."),
-            _ => Results.Problem("Unknown trade-commission flip result.", statusCode: 500),
-        };
-    }
-
-    /// <summary>
     /// <c>PATCH /api/ledgers/{ledgerId}/accounts/{accountId}/active</c>
     /// — inactive-accounts slice. Flips the per-account
     /// <c>is_active</c> flag. Server doesn't refuse a deactivation
@@ -848,6 +827,10 @@ public static class AccountsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0126: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Accounts, request.Version) is { } versionRequired)
+            return versionRequired;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -855,7 +838,7 @@ public static class AccountsEndpoints
                 "Ledger not found or not visible to this user.");
 
         var result = await accounts.SetIsActiveAsync(
-            ledgerId, accountId, request.Active, cancellationToken)
+            ledgerId, accountId, request.Active, cancellationToken, EditStamp.User(request.Version))
             .ConfigureAwait(false);
         return result switch
         {

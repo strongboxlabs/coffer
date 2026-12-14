@@ -35,7 +35,7 @@ const ledger: LedgerSummary = { id: LEDGER_ID, name: 'Ledger A', role: 'owner', 
 const base = {
     ledgerId: LEDGER_ID, parentId: null, categoryKind: null, currencyCode: CURRENCY, isActive: true,
     isSystem: false, feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -45,7 +45,7 @@ const ACCOUNTS: AccountSummary[] = [
 
 const row = (over: Partial<InvestmentRow>): InvestmentRow => ({
     ...NO_NOTES,
-    kind: 'investment', id: 'leg-1', accountId: BROKERAGE, payee: 'Payee One', amount: -10,
+    kind: 'investment', version: 1, id: 'leg-1', accountId: BROKERAGE, payee: 'Payee One', amount: -10,
     postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 90, origin: 'manual', isPending: false, investmentAction: 'buy',
     // A real account's rows are in its own currency, Amount and Balance alike (ADR-0114 D7).

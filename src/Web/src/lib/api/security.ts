@@ -11,9 +11,11 @@ import type {
     CreateSecurityPriceRequest,
     PatchSecurityPriceRequest,
     SecurityComponent,
+    SecurityVersionAnswer,
 } from '../types/security';
 import { request } from './_request';
 import { todayQuery, withToday } from './_today';
+import { ENTITY_VERSION_MEMBER, ifMatchHeaders } from './entityVersion';
 
 /**
  * GET /api/ledgers/{ledgerId}/securities — full catalog row list,
@@ -94,11 +96,14 @@ export function patchSecurity(
     ledgerId: string,
     securityId: string,
     body: PatchSecurityRequest,
-): Promise<void> {
+): Promise<SecurityVersionAnswer> {
+    // The API answers 204 and puts the new version in the ETag header: one more than the
+    // version sent (a write bumps once). request() does not surface headers, so the answer
+    // is that rule. Kept here, with replaceSecurityComponents, as the only place it lives.
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/securities/${encodeURIComponent(securityId)}`,
         { method: 'PATCH', body },
-    );
+    ).then(() => ({ version: body.version + 1 }));
 }
 
 /**
@@ -186,21 +191,23 @@ export function replaceSecurityComponents(
     ledgerId: string,
     securityId: string,
     components: SecurityComponent[],
-): Promise<void> {
+    version: number,
+): Promise<SecurityVersionAnswer> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/securities/${encodeURIComponent(securityId)}/components`,
-        { method: 'PUT', body: { components } },
-    );
+        { method: 'PUT', body: { components, [ENTITY_VERSION_MEMBER]: version } },
+    ).then(() => ({ version: version + 1 }));
 }
 
-/** DELETE .../securities/{sid}/prices/{priceId}. */
+/** DELETE .../securities/{sid}/prices/{priceId}. The security's version rides in If-Match. */
 export function deleteSecurityPrice(
     ledgerId: string,
     securityId: string,
     priceId: string,
+    version: number,
 ): Promise<void> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/securities/${encodeURIComponent(securityId)}/prices/${encodeURIComponent(priceId)}`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: ifMatchHeaders(version) },
     );
 }

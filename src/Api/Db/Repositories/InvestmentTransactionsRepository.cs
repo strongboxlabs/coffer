@@ -655,12 +655,17 @@ public sealed partial class InvestmentTransactionsRepository
     /// interceptor does not see: the acquisition lot added after the leg
     /// save, and a fee leg's amount, which the walk folds into basis.</para>
     /// </remarks>
+    /// <param name="stamp">How the write treats the header's edit version (ADR-0125): the
+    /// default is a system write, which neither checks nor bumps; a user-visible write passes
+    /// <see cref="EditStamp.User"/> (or <see cref="EditStamp.Merge"/>), is checked under the
+    /// ledger write lock, and bumps in the same save.</param>
     public Task<PatchResult> PatchAsync(
         Guid ledgerId,
         Guid headerId,
         PatchInvestmentTransactionRequest request,
-        CancellationToken cancellationToken = default) =>
-        PatchCoreAsync(ledgerId, headerId, request, replan: false, cancellationToken);
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default) =>
+        PatchCoreAsync(ledgerId, headerId, request, replan: false, stamp, cancellationToken);
 
     /// <param name="replan">Re-plan a transfer of shares even when the edit leaves its
     /// shape as it is: the Transfer lots repair's re-plan. An ordinary edit passes false, and
@@ -674,6 +679,7 @@ public sealed partial class InvestmentTransactionsRepository
         Guid headerId,
         PatchInvestmentTransactionRequest request,
         bool replan,
+        EditStamp stamp,
         CancellationToken cancellationToken,
         TransferLots.WalkedPlace? walked = null)
     {
@@ -709,6 +715,10 @@ public sealed partial class InvestmentTransactionsRepository
                 h => h.Id == headerId && h.LedgerId == ledgerId,
                 cancellationToken).ConfigureAwait(false);
         if (existing is null) return PatchResult.Fail(PatchFailure.HeaderNotFound);
+
+        // ADR-0125: the version the client read is checked here, under the lock, against the
+        // row as it is now, before anything is planned or written.
+        TransactionVersions.RefuseStale(existing, stamp.Expected);
 
         // Investment-side merge (mirrors bank PatchAsync, slice
         // "investment-merge"). Only the merge route sets MergeFromHeaderId,
@@ -749,6 +759,9 @@ public sealed partial class InvestmentTransactionsRepository
                 || winner.IsRecurringTemplate)
                 return PatchResult.Fail(PatchFailure.MergeSourceInvalid);
 
+            // ADR-0125: the survivor is a user-visible write too.
+            TransactionVersions.RefuseStale(winner, stamp.PartnerExpected);
+
             // The loser's legs of shares leave their places (a pending row edited into a
             // trade holds shares) and the winner's move to the loser's date: the later
             // transfers out of those positions, from the earliest of the places on, are
@@ -782,6 +795,12 @@ public sealed partial class InvestmentTransactionsRepository
             // server owns the end state, and a merge-only PATCH should not depend
             // on a caller remembering to pair it with an approve.
             existing.NeedsReview = false;
+            // ADR-0125: a merge is one user-visible write to each row it touches.
+            if (stamp.Bumps)
+            {
+                existing.BumpVersion();
+                winner.BumpVersion();
+            }
             // Winner adopts the imported (loser) row's date — the fresh feed
             // row's date is authoritative for the merged event. Written onto the
             // winner's canonical row since mig 230, with its feed date captured
@@ -864,7 +883,7 @@ public sealed partial class InvestmentTransactionsRepository
         if (existing.Action == LedgerActions.TransferShares && !replan)
         {
             if (await TransferShapeUnchangedAsync(existing, request, cancellationToken).ConfigureAwait(false))
-                return await PatchTransferHeaderAndNotesAsync(write, ledgerId, existing, request, cancellationToken)
+                return await PatchTransferHeaderAndNotesAsync(write, ledgerId, existing, request, stamp, cancellationToken)
                     .ConfigureAwait(false);
             if (await InKindLinks.OfTransfer(_db, headerId).AnyAsync(cancellationToken).ConfigureAwait(false))
                 return PatchResult.Fail(PatchFailure.InKindTransferShape);
@@ -1077,6 +1096,8 @@ public sealed partial class InvestmentTransactionsRepository
         // and nobody could fix an imported row and leave it queued. The editor
         // sends approve: true on a needs-review row.
         if (request.Approve == true) existing.NeedsReview = false;
+        // ADR-0125: one user-visible write is one bump, in the flush below.
+        if (stamp.Bumps) existing.BumpVersion();
 
         // Multi-posting grouping is implicit via shared header_id —
         // see CreateAsync's note. Build leg specs first; insert as
@@ -1520,7 +1541,10 @@ public sealed partial class InvestmentTransactionsRepository
                 BalanceEffect.FreeBasis(headerId) + later.Effect, cancellationToken)
             .ConfigureAwait(false);
 
-        var result = await PatchCoreAsync(ledgerId, headerId, replan: true, request: new PatchInvestmentTransactionRequest
+        // A re-plan rewrites the slices and legs the transfer's editor loads, only when the
+        // transfer is out of step (its callers judge that first): a background bump, no check
+        // (ADR-0125 D6).
+        var result = await PatchCoreAsync(ledgerId, headerId, replan: true, stamp: EditStamp.Background, request: new PatchInvestmentTransactionRequest
         {
             BrokerageAccountId = source.Id,
             Action = LedgerActions.TransferShares,
@@ -1713,7 +1737,8 @@ public sealed partial class InvestmentTransactionsRepository
     public async Task<DeleteOutcome> DeleteAsync(
         Guid ledgerId,
         Guid headerId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
         // The ledger write lock (migration 275), first. Without a transaction of its own
         // the save would run in the one the stored-notes interceptor opens, after the
@@ -1732,8 +1757,12 @@ public sealed partial class InvestmentTransactionsRepository
         if (header is null) return DeleteOutcome.HeaderNotFound;
         if (header.Action is null) return DeleteOutcome.HeaderNotInvestment;
 
+        // ADR-0125: the version the client read, checked under the lock. A hard delete has no
+        // row left to bump; a hide bumps below.
+        TransactionVersions.RefuseStale(header, stamp.Expected);
+
         // Deleting a conversion's transfer is its undo (ADR-0065 D4 amended).
-        if (await UndoConversionAsync(write, ledgerId, headerId, cancellationToken).ConfigureAwait(false))
+        if (await UndoConversionAsync(write, ledgerId, headerId, stamp.Bumps, cancellationToken).ConfigureAwait(false))
         {
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             return DeleteOutcome.HardDeleted;
@@ -1797,6 +1826,7 @@ public sealed partial class InvestmentTransactionsRepository
             // is_hidden + needs_review (invisible but still queued).
             header.IsHidden = true;
             header.NeedsReview = false;
+            if (stamp.Bumps) header.BumpVersion();
             outcome = DeleteOutcome.SoftHidden;
         }
 
@@ -2192,7 +2222,8 @@ public sealed partial class InvestmentTransactionsRepository
                     row.DerivedAction,
                     row.CounterpartyAccountId,
                     row.CounterpartyAccountName,
-                    row.Origin);
+                    row.Origin,
+                    row.Version);
             })
             .ToList();
     }
@@ -2235,8 +2266,14 @@ public sealed partial class InvestmentTransactionsRepository
     public async Task<ApproveOutcome> ApproveAsync(
         Guid ledgerId,
         Guid headerId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
+        // The ledger write lock (migration 275), first, so the version the client read is
+        // checked against the row as it is while no other write to the ledger is in flight
+        // (ADR-0125). It writes no leg, date or amount, so no guard is opened.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+
         // A merged-away header is not found (MergedAway). A row an in-kind conversion locks
         // is refused (InKindLinks).
         await InKindLinks.RefuseLockedAsync(_db, headerId, cancellationToken).ConfigureAwait(false);
@@ -2245,12 +2282,14 @@ public sealed partial class InvestmentTransactionsRepository
                 cancellationToken)
             .ConfigureAwait(false);
         if (header is null) return ApproveOutcome.HeaderNotFound;
+        TransactionVersions.RefuseStale(header, stamp.Expected);
 
-        if (header.NeedsReview)
-        {
-            header.NeedsReview = false;
-            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
+        // A user's approve counts as a write even on a row already accepted, as the bank
+        // approve does.
+        if (header.NeedsReview) header.NeedsReview = false;
+        if (stamp.Bumps) header.BumpVersion();
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return ApproveOutcome.Ok;
     }
 

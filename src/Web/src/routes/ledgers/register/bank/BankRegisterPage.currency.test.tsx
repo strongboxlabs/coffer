@@ -34,7 +34,7 @@ const LEDGER: LedgerSummary = { id: LEDGER_ID, name: 'Ledger A', role: 'owner', 
 
 const base = {
     ledgerId: LEDGER_ID, parentId: null, currencyCode: 'EUR', isActive: true, isSystem: false,
-    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType' | 'categoryKind'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -44,7 +44,7 @@ const ACCOUNTS: AccountSummary[] = [
 
 const ROW: BankRow = {
     ...NO_NOTES,
-    kind: 'bank', id: 'leg-a', headerId: 'hdr-a', accountId: ACCOUNT_A, payee: 'Payee A',
+    kind: 'bank', version: 1, id: 'leg-a', headerId: 'hdr-a', accountId: ACCOUNT_A, payee: 'Payee A',
     amount: -12.5, postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared',
     isHidden: false, currencyCode: 'EUR', balanceAfter: 487.5, balanceCurrencyCode: 'EUR', origin: 'manual', isPending: false, externalId: null,
     checkNumber: null, counterpartyId: 'cp-a', txnGroupId: null, legIndex: 0,

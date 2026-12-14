@@ -16,7 +16,7 @@ Next.js's primary value propositions are SSR, SSG, ISR, image optimization, and 
 
 ## Decision
 
-The frontend is a **Vite + React + TypeScript** SPA, served as static files via Traefik (or as static middleware on the .NET app, configurable). State is managed by **TanStack Query** (server state) and either Zustand or React Context (UI state). No Redux. Styling via **Tailwind** + **shadcn/ui** primitives. Charts via **Recharts**.
+The frontend is a **Vite + React + TypeScript** SPA, served as static files via Traefik (or as static middleware on the .NET app, configurable). State is managed by **TanStack Query** (server state) and either Zustand or React Context (UI state). No Redux. Styling via **Tailwind** + **shadcn/ui** primitives. Charts via **Recharts**. (As built: no Zustand, shadcn CLI or Recharts; the primitives are hand-rolled in the shadcn idiom, ADR-0021, and charts are hand-rolled SVG, ADR-0099.)
 
 ## Consequences
 
@@ -33,6 +33,6 @@ The frontend is a **Vite + React + TypeScript** SPA, served as static files via 
 ## Alternatives considered
 
 - **Next.js (App Router).** Adds complexity for benefits we don't need. Rejected.
-- **Blazor WebAssembly.** A legitimate option that keeps the stack in C#. The .NET backend is unchanged either way. If React proves frustrating after the first few phases, Blazor is the documented fallback. Not chosen now because the React/TanStack/shadcn ecosystem has more mature finance-UI primitives (react-virtuoso for big registers, Recharts) than the Blazor equivalent.
+- **Blazor WebAssembly.** A legitimate option that keeps the stack in C#. The .NET backend is unchanged either way. If React proves frustrating after the first few phases, Blazor is the documented fallback. Not chosen now because the React/TanStack/shadcn ecosystem has more mature finance-UI primitives (react-virtuoso for big registers, Recharts; Recharts was not adopted, see the Decision note) than the Blazor equivalent.
 - **HTMX + .NET Razor pages.** Lightweight server-rendered pattern. Capable but harder to do interactive virtualized lists and live-updating SSE feeds well. Rejected; can revisit if React tooling burns out.
 - **Plain Vite + plain HTML/JS.** Too thin for the merge-review queue and dashboard work. Rejected.

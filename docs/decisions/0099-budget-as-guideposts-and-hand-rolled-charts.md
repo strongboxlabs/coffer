@@ -138,7 +138,8 @@ the band's baseline instead: see the amendments at the end)*.
   `rootRows()` definition, which is what makes this bullet structural rather than
   aspirational.
   A claim that two numbers cannot disagree is worth only the code that enforces it.
-* Expanding a table row opens that category's own curve BENEATH it; the hero
+* (Since changed: expanding a table row reveals its child rows and clicking the name
+  opens its transactions; there is no per-row curve, `CategoryRows.tsx`.) The hero
   always stays the whole month. Rejected alternatives, in order: a per-row
   sparkline, because a 150×22 line chart has no presence and shrinking a chart
   is not the same as designing a small one; and swapping the hero to the selected
@@ -238,8 +239,8 @@ No donut at all: once a chart needs a legend, the legend is doing the work.
 - Whether the mark should compose up the tree for an untargeted ancestor in the
   UI's expanded child list as well as in the API (D1a settles the semantics; the
   rendering depth beyond the first generation is not yet decided, and
-  `CategoryRows` currently builds a row's curve from root + DIRECT kids only, so
-  a grandchild's spend is already missing from an expanded parent's curve).
+  `CategoryRows` no longer builds any per-row curve: the table is a tree of rows at
+  any depth).
 
 **Decided since, in slice B**
 

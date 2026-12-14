@@ -188,6 +188,98 @@ public sealed class ReminderAutoPostJobHandlerTests : DatabaseTest
     }
 
     /// <summary>
+    /// ADR-0126: an auto-post moves the series cursor, so it bumps the series' edit version
+    /// (a background write: it never checks). An editor opened before it then saves with the
+    /// version it read and is refused with a 409, nothing written, rather than overwriting the
+    /// cursor it never saw.
+    /// </summary>
+    [Fact]
+    public async Task An_auto_post_bumps_the_series_version_and_an_editor_open_across_it_is_refused()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("checking");
+        var cat = await ledger.AddCategoryAsync("rent");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth().WithoutVersionFill();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var seriesId = await NewSeriesAsync(client, ledger, bank.Id, cat.Id, acdays: 3);
+        var url = $"/api/ledgers/{ledger.LedgerId}/reminders/{seriesId}";
+
+        var opened = (await client.GetFromJsonAsync<ReminderDetail>(url))!;
+
+        await using (var db = Db.NewServiceDbContext())
+        {
+            var outcome = await NewHandler(ForwardWindowOnly).RunAsync(
+                db, ledger.LedgerId, ledger.UserId, At(SeriesStart.AddDays(-3)), default);
+            Assert.Equal(JobRunResult.Ok, outcome.Result);
+        }
+        // The first occurrence is the one posted, so the cursor moves off it and the series bumps.
+        Assert.Equal(1, await CommittedOccurrenceCountAsync(seriesId));
+
+        var after = (await client.GetFromJsonAsync<ReminderDetail>(url))!;
+        Assert.Equal(opened.Version + 1, after.Version);
+
+        var stale = await client.PatchAsJsonAsync($"{url}/active", new { active = false, version = opened.Version });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        var body = await stale.Content.ReadAsStringAsync();
+        Assert.Contains("reminders-version-conflict", body);
+        Assert.True((await client.GetFromJsonAsync<ReminderDetail>(url))!.IsActive);
+
+        var fresh = await client.PatchAsJsonAsync($"{url}/active", new { active = false, version = after.Version });
+        Assert.Equal(HttpStatusCode.NoContent, fresh.StatusCode);
+        var final = (await client.GetFromJsonAsync<ReminderDetail>(url))!;
+        Assert.False(final.IsActive);
+        Assert.Equal(after.Version + 1, final.Version);
+    }
+
+    /// <summary>
+    /// The refused edit is a whole-body edit (recurrence, payee, template legs), not the active
+    /// toggle: an editor opened before an auto-post must not overwrite the cursor the post moved,
+    /// and the refused save leaves the series row and its legs exactly as the post left them.
+    /// </summary>
+    [Fact]
+    public async Task A_stale_edit_body_after_an_auto_post_is_refused_and_the_series_row_is_unchanged()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("checking");
+        var cat = await ledger.AddCategoryAsync("rent");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth().WithoutVersionFill();
+        using var client = await AuthedClientAsync(factory, ledger);
+        var seriesId = await NewSeriesAsync(client, ledger, bank.Id, cat.Id, acdays: 3);
+        var url = $"/api/ledgers/{ledger.LedgerId}/reminders/{seriesId}";
+        var opened = (await client.GetFromJsonAsync<ReminderDetail>(url))!;
+
+        await using (var db = Db.NewServiceDbContext())
+        {
+            var outcome = await NewHandler(ForwardWindowOnly).RunAsync(
+                db, ledger.LedgerId, ledger.UserId, At(SeriesStart.AddDays(-3)), default);
+            Assert.Equal(JobRunResult.Ok, outcome.Result);
+        }
+        var posted = (await client.GetFromJsonAsync<ReminderDetail>(url))!;
+        Assert.Equal(opened.Version + 1, posted.Version);
+
+        var stale = await client.PatchAsJsonAsync(url, new EditReminderRequest
+        {
+            Version = opened.Version,
+            Rrule = "FREQ=MONTHLY;BYMONTHDAY=9",
+            Payee = "Rent changed",
+            Postings = new PatchReminderPostings
+            {
+                SourceAccountId = bank.Id,
+                Items = [new TransactionPosting { CounterpartyAccountId = cat.Id, Amount = -1m }],
+            },
+        });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        Assert.Contains("reminders-version-conflict", await stale.Content.ReadAsStringAsync());
+
+        var after = (await client.GetFromJsonAsync<ReminderDetail>(url))!;
+        Assert.Equal(posted.Version, after.Version);
+        Assert.Equal(posted.Rrule, after.Rrule);
+        Assert.Equal(posted.Payee, after.Payee);
+        Assert.Equal(posted.NextDueDate, after.NextDueDate);
+        Assert.Equal(posted.Legs.Select(l => l.Amount).Order(), after.Legs.Select(l => l.Amount).Order());
+    }
+
+    /// <summary>
     /// ...and one still outside its window is left alone. Without this, a handler that
     /// ignored acdays entirely would pass the test above.
     /// </summary>

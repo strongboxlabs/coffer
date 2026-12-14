@@ -19,7 +19,7 @@ import {
     fetchTags,
 } from '@/lib/api';
 import { DateField } from './components/DateField';
-import { formatCurrency, roundToMinorUnits } from '@/lib/money';
+import { formatCurrency, roundToMinorUnits, sumAmounts } from '@/lib/money';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { cn } from '@/lib/cn';
 import { fitTextareaHeight, refitOnWidthChange } from '@/lib/fitTextareaHeight';
@@ -745,6 +745,8 @@ export function TxnRowEdit({
     // candidate chip, sent on the next save, cleared by clicking it
     // again. Null = no merge. The form is left as the user had it.
     const [mergeFromHeaderId, setMergeFromHeaderId] = useState<string | null>(null);
+    // The armed candidate's version (FU-100): the merge names it beside the edited row's.
+    const [mergeFromVersion, setMergeFromVersion] = useState<number | undefined>(undefined);
 
     const sourceAccountId =
         mode.kind === 'new' ? mode.sourceAccountId : mode.sourceAccountId;
@@ -846,11 +848,8 @@ export function TxnRowEdit({
     const sourceTotal = useMemo((): { amount: number | null; currency: string } => {
         const currencies = new Set(postings.map((p) => currencyOf(p)));
         if (currencies.size > 1) return { amount: null, currency };
-        let n = 0;
-        for (const p of postings) {
-            const v = Number(p.amount);
-            if (!Number.isNaN(v)) n += v;
-        }
+        // Exactly, and a posting whose amount is not a number adds nothing, as before.
+        const n = sumAmounts(postings.map((p) => Number(p.amount)));
         return { amount: n, currency: [...currencies][0] ?? currency };
     }, [postings, currencyOf, currency]);
 
@@ -952,7 +951,13 @@ export function TxnRowEdit({
             // sending the flag would be a second mechanism for one invariant and
             // would imply a caller that omits it gets a different outcome. It does
             // not. Identical to the body the investment editor sends.
-            return { kind: 'patch', body: { mergeFromHeaderId } };
+            return {
+                kind: 'patch',
+                body: {
+                    mergeFromHeaderId,
+                    ...(mergeFromVersion === undefined ? {} : { mergeFromVersion }),
+                },
+            };
         }
 
         // Postings carry shape only; every memo and tag travels in `notes`.
@@ -1169,6 +1174,7 @@ export function TxnRowEdit({
                 // mirrors the old direction.
                 setMergeFromHeaderId(
                     mergeFromHeaderId === c.headerId ? null : c.headerId);
+                setMergeFromVersion(mergeFromHeaderId === c.headerId ? undefined : c.version);
             }}
         />
     );

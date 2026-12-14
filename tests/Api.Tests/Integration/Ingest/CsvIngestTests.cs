@@ -213,14 +213,76 @@ public sealed class CsvIngestTests : DatabaseTest
             });
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
-        var verdict = await resp.Content.ReadFromJsonAsync<CsvMappingValidationResponse>();
-        Assert.False(verdict!.Valid);
-        Assert.Contains(verdict.Errors, e => e.Path == "ammount");
+        var (code, detail, errors) = await ReadInvalidDocumentAsync(resp);
+        Assert.Equal("csv_mapping_invalid", code);
+        Assert.Equal($"The mapping has {errors.Count} problems.", detail);
+        Assert.Contains(errors, e => e.Path == "ammount");
 
         // And nothing was stored, so an invalid draft leaves no debris.
         await using var db = Db.NewDbContext();
         Assert.Empty(await db.FeedCsvMappings.AsNoTracking()
             .Where(m => m.LedgerId == ledger.LedgerId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task An_upload_naming_an_invalid_draft_is_refused_with_every_problem_named()
+    {
+        // The same refusal on the other path that reads a document: a preview and an
+        // import name a draft or a saved mapping, and both answer it in ProblemDetails.
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var broken = CardIssuerYaml
+            .Replace("amount:", "ammount:", StringComparison.Ordinal)
+            .Replace("delimiter: tab", "delimiter: sideways", StringComparison.Ordinal);
+
+        var resp = await client.PostAsync(
+            $"/api/ledgers/{ledger.LedgerId}/ingest/csv/preview", Upload(mappingYaml: broken));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
+        var (code, detail, errors) = await ReadInvalidDocumentAsync(resp);
+        Assert.Equal("csv_mapping_invalid", code);
+        // Two typos, two problems: the list is whole, not the first.
+        Assert.True(errors.Count >= 2, $"expected every problem, got {errors.Count}");
+        Assert.Equal($"The mapping has {errors.Count} problems.", detail);
+        Assert.Contains(errors, e => e.Path == "ammount");
+        Assert.Contains(errors, e => e.Path == "delimiter");
+    }
+
+    [Fact]
+    public async Task A_document_with_one_problem_says_problem_not_problems()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var resp = await client.PostAsync(
+            $"/api/ledgers/{ledger.LedgerId}/ingest/csv/preview",
+            Upload(mappingYaml: CardIssuerYaml.Replace(
+                "delimiter: tab", "delimiter: sideways", StringComparison.Ordinal)));
+
+        var (_, detail, errors) = await ReadInvalidDocumentAsync(resp);
+        Assert.Single(errors);
+        Assert.Equal("The mapping has 1 problem.", detail);
+    }
+
+    /// <summary>The ProblemDetails of a refused document: its code, its detail, and the
+    /// whole <c>errors</c> list as the wire carries it.</summary>
+    private static async Task<(string Code, string Detail, IReadOnlyList<CsvMappingErrorDto> Errors)>
+        ReadInvalidDocumentAsync(HttpResponseMessage resp)
+    {
+        using var body = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var root = body.RootElement;
+        var errors = root.GetProperty("errors").EnumerateArray()
+            .Select(e => new CsvMappingErrorDto(
+                e.GetProperty("path").GetString()!,
+                e.GetProperty("line").ValueKind == System.Text.Json.JsonValueKind.Null
+                    ? null
+                    : e.GetProperty("line").GetInt32(),
+                e.GetProperty("message").GetString()!))
+            .ToList();
+        return (root.GetProperty("code").GetString()!, root.GetProperty("detail").GetString()!, errors);
     }
 
     [Fact]

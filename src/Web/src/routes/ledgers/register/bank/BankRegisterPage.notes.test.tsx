@@ -57,7 +57,7 @@ function account(over: Partial<AccountSummary> & { id: string; name: string }): 
         feedConnectionId: null,
         needsReviewCount: 0,
         holdingsAccountId: null,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
         ...over,
     };
 }
@@ -105,6 +105,7 @@ function row(over: Partial<BankRow> & { accountId: string }): BankRow {
         needsReview: false,
         providerRawPayload: null,
         headerAccountNetAmount: null,
+        version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,
@@ -319,6 +320,34 @@ describe('a multi-split from the side that owns it', () => {
         expect(supplies).not.toHaveTextContent('Weekly shop');
     });
 
+    it('offers an expanded line one menu item, Show other side, and no Edit, Duplicate or Delete', async () => {
+        serve(stub, CHECKING, [group()]);
+        renderAt(CHECKING);
+
+        await userEvent.click(await screen.findByRole('button', { name: /2 splits/i }));
+        fireEvent.contextMenu(await rowWith('Produce'));
+
+        const menu = await screen.findByRole('menu');
+        expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent?.trim()))
+            .toEqual(['Show other side']);
+    });
+
+    it('takes the line\'s own other side: Show other side leaves this register for the line\'s category', async () => {
+        serve(stub, CHECKING, [group()]);
+        renderAt(CHECKING);
+
+        await userEvent.click(await screen.findByRole('button', { name: /2 splits/i }));
+        fireEvent.contextMenu(await rowWith('Produce'));
+        await userEvent.click(await screen.findByRole('menuitem', { name: /show other side/i }));
+
+        // The stubbed ledger answers an empty register for any other account, so the
+        // split's rows going away is the register having moved to Groceries.
+        await waitFor(() => {
+            expect(screen.queryByRole('button', { name: /2 splits/i })).not.toBeInTheDocument();
+        });
+        expect(screen.queryByText('Produce')).not.toBeInTheDocument();
+    });
+
     it('opens the split editor with the transaction values captioned as the whole transaction\'s', async () => {
         serve(stub, CHECKING, [group()]);
         renderAt(CHECKING);
@@ -444,7 +473,7 @@ describe('the rows a save answers with', () => {
 
         await waitFor(() => expect(stub.callsTo('POST', /\/transactions\/hdr-imp\/merge$/)).toHaveLength(1));
         const merge = stub.callsTo('POST', /\/transactions\/hdr-imp\/merge$/)[0]!;
-        expect(merge.body).toEqual({ fromHeaderId: 'hdr-sur' });
+        expect(merge.body).toEqual({ fromHeaderId: 'hdr-sur', fromVersion: 1, version: 1 });
         expect(merge.search.get('account_id')).toBe(CHECKING);
 
         // Both rows arrive in the same swap, so once one shows the other must.

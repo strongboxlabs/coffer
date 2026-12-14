@@ -327,6 +327,9 @@ public sealed class IngestOrchestrator
         // Promote-on-clear events captured for the sync_run audit
         // log; flushed in the closing SaveChanges.
         var promotions = new List<(Guid HeaderId, decimal Was, decimal Became)>();
+        // Existing rows whose editor-visible fields this run changes: each is bumped once
+        // (ADR-0125 D6, background bump: no check), in the run's own save.
+        var editedHeaders = new HashSet<TxnHeaderRow>();
         // Each promotion as the balance guard is told it (ADR-0119), and the new rows' count.
         var promoteDeclarations = new List<(Guid HeaderId, Guid SyncedAccountId, decimal BankAmount, Guid? OriginatingAccountId)>();
         var inserted = 0;
@@ -463,6 +466,9 @@ public sealed class IngestOrchestrator
                         && storedForBackfill.TryGetValue(existing.Id, out var storedRow)
                         && PreSplitMemoPlan(storedRow, ledgerAccountId, t.Description) is { } split)
                     {
+                        // Background bump (ADR-0125 D6): a payee or memo an open editor loaded changes.
+                        if (!string.Equals(existing.Payee, t.Payee, StringComparison.Ordinal) || split.Plan is not null)
+                            editedHeaders.Add(existing);
                         existing.Payee = t.Payee;
                         if (split.Plan is { } memoPlan)
                         {
@@ -492,7 +498,7 @@ public sealed class IngestOrchestrator
                         existing.IsPending = false;
                         var promoted = await PromoteClearedAsync(
                                 existing, ledgerAccountId, t.Amount,
-                                originalsOnFile.GetValueOrDefault(existing.Id), backfilledMemo, cancellationToken)
+                                originalsOnFile.GetValueOrDefault(existing.Id), backfilledMemo, editedHeaders, cancellationToken)
                             .ConfigureAwait(false);
                         promotions.Add((existing.Id, promoted.Was, promoted.Became));
                         transactionsForReview++;
@@ -673,10 +679,15 @@ public sealed class IngestOrchestrator
 
                 if (advanceForAccountIds.Length > 0)
                 {
+                    // The stamp is what the feed panel's sync-from editor shows and sends
+                    // back, so moving it raises the account's version (ADR-0126 D2, rule b):
+                    // an editor open before this run is refused instead of replacing the
+                    // new stamp with the date it read. Set-based, under the run's lock.
                     await _db.Accounts
-                        .Where(a => advanceForAccountIds.Contains(a.Id))
+                        .Where(a => a.LedgerId == ledgerId && advanceForAccountIds.Contains(a.Id))
                         .ExecuteUpdateAsync(s => s
-                            .SetProperty(a => a.LastSimpleFinSyncAt, nowUtc),
+                            .SetProperty(a => a.LastSimpleFinSyncAt, nowUtc)
+                            .SetProperty(a => a.Version, a => a.Version + 1),
                             cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -690,6 +701,7 @@ public sealed class IngestOrchestrator
                     .ConfigureAwait(false);
 
                 await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await BackgroundBumpHeadersAsync(ledgerId, editedHeaders, cancellationToken).ConfigureAwait(false);
                 await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
                 await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             }
@@ -984,13 +996,16 @@ public sealed class IngestOrchestrator
         Guid? uncategorizedAccountId = null;
         var transactionsForReview = 0;
         var alreadyKnown = 0;
+        // Existing rows that gained a hint an editor pre-fills from: each bumped once
+        // (ADR-0125 D6, background bump: no check), in the run's own save.
+        var hintedHeaders = new HashSet<TxnHeaderRow>();
 
         foreach (var t in filtered)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (existingByExternalId.TryGetValue(t.ExternalId, out var knownById))
             {
-                BackfillIngestCarriers(knownById, t);
+                if (BackfillIngestCarriers(knownById, t)) hintedHeaders.Add(knownById);
                 alreadyKnown++;
                 continue;
             }
@@ -1002,7 +1017,7 @@ public sealed class IngestOrchestrator
                 && existingByOnlineMatch.TryGetValue(
                     (t.OnlineMatchFiId, t.OnlineMatchFitid), out var knownByMatch))
             {
-                BackfillIngestCarriers(knownByMatch, t);
+                if (BackfillIngestCarriers(knownByMatch, t)) hintedHeaders.Add(knownByMatch);
                 alreadyKnown++;
                 continue;
             }
@@ -1106,6 +1121,7 @@ public sealed class IngestOrchestrator
                     BalanceEffect.Inserts(transactionsForReview), cancellationToken)
                 .ConfigureAwait(false);
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await BackgroundBumpHeadersAsync(context.LedgerId, hintedHeaders, cancellationToken).ConfigureAwait(false);
             await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -1280,6 +1296,19 @@ public sealed class IngestOrchestrator
     }
 
     /// <summary>
+    /// Raise the version of each header the run changed once, with no check: a background
+    /// bump (ADR-0125 D6). Set-based (<c>Version + 1</c>) after the run's save, inside the
+    /// write lock and the run's transaction. The rows were read before the lock, so a bump
+    /// taken from the value read would write an absolute number and cancel a person's save
+    /// that committed in between; adding one to the stored value cannot.
+    /// </summary>
+    private async Task BackgroundBumpHeadersAsync(
+        Guid ledgerId, IEnumerable<TxnHeaderRow> headers, CancellationToken cancellationToken)
+        => await TransactionBackgroundBumps.BumpAsync(
+                _db, ledgerId, headers.Select(h => h.Id).ToList(), cancellationToken)
+            .ConfigureAwait(false);
+
+    /// <summary>
     /// Fill in per-row ingest carriers a re-import can supply and the stored
     /// row is missing. Only ever writes over NULL.
     /// </summary>
@@ -1304,22 +1333,44 @@ public sealed class IngestOrchestrator
     /// the actual repair on a still-unreviewed one, where the editor reads
     /// these carriers when the row is opened.</para>
     /// </remarks>
-    private static void BackfillIngestCarriers(TxnHeaderRow existing, IngestedTransaction t)
+    private static bool BackfillIngestCarriers(TxnHeaderRow existing, IngestedTransaction t)
     {
+        // The raw payload is an archive no editor loads; the hints below are what the editor
+        // pre-fills from, so a hint that arrives counts as an edit of the row (ADR-0125 D6).
         if (existing.ProviderRawPayload is null && t.RawProviderPayload is not null)
             existing.ProviderRawPayload = t.RawProviderPayload;
+        var hinted = false;
         if (existing.IngestAmount is null && t.IngestAmount is not null)
+        {
             existing.IngestAmount = t.IngestAmount;
+            hinted = true;
+        }
         if (existing.IngestShares is null && t.Shares is not null)
+        {
             existing.IngestShares = t.Shares;
+            hinted = true;
+        }
         if (existing.IngestUnitPrice is null && t.UnitPrice is not null)
+        {
             existing.IngestUnitPrice = t.UnitPrice;
+            hinted = true;
+        }
         if (existing.IngestFee is null && t.Fee is not null)
+        {
             existing.IngestFee = t.Fee;
+            hinted = true;
+        }
         if (existing.IngestActionHint is null && t.Action is not null)
+        {
             existing.IngestActionHint = t.Action;
+            hinted = true;
+        }
         if (existing.IngestSecurityTickerHint is null && t.SecurityTickerHint is not null)
+        {
             existing.IngestSecurityTickerHint = t.SecurityTickerHint;
+            hinted = true;
+        }
+        return hinted;
     }
 
     /// <summary>
@@ -1668,8 +1719,10 @@ public sealed class IngestOrchestrator
         decimal bankAmount,
         TxnHeaderOriginalRow? originals,
         string? backfilledMemo,
+        ISet<TxnHeaderRow> edited,
         CancellationToken cancellationToken)
     {
+        edited.Add(header); // is_pending clears: one bump for the row, whatever else moves (ADR-0125 D6)
         var legs = await _db.TxnLegs
             .Where(l => l.HeaderId == header.Id)
             .Join(_db.Accounts, l => l.AccountId, a => a.Id,
@@ -1709,7 +1762,7 @@ public sealed class IngestOrchestrator
             {
                 if (header.IsMergedInto is { } splitWinner)
                 {
-                    await HoldMergeWinnerForReviewAsync(header.LedgerId, splitWinner, bankAmount, cancellationToken)
+                    await HoldMergeWinnerForReviewAsync(header.LedgerId, splitWinner, bankAmount, edited, cancellationToken)
                         .ConfigureAwait(false);
                 }
                 else if (!header.IsHidden)
@@ -1750,7 +1803,7 @@ public sealed class IngestOrchestrator
                     leg.Leg.Amount = -amount;
             }
             if (amount != was && header.IsMergedInto is { } winnerId)
-                await HoldMergeWinnerForReviewAsync(header.LedgerId, winnerId, bankAmount, cancellationToken)
+                await HoldMergeWinnerForReviewAsync(header.LedgerId, winnerId, bankAmount, edited, cancellationToken)
                     .ConfigureAwait(false);
             sideMemo = synced.Leg.LegMemo;
         }
@@ -1789,7 +1842,7 @@ public sealed class IngestOrchestrator
     /// only bounds the walk.
     /// </remarks>
     private async Task HoldMergeWinnerForReviewAsync(
-        Guid ledgerId, Guid winnerId, decimal bankFigure, CancellationToken cancellationToken)
+        Guid ledgerId, Guid winnerId, decimal bankFigure, ISet<TxnHeaderRow> edited, CancellationToken cancellationToken)
     {
         var visited = new HashSet<Guid>();
         TxnHeaderRow? winner = null;
@@ -1800,7 +1853,14 @@ public sealed class IngestOrchestrator
                 .ConfigureAwait(false);
             next = winner?.IsMergedInto;
         }
-        if (winner is { IsMergedInto: null, IsHidden: false }) winner.HoldForClearedFigure(bankFigure, byMatch: true);
+        if (winner is { IsMergedInto: null, IsHidden: false })
+        {
+            var (review, figure, wasByMatch) = (winner.NeedsReview, winner.ReviewClearedAmount, winner.ReviewClearedByMatch);
+            winner.HoldForClearedFigure(bankFigure, byMatch: true);
+            // A hold that changes what the winner's editor loaded counts as an edit of it (ADR-0125 D6).
+            if (review != winner.NeedsReview || figure != winner.ReviewClearedAmount || !wasByMatch)
+                edited.Add(winner);
+        }
     }
 
     /// <summary>Lazy stale-run reaper threshold (slice 2c.2). A

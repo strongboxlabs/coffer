@@ -25,4 +25,12 @@ internal sealed class TagRow
     /// default gray.</summary>
     public string? Color { get; set; }
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>Migration 317 (ADR-0126): the tag's edit version. 1 when created; plus 1 per
+    /// write the Tags tab could have loaded the row for, inside the ledger write lock, through
+    /// <see cref="BumpVersion"/>. Not an EF concurrency token.</summary>
+    public long Version { get; private set; } = 1;
+
+    /// <summary>Count one write to this tag (ADR-0126).</summary>
+    internal void BumpVersion() => Version += 1;
 }

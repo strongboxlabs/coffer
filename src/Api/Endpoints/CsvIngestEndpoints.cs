@@ -159,8 +159,7 @@ public static class CsvIngestEndpoints
         var mapping = CsvMappingsRepository.Validate(yaml, out var errors);
         if (mapping is null)
         {
-            return (null, Results.UnprocessableEntity(new CsvMappingValidationResponse(
-                Valid: false, Errors: Describe(errors))));
+            return (null, InvalidDocument(errors));
         }
         return (mapping, null);
     }
@@ -209,8 +208,7 @@ public static class CsvIngestEndpoints
             return BusinessError.Problem("csv_mapping_name_taken",
                 "Another mapping on this ledger already uses that name.");
         if (result.Errors.Count > 0)
-            return Results.UnprocessableEntity(new CsvMappingValidationResponse(
-                Valid: false, Errors: Describe(result.Errors)));
+            return InvalidDocument(result.Errors);
         if (result.Saved is null)
             return BusinessError.Problem("csv_mapping_not_found", "No such mapping on this ledger.");
 
@@ -257,6 +255,22 @@ public static class CsvIngestEndpoints
             mapping.DebitColumn,
             mapping.CreditColumn,
             CsvMappingValidator.NameOf(mapping.DecimalSeparator));
+
+    /// <summary>
+    /// The refusal of a document that does not validate, for a request that needed it to:
+    /// a save, or an upload naming a draft. The business envelope every other refusal uses,
+    /// with the whole problem list in <c>errors</c> beside the <c>code</c>, so a client that
+    /// reads ProblemDetails keeps the list. The validate endpoint is not this: it answers
+    /// 200 with the verdict, because an invalid draft is a normal step there.
+    /// </summary>
+    private static IResult InvalidDocument(IReadOnlyList<CsvMappingError> errors) =>
+        BusinessError.Problem(
+            "csv_mapping_invalid",
+            errors.Count == 1
+                ? "The mapping has 1 problem."
+                : $"The mapping has {errors.Count} problems.",
+            title: null,
+            extra: new Dictionary<string, object?> { ["errors"] = Describe(errors) });
 
     private static IReadOnlyList<CsvMappingErrorDto> Describe(IReadOnlyList<CsvMappingError> errors) =>
         errors.Select(e => new CsvMappingErrorDto(e.Path, e.Line, e.Message)).ToList();

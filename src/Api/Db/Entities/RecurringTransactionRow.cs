@@ -97,4 +97,13 @@ internal sealed class RecurringTransactionRow
     /// <summary><c>manual</c> | <c>moneydance_import</c>.</summary>
     public string Origin { get; init; } = string.Empty;
     public DateTime CreatedAt { get; init; }
+
+    /// <summary>Migration 317 (ADR-0126): the series' edit version. 1 when created; plus 1 per
+    /// write that changes what the reminder editor loads (an edit, a fire, a skip, an
+    /// auto-post), inside the ledger write lock, through <see cref="BumpVersion"/>. Not an EF
+    /// concurrency token.</summary>
+    public long Version { get; private set; } = 1;
+
+    /// <summary>Count one write to this series (ADR-0126).</summary>
+    internal void BumpVersion() => Version += 1;
 }

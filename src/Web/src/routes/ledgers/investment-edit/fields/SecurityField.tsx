@@ -28,6 +28,12 @@ interface SecurityFieldProps {
      * the current query so the parent can pre-fill the create
      * dialog. */
     onCreate?: (query: string) => void;
+    /** Accessible name; defaults to "Security". A screen with one picker per
+     *  row (the import dialog's securities step) names each by what it matches. */
+    label?: string;
+    /** Hide the visible "Security" caption when the row already says what the
+     *  picker is for. The accessible name stays. */
+    hideLabel?: boolean;
 }
 
 /**
@@ -43,7 +49,7 @@ interface SecurityFieldProps {
  */
 export function SecurityField({
     securities, valueId, onChangeId, error, pending,
-    holdingsSecurityIds, onCreate,
+    holdingsSecurityIds, onCreate, label = 'Security', hideLabel = false,
 }: SecurityFieldProps) {
     const inputId = useId();
     const getLabel = (s: SecuritySummary) =>
@@ -56,7 +62,7 @@ export function SecurityField({
     });
     return (
         <div className="flex min-w-0 flex-col gap-1 text-xs">
-            <FieldLabel htmlFor={inputId}>Security</FieldLabel>
+            {hideLabel ? null : <FieldLabel htmlFor={inputId}>{label}</FieldLabel>}
             <Typeahead
                 items={securities}
                 value={text}
@@ -66,7 +72,7 @@ export function SecurityField({
                 getSearchableText={getLabel}
                 placeholder="Ticker or name…"
                 pending={pending}
-                aria-label="Security"
+                aria-label={label}
                 className={cn(error ? 'border-state-danger' : undefined)}
                 // Render the whole catalog; the dropdown's
                 // max-h-fixed-256px + overflow-auto provides the visual cap.

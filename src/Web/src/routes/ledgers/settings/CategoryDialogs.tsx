@@ -8,7 +8,16 @@ import {
     reparentCategory,
     updateAccount,
 } from '@/lib/api';
-import type { AccountSummary, CategoryNode, RateUnavailable } from '@/lib/types';
+import type {
+    AccountSummary,
+    CategoryNode,
+    MergeCategoryResponse,
+    RateUnavailable,
+} from '@/lib/types';
+import type { UpdateAccountResponse } from '@/lib/types/account';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import { useSeeded } from '@/components/conflict/useSeeded';
+import { pushDiff, text, type ConflictLine } from '@/components/conflict/conflictLines';
 import { ExchangeRatesLink } from '@/components/ConversionNote';
 import { monthLabel } from '@/lib/calendar';
 import { formatLedgerDateLong } from '@/lib/dates';
@@ -64,7 +73,14 @@ const inputClass =
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' +
     'disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
-const checkboxRowClass = 'mt-1 flex items-center gap-2 text-sm text-text';
+/** What a category's version conflict carries as `current`, as far as the dialogs read it:
+ *  the category as the tree loads it (the guessed member names live HERE). */
+interface CategoryConflictCurrent {
+    name?: string;
+    version?: number;
+}
+
+const checkboxRowClass ='mt-1 flex items-center gap-2 text-sm text-text';
 
 const checkboxClass = 'disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
@@ -236,13 +252,40 @@ export interface CategoryRenameDialogProps {
     onSaved: () => void;
 }
 
-export function CategoryRenameDialog({ ledgerId, node, onClose, onSaved }: CategoryRenameDialogProps) {
+export function CategoryRenameDialog({ ledgerId, node: opened, onClose, onSaved }: CategoryRenameDialogProps) {
+    // The category as the dialog opened on it, with its version: a list refetch while the
+    // dialog is open is not adopted, so the version sent is that of what the person saw and a
+    // change made meanwhile conflicts (ADR-0126).
+    const { seed: node, reseat } = useSeeded(opened);
     const [name, setName] = useState(node.name);
     const [error, setError] = useState<string | null>(null);
+    const conflict = useEntityConflict();
 
     const renameMut = useMutation({
-        mutationFn: () => updateAccount(ledgerId, node.id, { name: name.trim() }),
-        onSuccess: () => { onSaved(); onClose(); },
+        mutationFn: () => conflict.guard<UpdateAccountResponse, CategoryConflictCurrent>({
+            noun: 'category',
+            action: 'save',
+            version: node.version,
+            send: (version) => updateAccount(ledgerId, node.id, { name: name.trim(), version }),
+            lines: (current) => {
+                const out: ConflictLine[] = [];
+                pushDiff(out, 'Name', name.trim(), text(current.name));
+                return out;
+            },
+        }),
+        onSuccess: (result) => {
+            if (!result.discarded) { onSaved(); onClose(); return; }
+            // Use current: the name field takes what is saved now, and the list is read again.
+            onSaved();
+            if (result.current === null) { onClose(); return; }
+            reseat({
+                ...node,
+                name: result.current.name ?? node.name,
+                version: result.current.version ?? node.version,
+            });
+            setName(result.current.name ?? node.name);
+            setError(null);
+        },
         onError: (e) => setError(errorMessage(e, 'Could not rename the category.')),
     });
 
@@ -257,6 +300,7 @@ export function CategoryRenameDialog({ ledgerId, node, onClose, onSaved }: Categ
     }
 
     return (
+        <>
         <Modal open onClose={onClose} titleId="cat-rename-title" className="max-w-sm">
             <div className="flex flex-col gap-3 p-5">
                 <h2 id="cat-rename-title" className="text-base font-semibold text-text">
@@ -285,6 +329,8 @@ export function CategoryRenameDialog({ ledgerId, node, onClose, onSaved }: Categ
                 </div>
             </div>
         </Modal>
+        {conflict.dialog}
+        </>
     );
 }
 
@@ -300,7 +346,11 @@ export interface CategoryMoveDialogProps {
     onSaved: () => void;
 }
 
-export function CategoryMoveDialog({ ledgerId, node, accounts, onClose, onSaved }: CategoryMoveDialogProps) {
+export function CategoryMoveDialog({ ledgerId, node: opened, accounts, onClose, onSaved }: CategoryMoveDialogProps) {
+    // The category as the dialog opened on it, with its version: a list refetch while the
+    // dialog is open is not adopted, so the version sent is that of what the person saw and a
+    // change made meanwhile conflicts (ADR-0126).
+    const { seed: node } = useSeeded(opened);
     const categoryPath = useCategoryPath(accounts);
     // Default to picking a parent (picker active) — the dialog's whole job is
     // to choose a destination, so the target picker is always visible; "Top
@@ -320,9 +370,16 @@ export function CategoryMoveDialog({ ledgerId, node, accounts, onClose, onSaved 
         [node.categoryKind, excluded],
     );
 
+    const conflict = useEntityConflict();
     const moveMut = useMutation({
-        mutationFn: () =>
-            reparentCategory(ledgerId, node.id, { parentId: topLevel ? null : parentId }),
+        mutationFn: () => conflict.guard<unknown, CategoryConflictCurrent>({
+            noun: 'category',
+            action: 'move',
+            version: node.version,
+            send: (version) =>
+                reparentCategory(ledgerId, node.id, { parentId: topLevel ? null : parentId, version }),
+        }),
+        // Use current abandons the move: the list is read again and the dialog closes.
         onSuccess: () => { onSaved(); onClose(); },
         onError: (e) => setError(errorMessage(e, 'Could not move the category.')),
     });
@@ -337,6 +394,7 @@ export function CategoryMoveDialog({ ledgerId, node, accounts, onClose, onSaved 
     }
 
     return (
+        <>
         <Modal open onClose={onClose} titleId="cat-move-title" className="max-w-sm">
             <div className="flex flex-col gap-3 p-5">
                 <h2 id="cat-move-title" className="text-base font-semibold text-text">
@@ -381,6 +439,8 @@ export function CategoryMoveDialog({ ledgerId, node, accounts, onClose, onSaved 
                 </div>
             </div>
         </Modal>
+        {conflict.dialog}
+        </>
     );
 }
 
@@ -416,7 +476,9 @@ function rateRefusal(missing: RateUnavailable, ledgerId: string): ReactNode {
     );
 }
 
-export function CategoryMergeDialog({ ledgerId, node, accounts, onClose, onSaved, onMerged }: CategoryMergeDialogProps) {
+export function CategoryMergeDialog({ ledgerId, node: opened, accounts, onClose, onSaved, onMerged }: CategoryMergeDialogProps) {
+    // The source as the dialog opened on it; its version is the one sent (ADR-0126).
+    const { seed: node } = useSeeded(opened);
     const categoryPath = useCategoryPath(accounts);
     const [targetId, setTargetId] = useState<string | null>(null);
     const [error, setError] = useState<ReactNode>(null);
@@ -433,9 +495,19 @@ export function CategoryMergeDialog({ ledgerId, node, accounts, onClose, onSaved
     const target = targetId !== null ? accounts.find((a) => a.id === targetId) ?? null : null;
     const kindChanges = target !== null && target.categoryKind !== node.categoryKind;
 
+    const conflict = useEntityConflict();
     const mergeMut = useMutation({
-        mutationFn: () => mergeCategory(ledgerId, node.id, { targetId: targetId ?? '' }),
-        onSuccess: (response) => {
+        // The version is the category being folded away (the source), as the list holds it now.
+        mutationFn: () => conflict.guard<MergeCategoryResponse, CategoryConflictCurrent>({
+            noun: 'category',
+            action: 'merge',
+            version: node.version,
+            send: (version) => mergeCategory(ledgerId, node.id, { targetId: targetId ?? '', version }),
+        }),
+        onSuccess: (result) => {
+            // Use current abandons the merge: the list is read again and the dialog closes.
+            if (result.discarded) { onSaved(); onClose(); return; }
+            const response = result.value;
             onMerged?.({
                 from: categoryPath(node.id, node.name),
                 into: target !== null ? categoryPath(target.id, target.name) : '',
@@ -463,6 +535,7 @@ export function CategoryMergeDialog({ ledgerId, node, accounts, onClose, onSaved
     const kids = node.childCount;
 
     return (
+        <>
         <Modal open onClose={onClose} titleId="cat-merge-title" className="max-w-sm">
             <div className="flex flex-col gap-3 p-5">
                 <h2 id="cat-merge-title" className="text-base font-semibold text-text">
@@ -545,5 +618,7 @@ export function CategoryMergeDialog({ ledgerId, node, accounts, onClose, onSaved
                 </div>
             </div>
         </Modal>
+        {conflict.dialog}
+        </>
     );
 }

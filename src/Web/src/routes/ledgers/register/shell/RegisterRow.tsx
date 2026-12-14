@@ -299,7 +299,9 @@ export function RegisterRow<R extends RegisterRowUnion>(
               if (readOnly) return;
               onDoubleClickEdit?.();
           };
-    const handleContextMenu = isLeg || onContextMenu === undefined
+    // A split line takes a menu when the host gives it one (the bank register's
+    // "Show other side"); the interactions a line still lacks are the row's own.
+    const handleContextMenu = onContextMenu === undefined
         ? undefined
         : (e: MouseEvent) => {
               e.preventDefault();

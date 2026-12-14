@@ -24,7 +24,7 @@ Pinned to the SimpleFIN protocol **v2.0.0** (released 2026-03-19). Every `/accou
 
 Two defensive contracts back the wire-level posture, per the project rule that every external API surface must distinguish failure modes rather than collapsing everything into a single exception:
 
-- **HTTP 403** on `/accounts` is *not* an exception. The access URL is revoked or expired; `SimpleFinSyncService` flips `feed_connections.status='needs_reauth'`, stamps `last_synced_at`, and returns a typed `SyncResultDto` so the SPA renders a Re-connect call-to-action instead of a generic error toast. Non-403 non-2xx still throws `SimpleFinException` and surfaces as a 422.
+- **HTTP 403** on `/accounts` is *not* an exception. The access URL is revoked or expired; `IngestOrchestrator` (ADR-0031; it replaced the original `SimpleFinSyncService`) flips `feed_connections.status='needs_reauth'`, stamps `last_synced_at`, and returns a typed `SyncResultDto` so the SPA renders a Re-connect call-to-action instead of a generic error toast. Non-403 non-2xx throws `SimpleFinException`: a sync records it as a failed run, and the connect step answers it as a 422.
 - **`errlist[]`** is parsed verbatim and surfaced through `SyncResultDto.errors[]`. Partial failures (e.g. *"Bank A in maintenance"* alongside healthy account data on Bank B) are visible to the user, not silently dropped.
 
 Plaid is **not** used directly. The free Trial tier (post April 2026) supports up to 10 Items and is fine for early development experiments, but Plaid's production pricing — per-account monthly fees on top of monthly minimum commitments sized for a business — is built for businesses with many users and is uneconomical for a single-user app.

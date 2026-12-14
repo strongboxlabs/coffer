@@ -26,7 +26,7 @@ const category = (id: string, name: string): AccountSummary => ({
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 });
 
 const CATEGORIES = [

@@ -59,8 +59,8 @@ transfers with both amounts.
 
 ### D3 — The split reads the canonical balance
 
-`ComputeLoanSplitsAsync` derives "owed" from `account_current_balances` (mig 133) —
-the register's own `balance_after` — instead of re-summing raw legs, so it honors
+`ComputeLoanSplitsAsync` derives "owed" from `account_balance_as_of_instants` at the payment's `posted_at`
+(see the 2026-10-21 amendment below) — the register's own running balance — instead of re-summing raw legs, so it honors
 merges + overrides (ADR-0034: running balances come from the canonical walk, never
 a parallel re-sum). The amortized payment also rounds **up** to one minor unit of the
 loan's currency (the servicer convention, so a computed payment matches the servicer's

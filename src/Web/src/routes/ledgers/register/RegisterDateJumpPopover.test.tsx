@@ -25,7 +25,7 @@ const BUCKETS: IndexBucketDto[] = [
 ];
 
 const TAGS: TagDto[] = [
-    { id: 't1', name: 'work', color: null, usageCount: 1, transactionCount: 1 },
+    { id: 't1', name: 'work', color: null, version: 1, usageCount: 1, transactionCount: 1 },
 ];
 
 afterEach(() => {

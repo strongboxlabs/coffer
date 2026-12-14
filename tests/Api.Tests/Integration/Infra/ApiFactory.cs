@@ -34,10 +34,14 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     private bool _mcpEnabled;
     private string _environment = "Development";
 
+    /// <summary>The database this host runs on.</summary>
+    public TestDatabase Database { get; }
+
     /// <summary>A host on <paramref name="database"/>, the test's own.</summary>
     public ApiFactory(TestDatabase database)
     {
         ArgumentNullException.ThrowIfNull(database);
+        Database = database;
         _appConnectionString = database.AppConnectionString;
         _serviceConnectionString = database.ServiceConnectionString;
         ApplyEnvOverrides();
@@ -396,7 +400,31 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
             if (_sharedEndpointBuild)
                 services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter>(new SharedEndpointBuildStartupFilter(endpointBuild)));
             services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter>(new FirstRequestTimer()));
+
+            // The version a transaction write must carry (ADR-0125), filled in where a test names none.
+            if (_fillVersions)
+            {
+                services.AddSingleton<IStartupFilter>(new TransactionVersionFillStartupFilter(_serviceConnectionString));
+                // The same for an account, category, security, reminder, tag or budget cell (ADR-0126).
+                services.AddSingleton<IStartupFilter>(new EntityVersionFillStartupFilter(_serviceConnectionString));
+            }
         });
+    }
+
+    private bool _fillVersions = true;
+
+    /// <summary>
+    /// Host this factory without <see cref="TransactionVersionFillStartupFilter"/>, which gives a
+    /// transaction write that names no version the row's current one. For the tests of the
+    /// requirement itself (ADR-0125), which must reach the route without it. Call before the host
+    /// is built.
+    /// </summary>
+    public ApiFactory WithoutVersionFill()
+    {
+        if (_webHostConfigured)
+            throw new InvalidOperationException("WithoutVersionFill must be called before the host is built.");
+        _fillVersions = false;
+        return this;
     }
 
     /// <summary>Off only for <c>SharedEndpointBuildTests</c>' production comparison.</summary>

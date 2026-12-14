@@ -7,7 +7,7 @@
   anticipated this SPA consumer), ADR-0050 (account editor — create / rename reuse
   its endpoints), ADR-0030 (register row strategies — where full category paths now
   render), ADR-0043 (AccountCategoryPicker — reused for parent / target selection),
-  ADR-0021 (the `/` path separator, mig 021)
+  migration 021 (the `/` path separator)
 
 ## Context
 
@@ -84,7 +84,7 @@ anywhere — a genuine tiny negative keeps its sign.
 
 ### D6 — Registers show the full parent→child path
 Register category / counterparty chips render the full slash path (`Food/Groceries`, the
-ADR-0021 / mig-021 separator) instead of the bare leaf, app-wide (bank txn + split-leg;
+mig-021 separator) instead of the bare leaf, app-wide (bank txn + split-leg;
 investment category / transfer / fee). Threaded via a new `accountPaths` field on the
 register row context (`RegisterRowBodyCtx`), built once per page from the accounts list
 with the existing `buildAccountPathMap`; a `displayAccountPath` helper does the id→path

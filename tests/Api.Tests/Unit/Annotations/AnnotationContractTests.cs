@@ -38,7 +38,7 @@ public sealed class AnnotationContractTests
         "isMergeWinner", "isPending", "isReadOnly", "kind", "legIndex", "memo", "memoInherited", "needsReview", "notesKind",
         "onlineMatchFiId", "onlineMatchFitid", "origin", "originalAmount", "payee", "postedAt", "providerKey",
         "providerRawPayload", "reviewClearedAmount", "reviewClearedByMatch", "roundedAtImport", "status", "tags",
-        "tagsInherited", "transactedAt", "txnGroupId",
+        "tagsInherited", "transactedAt", "txnGroupId", "version",
     ];
 
     [Fact]

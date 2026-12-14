@@ -259,7 +259,7 @@ public sealed class BudgetProgressRepository
         var monthFirst = DateOnly.FromDateTime(monthStartUtc);
         var typedTargets = await _db.BudgetTargets.AsNoTracking()
             .Where(t => t.LedgerId == ledgerId && t.TargetMonth == monthFirst)
-            .Select(t => new { t.CategoryId, t.Amount, t.CurrencyCode })
+            .Select(t => new { t.CategoryId, t.Amount, t.CurrencyCode, t.Version })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -288,6 +288,7 @@ public sealed class BudgetProgressRepository
         // still a row, with its figures null and named.
         var targeted = typedTargets.Select(t => t.CategoryId).ToHashSet();
         var targetCurrency = typedTargets.ToDictionary(t => t.CategoryId, t => t.CurrencyCode);
+        var targetVersion = typedTargets.ToDictionary(t => t.CategoryId, t => t.Version);
 
         // A targeted category that neither spent this month nor has history is
         // still a row: the user typed a number against it and expects to see it.
@@ -317,7 +318,10 @@ public sealed class BudgetProgressRepository
                     TargetCurrencyCode: targetCurrency.GetValueOrDefault(kv.Key),
                     // A mark built on a figure that could not convert has no value.
                     Mark: missing.ContainsKey(kv.Key) ? null : MarkFor(kv.Key, targets, typicalByCategory, delta),
-                    RateUnavailable: why.Count > 0 ? why : null);
+                    RateUnavailable: why.Count > 0 ? why : null,
+                    // The cell's edit version (ADR-0126), 0 when no target is stored:
+                    // the editor sends it back with the save.
+                    TargetVersion: targetVersion.GetValueOrDefault(kv.Key));
             })
             .OrderByDescending(r => r.Actual ?? 0m)
             .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)

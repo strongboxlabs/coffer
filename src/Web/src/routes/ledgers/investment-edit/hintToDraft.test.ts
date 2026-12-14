@@ -77,6 +77,7 @@ function mkLeg(
         feeCategoryName: null,
         providerRawPayload: null,
         headerAccountNetAmount: null,
+        version: 1,
         providerKey: 'simplefin',
         isMergeWinner: false,
         importSource: null,

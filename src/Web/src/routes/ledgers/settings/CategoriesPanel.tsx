@@ -7,7 +7,7 @@ import type { LucideIcon } from 'lucide-react';
 
 import { deleteCategory, fetchAccounts, fetchCategories } from '@/lib/api';
 import type { CategoryNode } from '@/lib/types';
-import { formatCurrency } from '@/lib/money';
+import { formatCurrency, sumAmounts } from '@/lib/money';
 import { errorMessage } from '@/lib/errorMessage';
 import { cn } from '@/lib/cn';
 import { usePersistedDisclosure } from '@/lib/usePersistedDisclosure';
@@ -18,6 +18,7 @@ import type { RateUnavailable } from '@/lib/types';
 import { invalidateHomeReads } from '@/lib/registerInvalidation';
 import { Button } from '@/components/ui/Button';
 import { Panel } from '@/components/ui/Panel';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
@@ -185,8 +186,20 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
     );
     const rowControl = useRowRemovalFocus(drawnOrder, newCategoryRef);
 
+    // A menu action acts on the row as the list holds it NOW, the list being what the person is
+    // looking at. A dialog or a confirm does not: it keeps the row it was opened on (its
+    // version with it), so a write made meanwhile conflicts rather than being overwritten.
+    const live = (node: CategoryNode): CategoryNode => categories.find((c) => c.id === node.id) ?? node;
+    const conflict = useEntityConflict();
+
     const deleteMut = useMutation({
-        mutationFn: (id: string) => deleteCategory(ledgerId, id),
+        mutationFn: (node: CategoryNode) => conflict.guard<void, unknown>({
+            noun: 'category',
+            action: 'delete',
+            version: node.version,
+            send: (version) => deleteCategory(ledgerId, node.id, version),
+        }),
+        // Use current abandons the delete: the list is read again and the confirm closes.
         onSuccess: () => { onSaved(); setDeleteTarget(null); },
     });
 
@@ -213,7 +226,7 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
             ? { id: 'deactivate', label: 'Deactivate',
                 onSelect: () => { setActive.reset(); setDeactivating(node); } }
             : { id: 'reactivate', label: 'Reactivate',
-                onSelect: () => setActive.mutate({ accountId: node.id, active: true }) },
+                onSelect: () => setActive.mutate({ accountId: node.id, active: true, version: live(node).version, noun: 'category' }) },
         { id: 'delete', label: 'Delete', danger: true,
             onSelect: () => { deleteMut.reset(); setDeleteTarget(node); } },
     ];
@@ -388,7 +401,7 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                     isConfirming={setActive.isPending}
                     error={setActive.isError ? errorMessage(setActive.error, 'Could not deactivate the category.') : null}
                     onConfirm={() => setActive.mutate(
-                        { accountId: deactivating.id, active: false },
+                        { accountId: deactivating.id, active: false, version: deactivating.version, noun: 'category' },
                         { onSuccess: () => setDeactivating(null) },
                     )}
                     onCancel={() => { setActive.reset(); setDeactivating(null); }}
@@ -403,7 +416,7 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                     error={deleteMut.isError
                         ? errorMessage(deleteMut.error, 'Could not delete the category.')
                         : null}
-                    onConfirmDelete={() => deleteMut.mutate(deleteTarget.id)}
+                    onConfirmDelete={() => deleteMut.mutate(deleteTarget)}
                     onMergeInstead={() => {
                         const node = deleteTarget;
                         setDeleteTarget(null);
@@ -412,6 +425,8 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                     onCancel={() => setDeleteTarget(null)}
                 />
             ) : null}
+            {conflict.dialog}
+            {setActive.dialog}
         </div>
     );
 }
@@ -477,7 +492,7 @@ function KindSection({
         // (ADR-0114 D9).
         const missing = ofKind.flatMap((c) => (c.total === null ? (c.rateUnavailable ?? []) : []));
         if (ofKind.some((c) => c.total === null)) return { amount: 0, missing };
-        const rawSum = ofKind.reduce((sum, c) => sum + c.total!, 0);
+        const rawSum = sumAmounts(ofKind.map((c) => c.total!));
         return { amount: displayTotal(rawSum, kind), missing };
     }, [totalOf, ledgerCurrency, kind]);
 

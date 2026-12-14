@@ -1,6 +1,6 @@
 # 0110 — Upgrade from the app: a host updater runs `upgrade.sh`, and the API never touches Docker
 
-* Status: Accepted (amends 0062, 0075, 0105)
+* Status: Accepted (amends 0062, 0075, 0092, 0105)
 * Date: 2026-10-31
 * Related: [0075](0075-linux-install-script.md) (the install and upgrade scripts),
   [0059](0059-deployment-packaging.md) (packaging),
@@ -42,7 +42,7 @@ without ever mounting the data or the keys. The Dockerfile creates the directory
 - A request is an empty file named `req_v1_<32 hex id>_<x.y.z>_<10-digit epoch>`. One anchored
   pattern accepts it.
 - The host writes status as `st_v1_<id>_<state>_<from>_<to>_<epoch>`, and its own state as one
-  replaced name, `hb_v1_<state>_<epoch>` (`running` or `disabled`).
+  replaced name, `hb_v1_<state>_<epoch>` (`running` or `disabled`; the 2026-11 amendment adds `blocked` and `unpinned`).
 - The host reads and writes through one hardened throwaway container per tick, started from the
   API's own image ID so nothing is pulled: uid 1654, no network, read-only root, all
   capabilities dropped, memory capped, an in-container timeout, and a listing cut at a byte

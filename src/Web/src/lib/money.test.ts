@@ -21,6 +21,7 @@ import {
     quotientAtPlaces,
     roundDecimalToMinorUnits,
     roundToMinorUnits,
+    sumAmounts,
 } from './money';
 import { fromString } from './decimal';
 
@@ -340,6 +341,32 @@ describe('formatAsSent', () => {
 
 // Exact share arithmetic (ADR-0119 D14): a product, a quotient and a sum of counts are
 // worked out on decimals, then rounded once, half away from zero, as the server rounds.
+describe('sumAmounts adds the decimals the figures name', () => {
+    // Each total is the figure the decimals give, where a running sum of doubles lands a
+    // hair under or over it. The inputs make that happen at 0, 2 and 3 places, and at the
+    // magnitudes a ledger reaches.
+    it.each([
+        { name: 'two places', values: [0.1, 0.2], total: 0.3 },
+        { name: 'two places, midpoint', values: [0.145, 0.145, 0.145], total: 0.435 },
+        { name: 'no places', values: Array.from({ length: 15 }, () => 4.1), total: 61.5 },
+        { name: 'three places', values: [0.0045, 0.0045, 0.0045], total: 0.0135 },
+        { name: 'ninety-nine three-place quantities', values: Array.from({ length: 99 }, () => 0.001), total: 0.099 },
+        { name: 'a large position and a cent', values: [999999999999.99, 0.01], total: 1000000000000 },
+        { name: 'a refund cancelling a charge', values: [0.1, 0.2, -0.3], total: 0 },
+    ])('$name', ({ values, total }) => {
+        expect(sumAmounts(values)).toBe(total);
+    });
+
+    it('is zero for nothing, and skips what is not a finite number', () => {
+        expect(sumAmounts([])).toBe(0);
+        expect(sumAmounts([1.5, Number.NaN, Number.POSITIVE_INFINITY, 2])).toBe(3.5);
+    });
+
+    it('reads a set, not only an array', () => {
+        expect(sumAmounts(new Set([0.1, 0.2]))).toBe(0.3);
+    });
+});
+
 describe('exact share and price arithmetic', () => {
     it('rounds a count times a price at the currency, from the exact product', () => {
         // Three of a price a half cent over a whole cent is exactly half a cent over a whole

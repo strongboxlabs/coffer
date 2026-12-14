@@ -94,8 +94,8 @@ an investment account. Its `currid` field points at the security in `curr`
   `asset_class` when the vehicle implies the economic class (Stock→`equity`,
   Bond→`fixed_income`, CD/Money Market→`cash`, Option→`alternative`); a fund's
   class is unknown at import so `asset_class` stays NULL for it. (ADR-0067
-  re-split the formerly-overloaded `asset_class`; `SecurityMapper.TranslateSecType`
-  is the producer. Seeds `classification_source='import'`, `confidence='assumed'`.)
+  re-split the formerly-overloaded `asset_class`; `MdSecurityType.Translate`
+  (called from `SecurityMapper.Map`) is the producer. Seeds `classification_source='import'`, `confidence='assumed'`.)
   *Superseded 2026-11-18:* `sec_type`, `sec_subtype` and `sec_exchange` are not on
   the `curr` row, and `sec_type` is a numeric code, not a name; see the amendment
   below. The class/vehicle split and the seeded source and confidence stand.

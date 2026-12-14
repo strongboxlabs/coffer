@@ -33,11 +33,66 @@ const MISSING: RateUnavailable = { fromCurrency: 'CAD', toCurrency: 'USD', date:
 const row = (over: Partial<BudgetCategoryRow> = {}): BudgetCategoryRow => {
     const base = {
         categoryId: 'a', name: 'Groceries', parentId: null,
-        actual: 100, typical: 100 as number | null, target: null, targetCurrencyCode: null,
+        actual: 100, typical: 100 as number | null, target: null, targetCurrencyCode: null, targetVersion: 0,
         ...over,
     };
     return { ...base, mark: over.mark !== undefined ? over.mark : base.typical };
 };
+
+// Every running total here adds decimals, not doubles. Each set of inputs sums, as
+// decimals, to exactly a midpoint of the currency's last place; as doubles it lands a hair
+// under it, which a print rounds the wrong way. One set each for 2, 0 and 3 places.
+describe('the running totals add the decimals the figures name', () => {
+    const THREE = [0.145, 0.145, 0.145];
+    const FIFTEEN = Array.from({ length: 15 }, () => 4.1);
+    const THREE_AT_THREE = [0.0045, 0.0045, 0.0045];
+
+    it.each([
+        { name: 'two places', amounts: THREE, total: 0.435 },
+        { name: 'no places', amounts: FIFTEEN, total: 61.5 },
+        { name: 'three places', amounts: THREE_AT_THREE, total: 0.0135 },
+    ])('cumulative sums a day\'s cells exactly: $name', ({ amounts, total }) => {
+        expect(cumulative(amounts.map((a) => cell(1, a)), 2)).toEqual([total, total]);
+        // And across days: the running total, not just the day's.
+        expect(cumulative(amounts.map((a, i) => cell(i + 1, a)), amounts.length).at(-1)).toBe(total);
+    });
+
+    it.each([
+        { name: 'two places', amounts: THREE, total: 0.435 },
+        { name: 'no places', amounts: FIFTEEN, total: 61.5 },
+        { name: 'three places', amounts: THREE_AT_THREE, total: 0.0135 },
+    ])('usualByDay and scheduledByDay sum exactly: $name', ({ amounts, total }) => {
+        expect(usualByDay(amounts.map((a) => cell(1, a)), 1)).toEqual([total]);
+        const scheduled = scheduledByDay(amounts.map((a) => cell(3, a)), 3, 1);
+        expect(scheduled.debits[2]).toBe(total);
+        expect(scheduled.credits[2]).toBe(0);
+        const refunds = scheduledByDay(amounts.map((a) => cell(3, -a)), 3, 1);
+        expect(refunds.credits[2]).toBe(-total);
+    });
+
+    it.each([
+        { name: 'two places', amounts: THREE, total: 0.435 },
+        { name: 'no places', amounts: FIFTEEN, total: 61.5 },
+        { name: 'three places', amounts: THREE_AT_THREE, total: 0.0135 },
+    ])('the projection adds the spent, the scheduled and the usual exactly: $name', ({ amounts, total }) => {
+        // Nothing spent; the bills sum to the total on day 2, and the usual month adds less.
+        const scheduled = scheduledByDay(amounts.map((a) => cell(2, a)), 3, 1);
+        const path = projectedDays([0], 1, 3, scheduled, [0, 0, 0])!;
+        expect(path[1]!.value).toBe(total);
+        expect(path[1]!.bill).toBe(total);
+        // Spent in the same decimals: 0.1 so far and 0.2 scheduled is 0.3, not 0.30000000000000004.
+        const sum = projectedDays([0.1], 1, 2, { debits: [0, 0.2], credits: [0, 0] }, [])!;
+        expect(sum[1]!.value).toBe(0.3);
+        expect(sum[1]!.beforeBill).toBe(0.1);
+    });
+
+    it('ceilingFromRows sums the marks exactly', () => {
+        expect(ceilingFromRows([
+            row({ categoryId: 'a', typical: 0.1, mark: 0.1 }),
+            row({ categoryId: 'b', typical: 0.2, mark: 0.2 }),
+        ])).toBe(0.3);
+    });
+});
 
 describe('cumulative', () => {
     it('is dense even though the cells are sparse', () => {

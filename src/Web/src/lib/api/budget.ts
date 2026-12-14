@@ -1,6 +1,7 @@
 import type { BudgetProgress, BudgetTransactionPage } from '../types/budget';
 import { request } from './_request';
 import { withToday } from './_today';
+import { ifMatchHeaders } from './entityVersion';
 
 /**
  * One month's spend per category beside the mean of the trailing complete
@@ -36,7 +37,14 @@ export function fetchBudgetProgress(
  */
 export function setBudgetTarget(
     ledgerId: string,
-    body: { categoryId: string; month: string; amount: number },
+    body: {
+        categoryId: string;
+        month: string;
+        amount: number;
+        /** The cell's version as the row showed it (`BudgetCategoryRow.targetVersion`);
+         *  0 when the cell has no row, so a cell created meanwhile is refused as stale. */
+        version: number;
+    },
 ): Promise<void> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/budget/targets`,
@@ -55,11 +63,12 @@ export function deleteBudgetTarget(
     ledgerId: string,
     categoryId: string,
     month: string,
+    version: number,
 ): Promise<void> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/budget/targets/`
         + `${encodeURIComponent(categoryId)}?month=${encodeURIComponent(month)}`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: ifMatchHeaders(version) },
     );
 }
 
@@ -74,10 +83,16 @@ export interface BudgetTargetEntryResult {
     conflictingCategoryName: string | null;
 }
 
-/** Body of a fill: entries from the average, or a copy of a stored month. */
+/**
+ * Body of a fill: entries from the average, or a copy of a stored month. `versions` is
+ * keyed `<categoryId>:<yyyy-MM>` (see `budgetCellKey`) and names every cell the fill will
+ * write, with the version the page showed (0 for a cell with no row), and no other: the
+ * server refuses a missing or extra key (`bulk-version-required`), and a stale one
+ * refuses the whole fill (`bulk-version-conflict`).
+ */
 export type FillBudgetTargetsRequest =
-    | { month: string; entries: BudgetTargetEntry[] }
-    | { month: string; copyFromMonth: string };
+    | { month: string; entries: BudgetTargetEntry[]; versions: Record<string, number> }
+    | { month: string; copyFromMonth: string; versions: Record<string, number> };
 
 export interface FillBudgetTargetsResponse {
     applied: number;

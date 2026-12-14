@@ -85,11 +85,11 @@ Distinct from `/transactions`. Same lifecycle verbs:
     open lots for FIFO consumption preview (read-only, ordered
     `acquired_at` ASC).
 
-`InvestmentTransactionsController` + `InvestmentTransactionsRepository`,
+`InvestmentTransactionsEndpoints` + `InvestmentTransactionsRepository`,
 new in `src/Api/`. LINQ + EF only — no raw SQL in the data-access
 layer (the no-raw-SQL rule for `src/Api`). FIFO consumption +
 holdings recompute on POST/PATCH happen via
-`fn_recompute_holdings_cost_basis` (migration 056); the endpoint
+`recompute_holdings_cost_basis` (defined in migration 052 and redefined since); the endpoint
 inserts/replaces legs and triggers the recompute.
 
 ### Request shape
@@ -163,7 +163,7 @@ bedded in.
 
 ### FIFO lot preview
 
-Editor calls `GET .../lots?openOnly=true` when the user enters
+Editor calls `GET .../lots?as_of=&exclude_header_id=` when the user enters
 `shares > 0` on a Sell / SellX. A popover (small affordance below
 the shares field) shows which lots get consumed and the realized
 gain. The preview is **advisory**: the server runs the actual
@@ -180,7 +180,7 @@ more than was held, and the warning says so.
 
 *Amended 2026-12-03 by [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md) D14:* a
 transfer of shares adds `&transfer=true` and gets the lots its save plans, held at its own place
-in the walk. The read returns `{ lots, mayDiffer }`; `mayDiffer` is set for a new transfer when
+in the walk. With `&detail=true` the read returns `{ lots, mayDiffer }` (without it, the plain array); `mayDiffer` is set for a new transfer when
 another transfer of the same shares leaves the same account at the same instant, and the
 preview then says the lots saved may differ. The preview, like every field, reads the draft's
 brokerage, a transfer's source, not the register the editor was opened from, so a transfer
@@ -230,14 +230,14 @@ entry patterns from ADR-0024 / ADR-0025.
     sync-source investment txns with stable `external_id` +
     `online_match_fitid` keys, reusing this endpoint's create
     path internally.
-  - **OFX file import for investment accounts** — queued slice.
-    Direct OFX file ingestion (separate source from SimpleFIN,
-    same endpoint downstream).
+  - **OFX file import for investment accounts** — shipped
+    (ADR-0031, ADR-0042). Direct OFX file ingestion (separate source
+    from SimpleFIN, same endpoint downstream).
   - **CSV file import for investment accounts** — queued slice.
     Lowest-fidelity feed; per-institution column mapping saved +
     reused.
-  - **Investment row matching / merging** — queued after all
-    three feed sources. Brokerage-side equivalent of slice
+  - **Investment row matching / merging** — shipped (see the
+    2026-09 amendment below); was queued after all three feed sources. Brokerage-side equivalent of slice
     2c.6d's bank merge UI.
   - **Splitting / merging investment with non-investment txns** —
     separate, lower-priority slice.

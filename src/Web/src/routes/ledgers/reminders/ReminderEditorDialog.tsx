@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from 'react';
+import { Fragment, useEffect, useMemo, useState, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
@@ -8,8 +8,11 @@ import {
     updateReminderBank, updateReminderInvestment,
 } from '@/lib/api';
 import type {
-    CreateInvestmentTransactionRequest, CreateTransactionRequest,
+    CreateInvestmentTransactionRequest, CreateTransactionRequest, ReminderDetail,
 } from '@/lib/types';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import { useSeeded } from '@/components/conflict/useSeeded';
+import { reminderConflictLines } from './reminderConflictLines';
 import { buildRrule, parseRrule } from '@/lib/recurrence';
 import { errorMessage } from '@/lib/errorMessage';
 import { buildAccountPathMap } from '@/lib/accountPath';
@@ -70,7 +73,10 @@ export function ReminderEditorDialog({
 
     const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
     const accountPaths = useMemo(() => buildAccountPathMap(accounts), [accounts]);
-    const detail = detailQuery.data;
+    // The series as the form was seeded from it, with its version (ADR-0126): a refetch while
+    // the editor is open is not adopted, so every field below, the embedded editors' seeds
+    // and the version a save names all come from one read. A change made meanwhile conflicts.
+    const { seed: detail, reseat: reseatDetail } = useSeeded(detailQuery.data);
 
     // Source account: fixed on edit (from the series) / from-transaction; the
     // user picks it on a from-scratch create.
@@ -117,6 +123,9 @@ export function ReminderEditorDialog({
     }, [isEdit, detail, scheduleSeeded]);
 
     const [error, setError] = useState<string | null>(null);
+    // Bumped when the editor is re-seated from the series as it is now (Use current): the
+    // embedded editors read their seed once, so they are built again.
+    const [seat, setSeat] = useState(0);
 
     // The embedded bank editor's one posting, while it is a transfer to a real account in
     // another currency: an estimate then sets that side from each due date's rate, which
@@ -176,28 +185,57 @@ export function ReminderEditorDialog({
         estimateSampleCount: schedule.estimateSampleCount,
     });
 
+    // The series' version (FU-100, ADR-0126) is the one the form was seeded from, so a
+    // re-seat (Use current) is picked up and a background refetch is not. A create has none.
+    const conflict = useEntityConflict();
+    const detailKey = ['reminders', 'detail', ledgerId, reminderId];
+    function heldVersion(): number {
+        if (detail === undefined) throw new Error('The reminder has not loaded yet.');
+        return detail.version;
+    }
+    // Use current: the editor shows the series as it is now and nothing was sent. A series
+    // that is gone closes the editor.
+    function reseat(current: ReminderDetail | null) {
+        invalidate();
+        if (current === null) { onClose(); return; }
+        queryClient.setQueryData(detailKey, current);
+        reseatDetail(current);
+        setScheduleSeeded(false);
+        setError(null);
+        setSeat((n) => n + 1);
+    }
+
     const saveBank = useMutation({
-        mutationFn: (body: CreateTransactionRequest) => {
+        mutationFn: async (body: CreateTransactionRequest): Promise<SaveOutcome> => {
             const r = recurrenceFields();
             if (isEdit) {
-                return updateReminderBank(ledgerId, reminderId as string, {
-                    rrule: r.rrule, startDate: r.startDate,
-                    clearEndDate: r.endDate === null, endDate: r.endDate,
-                    clearAutoCommit: r.autoCommitDaysBefore === null, autoCommitDaysBefore: r.autoCommitDaysBefore,
-                    // Mig 220. A null estimateSampleCount means "unchanged" on this PATCH,
-                    // so turning estimation OFF needs the explicit clear — otherwise
-                    // switching back to "As entered" would silently leave it on.
-                    clearEstimate: r.estimateSampleCount === null,
-                    estimateSampleCount: r.estimateSampleCount,
-                    payee: body.payee, checkNumber: body.checkNumber,
-                    postings: { sourceAccountId: body.sourceAccountId, items: body.postings },
-                    // The embedded editor compares the transaction's values
-                    // against the template it was seeded from, and restates
-                    // every line's (see bank-edit/notesBody.ts).
-                    notes: body.notes,
+                const saved = await conflict.guard<ReminderDetail, ReminderDetail>({
+                    noun: 'reminder',
+                    action: 'save',
+                    version: heldVersion(),
+                    send: (version) => updateReminderBank(ledgerId, reminderId as string, {
+                        version,
+                        rrule: r.rrule, startDate: r.startDate,
+                        clearEndDate: r.endDate === null, endDate: r.endDate,
+                        clearAutoCommit: r.autoCommitDaysBefore === null, autoCommitDaysBefore: r.autoCommitDaysBefore,
+                        // Mig 220. A null estimateSampleCount means "unchanged" on this PATCH,
+                        // so turning estimation OFF needs the explicit clear — otherwise
+                        // switching back to "As entered" would silently leave it on.
+                        clearEstimate: r.estimateSampleCount === null,
+                        estimateSampleCount: r.estimateSampleCount,
+                        payee: body.payee, checkNumber: body.checkNumber,
+                        postings: { sourceAccountId: body.sourceAccountId, items: body.postings },
+                        // The embedded editor compares the transaction's values
+                        // against the template it was seeded from, and restates
+                        // every line's (see bank-edit/notesBody.ts).
+                        notes: body.notes,
+                    }),
+                    lines: (current) => reminderConflictLines(
+                        { ...r, payee: body.payee, checkNumber: body.checkNumber }, current),
                 });
+                return saved.discarded ? { discarded: true, current: saved.current } : { discarded: false };
             }
-            return createReminderBank(ledgerId, {
+            await createReminderBank(ledgerId, {
                 rrule: r.rrule, startDate: r.startDate, endDate: r.endDate,
                 autoCommitDaysBefore: r.autoCommitDaysBefore,
                 estimateSampleCount: r.estimateSampleCount,
@@ -205,28 +243,44 @@ export function ReminderEditorDialog({
                 sourceAccountId: body.sourceAccountId, postings: body.postings,
                 notes: body.notes,
             });
+            return { discarded: false };
         },
-        onSuccess: () => { invalidate(); onSaved(); onClose(); },
+        onSuccess: (result) => {
+            if (result.discarded) { reseat(result.current); return; }
+            invalidate(); onSaved(); onClose();
+        },
         onError: (e) => setError(errorMessage(e, 'Could not save the reminder.')),
     });
 
     const saveInvestment = useMutation({
-        mutationFn: (req: CreateInvestmentTransactionRequest) => {
+        mutationFn: async (req: CreateInvestmentTransactionRequest): Promise<SaveOutcome> => {
             const r = recurrenceFields();
             if (isEdit) {
-                return updateReminderInvestment(ledgerId, reminderId as string, {
-                    rrule: r.rrule, startDate: r.startDate,
-                    clearEndDate: r.endDate === null, endDate: r.endDate,
-                    clearAutoCommit: r.autoCommitDaysBefore === null, autoCommitDaysBefore: r.autoCommitDaysBefore,
-                    transaction: req,
+                const saved = await conflict.guard<ReminderDetail, ReminderDetail>({
+                    noun: 'reminder',
+                    action: 'save',
+                    version: heldVersion(),
+                    send: (version) => updateReminderInvestment(ledgerId, reminderId as string, {
+                        version,
+                        rrule: r.rrule, startDate: r.startDate,
+                        clearEndDate: r.endDate === null, endDate: r.endDate,
+                        clearAutoCommit: r.autoCommitDaysBefore === null, autoCommitDaysBefore: r.autoCommitDaysBefore,
+                        transaction: req,
+                    }),
+                    lines: (current) => reminderConflictLines(r, current),
                 });
+                return saved.discarded ? { discarded: true, current: saved.current } : { discarded: false };
             }
-            return createReminderInvestment(ledgerId, {
+            await createReminderInvestment(ledgerId, {
                 rrule: r.rrule, startDate: r.startDate, endDate: r.endDate,
                 autoCommitDaysBefore: r.autoCommitDaysBefore, transaction: req,
             });
+            return { discarded: false };
         },
-        onSuccess: () => { invalidate(); onSaved(); onClose(); },
+        onSuccess: (result) => {
+            if (result.discarded) { reseat(result.current); return; }
+            invalidate(); onSaved(); onClose();
+        },
         onError: (e) => setError(errorMessage(e, 'Could not save the reminder.')),
     });
 
@@ -264,6 +318,7 @@ export function ReminderEditorDialog({
     const showSourcePicker = !isEdit && fromTransaction == null && fromInvestmentTransaction == null;
 
     return (
+        <>
         <EditorDialog
             ariaLabel={isEdit ? 'Edit reminder' : 'New reminder'}
             title={isEdit ? 'Edit reminder' : 'New reminder'}
@@ -283,7 +338,7 @@ export function ReminderEditorDialog({
                     Could not load accounts or the reminder.
                 </p>
             ) : (
-                <>
+                <Fragment key={seat}>
                     {showSourcePicker ? (
                         <div>
                             <p className={sectionClass}>Account</p>
@@ -399,8 +454,13 @@ export function ReminderEditorDialog({
                             This reminder has no source account and can't be edited here.
                         </p>
                     )}
-                </>
+                </Fragment>
             )}
         </EditorDialog>
+        {conflict.dialog}
+        </>
     );
 }
+
+/** What the editor's Save came to: sent, or the reader chose the series as it is now. */
+type SaveOutcome = { discarded: false } | { discarded: true; current: ReminderDetail | null };

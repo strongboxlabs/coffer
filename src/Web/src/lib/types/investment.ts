@@ -149,6 +149,10 @@ export interface PatchInvestmentTransactionRequest {
      * with its own fields. See `InvestmentMergeCandidate`.
      */
     mergeFromHeaderId?: string | null;
+    /** The header's version the editor opened on (FU-100): see the bank request's. */
+    version?: number;
+    /** The armed merge candidate's version (FU-100), from its chip; see the bank request's. */
+    mergeFromVersion?: number;
 }
 
 /**
@@ -160,6 +164,8 @@ export interface PatchInvestmentTransactionRequest {
  */
 export interface InvestmentMergeCandidate {
     headerId: string;
+    /** The candidate header's version (FU-100): the merge names it as `fromVersion`. */
+    version: number;
     /** ISO-8601 UTC timestamp string (effective, override-aware). */
     postedAt: string;
     /** Signed day offset from the edited row (chip subtitle). */

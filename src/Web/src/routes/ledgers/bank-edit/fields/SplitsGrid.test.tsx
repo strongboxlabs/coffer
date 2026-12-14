@@ -351,8 +351,8 @@ describe('SplitsGrid — amount colour matches the register it opens inside', ()
                 draft({ key: 'b', tags: ['Project B'] }),
             ],
             { allTags: [
-                { id: 't1', name: 'Project A', color: null, usageCount: 1, transactionCount: 1 },
-                { id: 't2', name: 'Project B', color: null, usageCount: 1, transactionCount: 1 },
+                { id: 't1', name: 'Project A', color: null, version: 1, usageCount: 1, transactionCount: 1 },
+                { id: 't2', name: 'Project B', color: null, version: 1, usageCount: 1, transactionCount: 1 },
             ] },
         );
 
@@ -369,7 +369,7 @@ describe('SplitsGrid — amount colour matches the register it opens inside', ()
     it('adds a tag to the posting whose editor is open', async () => {
         const props = renderGrid(
             [draft({ key: 'a', tags: [] }), draft({ key: 'b', tags: [] })],
-            { allTags: [{ id: 't1', name: 'Project A', color: null, usageCount: 0, transactionCount: 0 }] },
+            { allTags: [{ id: 't1', name: 'Project A', color: null, version: 1, usageCount: 0, transactionCount: 0 }] },
         );
 
         await userEvent.click(screen.getByRole('button', { name: 'Edit Posting 2 tags' }));

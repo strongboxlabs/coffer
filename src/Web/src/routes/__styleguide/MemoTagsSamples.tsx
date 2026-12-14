@@ -49,7 +49,7 @@ const SIMILAR_PAYEES: SimilarPayeeDto[] = [
 
 const MERGE_CANDIDATES: MergeCandidateDto[] = [
     {
-        headerId: 'sg-merge-1', payee: 'Sample Payee A', postedAt: '2026-10-01T12:00:00Z',
+        headerId: 'sg-merge-1', version: 1, payee: 'Sample Payee A', postedAt: '2026-10-01T12:00:00Z',
         postings: [{ counterpartyAccountId: DINING, counterpartyAccountName: 'Food/Dining' }],
         origin: 'manual',
     },

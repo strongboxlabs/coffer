@@ -7,7 +7,7 @@ import type { TagDto } from '@/lib/types';
 import { TagSelect } from './TagSelect';
 
 function dict(names: readonly string[]): TagDto[] {
-    return names.map((name, i) => ({ id: `t${i}`, name, color: null, usageCount: 1, transactionCount: 1 }));
+    return names.map((name, i) => ({ id: `t${i}`, name, color: null, version: 1, usageCount: 1, transactionCount: 1 }));
 }
 
 function open() {

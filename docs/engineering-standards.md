@@ -14,7 +14,7 @@ A hack is anything that solves the immediate problem at the cost of leaving the 
 2. **No commented-out code, dead branches, or "removed for now" comments.** Delete cleanly. Git history is the audit trail.
 3. **No silent failure-handling.** Errors are either expected (handle them with intent) or unexpected (let them bubble up loudly). Never `catch { /* ignore */ }`.
 4. **No undocumented behaviour.** A surprise in the code (workaround for a bug, non-obvious invariant, ordering dependency) gets a comment explaining *why*.
-5. **No magic numbers or magic strings without a name.** `3` for the merge date window is `merge_rules.date_window_days`. CHECK constraint enums are listed in [database-schema.md](database-schema.md).
+5. **No magic numbers or magic strings without a name.** A date window of 3 days is a named constant (for example `DateWindowDays = 3`), not a bare `3`. CHECK constraint enums are listed in [database-schema.md](database-schema.md).
 6. **No bypassing tests, hooks, or CI.** If something is failing, fix the underlying problem, not the check. Pre-commit hooks and CI are part of the system.
 7. **No backwards-compat shims for code that hasn't shipped to anyone.** Pre-1.0 we change schemas and APIs cleanly via migrations and breaking commits — we don't carry weight we never owed.
 8. **No "I'll document it later."** Documentation is part of the change, not a follow-up task.
@@ -275,10 +275,12 @@ API, future sync worker, tests — not just bulk imports.
 7. **Concurrency.** Multi-user shipped in 0.34.0 (ADR-0083): per-ledger
    owner / editor / viewer grants, member management and invite links.
 
-   There are still no optimistic
-   concurrency tokens and no conflict-resolution rules; a second editor
-   on the same row is last-write-wins. That is now a gap rather than a
-   property of the product. Where concurrency IS handled it is handled
+   Transactions ([ADR-0125](decisions/0125-transaction-edit-versions.md))
+   and accounts, categories, securities, reminders, tags and budget
+   targets ([ADR-0126](decisions/0126-edit-versions-for-the-rest.md))
+   carry an edit version: a write sends the version it loaded and a
+   stale one is refused as a conflict with nothing written. An entity
+   without a version column is still last-write-wins. Where concurrency IS handled it is handled
    explicitly and per-path: the transaction boundary on a write covers
    its own read-then-write (see the PATCH paths), and long operations
    take a named lock rather than relying on there being one user. Every
@@ -360,7 +362,7 @@ Boundary rules:
 - **Authenticated endpoint code** receives `AppDbContext` from DI. RLS does its job; the explicit app-layer per-ledger gate stays as the friendly-error path.
 - **Pre-auth or cross-user code paths** explicitly inject `ServiceDbContextFactory` and `await using var db = factory.Create()` for that operation. The factory boundary is visible in the type signature — there's no implicit switch.
 - **Identity tables (`users`, `user_ledger_grants`, `auth_sessions`, `webauthn_credentials`, `recovery_codes`, `webauthn_pending_challenges`, `ledgers`)** are `FOR SELECT TO coffer_app` only in migration 017; writes require service-role escalation. The exception is `users` (and `users.last_opened_ledger_id` self-update) — `FOR ALL` with `id = current_app_user_id()` so the self-update path stays on `coffer_app`.
-- **Ledger-content tables (`accounts`, `transactions`, `tags`, `merge_rules`, `transaction_rules`, …)** are `FOR ALL TO coffer_app` with `WITH CHECK == USING` so the user can read AND write under the same predicate — they're the legitimate writer.
+- **Ledger-content tables (`accounts`, `tags`, `txn_headers`, `txn_legs`, …)** are `FOR ALL TO coffer_app` with `WITH CHECK == USING` so the user can read AND write under the same predicate — they're the legitimate writer. Since migration 174 the write policy (`<t>_write`) also requires an owner or editor grant, and a separate `<t>_read` `FOR SELECT` policy lets viewers read.
 - **A `SECURITY DEFINER` function is a declared exception**, never a convenience, and each one checks access itself. Three write: `saved_reports_repoint_tag` (migration 263) and its twins `saved_reports_repoint_category` (migration 306) and `saved_reports_repoint_security` (migration 308). A merge has to repoint every member's saved reports, which RLS keeps owner-only, so each function rewrites only its own id list inside `saved_reports.spec` (`tagIds`, `categoryIds`, `securityIds`), after checking that the caller holds an owner or editor grant on the ledger. That makes each a second place that checks ledger access, an accepted risk, so each is tested with a second ledger and a non-member caller (`SavedReportsRepointTagTests`, `CategoryMergeSavedReportsTests`, `SecurityMergeSavedReportsTests`), and `RlsCatalogTests` lists them. A function no request may call is not made a definer to reach past RLS: `saved_reports_hand_over` (migration 306) and `saved_reports_hand_over_former_members`, which a snapshot restore's fix-up calls, run only as their owner, the service role a removal and a restore run as, and no role is granted EXECUTE.
 - **A `BYPASSRLS` path never resolves a ledger by name.** The Moneydance import runs on the service role, where a lookup by name would find other users' ledgers; it only ever creates a new ledger, owned by the importing user.
 
@@ -404,7 +406,7 @@ src/Web/
     ├── router.ts           Route tree (code-based) + auth-check beforeLoad
     ├── index.css           The @theme token block (Tailwind v4 is CSS-first) + the
     │                       four [data-theme] blocks
-    ├── lib/                ~32 modules. The ones worth knowing by name:
+    ├── lib/                ~50 modules. The ones worth knowing by name:
     │   ├── api.ts          Barrel re-export; the per-domain clients live in lib/api/
     │   ├── api/_request.ts Typed fetch wrapper + ApiError + ProblemDetails decode
     │   ├── auth.ts         WebAuthn login ceremony via @simplewebauthn/browser
@@ -412,7 +414,7 @@ src/Web/
     │   ├── theme.ts        Theme + accent selection, persisted per device
     │   ├── types/          Shared API response types, split per domain
     │   └── useWindowedRegister.ts   The register's bidirectional page window
-    ├── components/ui/      ~25 hand-built primitives — Button, Input, Label,
+    ├── components/ui/      ~35 hand-built primitives and helpers — Button, Input, Label,
     │                       Typeahead, ContextMenu, ConfirmDialog, Modal,
     │                       StatusBadge, Skeleton, Chip, Panel, Toolbar, …
     └── routes/             One folder per route, route component lives here
@@ -622,7 +624,7 @@ Every non-success API response is `application/problem+json` (RFC 9457). Within 
 |---|---|---|
 | `400 Bad Request` | Request can't be parsed (malformed JSON, missing required body). Almost always emitted by the framework, not by handler code. | `Content-Type: text/plain` for a JSON endpoint |
 | `401 Unauthorized` | Caller didn't prove identity. Includes "no cookie," "stale challenge," "failed assertion," "cross-user credential." | `/api/auth/login/complete` with a forged signature |
-| `403 Forbidden` | Caller is authenticated but doesn't have permission. Currently unused — visibility checks return 422 with `ledger-not-visible` instead so clients dispatch on `code`, not status. | (none yet) |
+| `403 Forbidden` | Caller is authenticated but doesn't have permission. Emitted for a cross-origin write (same-origin guard), for OAuth consent/authorize failures, and for MCP scope failures (`insufficient_scope`). Ledger visibility checks return 422 with `ledger-not-visible` instead so clients dispatch on `code`, not status. | A write with a foreign `Origin` |
 | `404 Not Found` | No route mapped at this URL, or framework-level "no such resource at all". Reserved for routing, not visibility. | `/api/nope`, or `/api/auth/dev-login` outside Development |
 | `422 Unprocessable Entity` | **Business-rule rejection.** Always carries a `code`. | `setup-username-taken`, `ledger-not-visible`, `login-username-required` |
 | `5xx` | Server bug. ProblemDetails includes `traceId`. | unhandled exception |

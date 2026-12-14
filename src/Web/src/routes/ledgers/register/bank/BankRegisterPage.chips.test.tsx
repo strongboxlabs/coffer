@@ -30,7 +30,7 @@ const PARENT = '00000000-0000-0000-0000-000000000302';
 const base = {
     ledgerId: LEDGER_ID, parentId: null, categoryKind: 'expense', currencyCode: 'USD', isActive: true,
     isSystem: false, feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 // An id for the person's own category that hashes to a colour, so its chip
@@ -47,7 +47,7 @@ const ACCOUNTS: AccountSummary[] = [
 
 const row = (over: Partial<BankRow>): BankRow => ({
     ...NO_NOTES,
-    kind: 'bank', id: 'leg-1', accountId: CHECKING, payee: 'Payee One', amount: -10,
+    kind: 'bank', version: 1, id: 'leg-1', accountId: CHECKING, payee: 'Payee One', amount: -10,
     postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 90, origin: 'manual', isPending: false, externalId: null, checkNumber: null,
     currencyCode: 'USD',

@@ -49,6 +49,7 @@ function txn(overrides: Partial<BankRow> & { id: string }): BankRow {
         needsReview: false,
         providerRawPayload: null,
         headerAccountNetAmount: null,
+        version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,

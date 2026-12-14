@@ -65,7 +65,7 @@ const TEST_ACCOUNT: AccountSummary = {
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: null,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
 };
 
 function makeTxn(
@@ -104,6 +104,7 @@ function makeTxn(
         needsReview: false,
         providerRawPayload: null,
         headerAccountNetAmount: null,
+        version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,
@@ -946,6 +947,7 @@ it('toggles the Scheduled filter', async () => {
                 LEDGER_ID,
                 txn.headerId,
                 ACCOUNT_ID,
+                txn.version,
             );
         });
         expect(patchSpy).not.toHaveBeenCalled();
@@ -1423,7 +1425,7 @@ it('toggles the Scheduled filter', async () => {
         vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([TEST_ACCOUNT]);
         vi.spyOn(apiModule, 'fetchMergeCandidates').mockResolvedValue([
             {
-                headerId: WINNER_HEADER,
+                headerId: WINNER_HEADER, version: 1,
                 payee: 'the keeper',
                 postedAt: '2026-05-01T12:00:00Z',
                 postings: [

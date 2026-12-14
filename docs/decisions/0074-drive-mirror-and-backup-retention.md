@@ -62,9 +62,12 @@ safety over saving one reconnect on a same-install rollback, and the sealed OAut
 is KEK-unusable across installs anyway.
 
 (Note: the authed-admin restore already validates the backup's KEK fingerprint vs
-the install's KEK and warns on mismatch — ADR-0071 D4. That check is *not* on the
-CLI / bootstrap restore paths, so a dev clone restored through them can land on a
-mismatched KEK without a warning.)
+the install's KEK and warns on mismatch — ADR-0071 D4. That check was *not* on the
+CLI / bootstrap restore paths, so a dev clone restored through them could land on a
+mismatched KEK without a warning. Since then ADR-0092 D4 removed the CLI, and the
+bootstrap restore form takes the source key and validates it against the archive's
+KEK fingerprint like the admin restore; supplying no key still proceeds, with
+reconciliation reporting what it cleared.)
 
 ## Consequences
 

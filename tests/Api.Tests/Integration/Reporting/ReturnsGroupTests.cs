@@ -108,6 +108,7 @@ public sealed class ReturnsGroupTests : DatabaseTest
         Assert.Equal(expected.MoneyWeightedReturn, actual.MoneyWeightedReturn);
         Assert.Equal(expected.MoneyWeightedUnavailableReason, actual.MoneyWeightedUnavailableReason);
         Assert.Equal(expected.TimeWeightedReturn, actual.TimeWeightedReturn);
+        Assert.Equal(expected.TimeWeightedCumulative, actual.TimeWeightedCumulative);
         Assert.Equal(expected.TimeWeightedUnavailableReason, actual.TimeWeightedUnavailableReason);
         Assert.Equal(expected.TimeWeightedCoveredFrom, actual.TimeWeightedCoveredFrom);
         Assert.Equal(expected.TimeWeightedCoveredTo, actual.TimeWeightedCoveredTo);
@@ -333,6 +334,7 @@ public sealed class ReturnsGroupTests : DatabaseTest
         Assert.Equal(
             summary.TimeWeightedReturn!.Value,
             Math.Pow(last.Index!.Value / 100.0, 1.0 / summary.TimeWeightedCoveredYears!.Value) - 1.0, 9);
+        Assert.Equal(last.Index!.Value / 100.0 - 1.0, summary.TimeWeightedCumulative!.Value, 9);
         Assert.Equal(summary.TimeWeightedCoveredDays, last.CoveredDays);
         Assert.Equal(summary.StartValue + summary.NetContributions + summary.Gain, summary.EndValue);
         Assert.Equal(summary.ContributionsIn + summary.ContributionsOut, summary.NetContributions);

@@ -23,11 +23,6 @@ as part of every change ([engineering-standards.md](engineering-standards.md)).
 | [upgrading.md](upgrading.md) | Moving a **live** install between versions — order of operations, the migrations that don't apply themselves, and why a rollback is a restore. |
 | [decisions/](decisions/) | Architecture Decision Records (ADRs) — one file per material decision, written when the decision is made. |
 
-## Planning
-
-| Doc | Purpose |
-|---|---|
-
 ## How these docs interact with the code
 
 - Every schema change ships with an update to [database-schema.md](database-schema.md) in the same commit. Stale schema docs are treated as a bug.

@@ -33,7 +33,7 @@ const ACCOUNTS = [
 ];
 
 const row = (over: Partial<BudgetCategoryRow> & Pick<BudgetCategoryRow, 'categoryId' | 'name'>): BudgetCategoryRow =>
-    ({ parentId: null, actual: 0, typical: null, target: null, targetCurrencyCode: null, mark: null, ...over });
+    ({ parentId: null, actual: 0, typical: null, target: null, targetCurrencyCode: null, targetVersion: 0, mark: null, ...over });
 
 /** Over a typed target; under a typical one; spending with no mark yet. */
 const ROWS = [

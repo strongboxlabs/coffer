@@ -25,6 +25,11 @@ import { saveBankEdit } from '@/routes/ledgers/bank-edit/save';
 import { investmentEditContext } from '@/routes/ledgers/investment-edit/editContext';
 import { InvestmentTxnRowEdit } from '@/routes/ledgers/investment-edit/InvestmentTxnRowEdit';
 
+import { useSeeded } from '@/components/conflict/useSeeded';
+import { versionOfHeader, windowVersionOfHeader } from '@/lib/api/transactionVersion';
+import { bankEditLines } from '@/routes/ledgers/register/shell/transactionConflictLines';
+import { useTransactionConflict } from '@/routes/ledgers/register/shell/useTransactionConflict';
+
 import { reviewNote } from './roundedNote';
 import { shownAmount, shownRow } from './rows';
 
@@ -115,7 +120,12 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
     const isInvestment = account?.accountType === 'investment';
 
     const freshEntry = freshSettled ? freshQuery.data?.entries[0] ?? null : null;
-    const fresh = freshEntry !== null && shownRow(freshEntry).headerId === headerId ? freshEntry : null;
+    const freshNow = freshEntry !== null && shownRow(freshEntry).headerId === headerId ? freshEntry : null;
+    // The row the editor was seeded from, kept as it was first read: a later refetch of the
+    // entry (an invalidation while the dialog is open) must not lend a save its newer version,
+    // so the check still catches a change made after the person began (FU-100, ADR-0126).
+    const { seed: freshSeed } = useSeeded(freshNow ?? undefined);
+    const fresh = freshSeed ?? null;
     const freshRow = fresh === null ? null : shownRow(fresh);
     const editable = freshRow !== null && !freshRow.isReadOnly;
 
@@ -157,9 +167,36 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
         onClose();
     }
 
+    // A write refused for a stale version (FU-100) asks here, as it does in a register:
+    // the window is the one entry this dialog read when it opened.
+    const conflicts = useTransactionConflict();
+    const freshEntries = useMemo(() => (fresh === null ? [] : [fresh]), [fresh]);
+    const conflictLabels = useMemo(() => ({
+        accountName: (id: string | null) => (id === null ? '' : accounts.find((a) => a.id === id)?.name ?? ''),
+        securityName: () => '',
+    }), [accounts]);
+    const editorConflict = useMemo(() => ({
+        guard: conflicts.guard,
+        versionOf: (id: string) => versionOfHeader(freshEntries, id),
+        windowVersionOf: (id: string) => windowVersionOfHeader(freshEntries, id),
+        labels: conflictLabels,
+    }), [conflicts.guard, freshEntries, conflictLabels]);
+
     const saveBank = useMutation({
-        mutationFn: (body: PatchTransactionRequest) =>
-            saveBankEdit(ledgerId, headerId, body, item.accountId),
+        mutationFn: async (body: PatchTransactionRequest) => {
+            const saved = await conflicts.guard({
+                version: versionOfHeader(freshEntries, headerId),
+                action: body.mergeFromHeaderId ? 'merge' : 'save',
+                merge: body.mergeFromHeaderId && body.mergeFromVersion !== undefined
+                    ? { survivorId: body.mergeFromHeaderId, fromVersion: body.mergeFromVersion }
+                    : undefined,
+                send: (v, fromVersion) => saveBankEdit(
+                    ledgerId, headerId, fromVersion === undefined ? body : { ...body, mergeFromVersion: fromVersion },
+                    item.accountId, v),
+                lines: (current) => bankEditLines(body, current, conflictLabels),
+            });
+            return saved;
+        },
         onSuccess: afterSave,
     });
 
@@ -292,6 +329,7 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
                             providerSecurityHint: investmentContext.providerSecurityHint,
                             needsReview,
                             inherited: investmentContext.inherited,
+                            conflict: editorConflict,
                             onSaved: afterSave,
                         }}
                     />
@@ -319,6 +357,7 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
             ) : (
                 loadErrorState
             )}
+            {conflicts.dialog}
         </EditorDialog>
     );
 }

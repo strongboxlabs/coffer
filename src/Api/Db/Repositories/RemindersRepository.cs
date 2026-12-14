@@ -373,6 +373,7 @@ public sealed class RemindersRepository
                     x.r.IsActive,
                     x.r.IsLoanReminder,
                     x.r.Origin),
+                Version = x.r.Version,
                 Template = new SeenFrom(x.h.Id, x.h.OriginatingAccountId),
                 // The source account's currency, which the amount is in; read whether
                 // or not the account is active, as the agenda reads it.
@@ -385,7 +386,7 @@ public sealed class RemindersRepository
             .ConfigureAwait(false);
         var memos = await MemosAsync(rows.Select(r => r.Template), cancellationToken).ConfigureAwait(false);
         var list = rows
-            .Select(r => r.Summary with { Memo = memos.GetValueOrDefault(r.Template.HeaderId), CurrencyCode = r.Currency })
+            .Select(r => r.Summary with { Memo = memos.GetValueOrDefault(r.Template.HeaderId), CurrencyCode = r.Currency, Version = r.Version })
             .ToList();
 
         // Loan reminders show the computed full payment (principal + interest +
@@ -1083,6 +1084,8 @@ public sealed class RemindersRepository
         // typed one arrives.
         occurrence.TransactedAt = null;
         occurrence.CheckNumber = template.CheckNumber;
+        // A NEW header (NewOccurrence, version 1): there is no stored row for an editor to be
+        // stale against, so nothing is checked or bumped here (ADR-0125 D6).
         occurrence.IsPending = false;
         occurrence.IsHidden = false;
         occurrence.IsMergedInto = null;
@@ -1132,8 +1135,15 @@ public sealed class RemindersRepository
 
             // Advance the cursor to the earliest occurrence that is neither fired nor
             // skipped (ADR-0047). An earlier un-acted occurrence keeps it there.
+            var cursorBefore = series.NextDueDate;
             series.NextDueDate = await ComputeNextDueAsync(
                 reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
+            // The cursor is a field the reminder editor loads: a background write that moves
+            // it bumps the series (ADR-0126 D2, rule b), so an editor open since before the
+            // post is refused when it saves. A fire that leaves it where it was (an earlier
+            // un-acted occurrence holds it) changes nothing the editor shows and bumps nothing.
+            // Never checks: the job names no version.
+            if (series.NextDueDate != cursorBefore) series.BumpVersion();
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
             await write.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -1223,7 +1233,8 @@ public sealed class RemindersRepository
     public async Task<FireResult> FireBankAsync(
         Guid ledgerId, Guid reminderId, DateOnly occurrenceDate,
         FireBankReminderRequest request, Guid? createdByUserId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         // Transaction first, with the ledger write lock (migration 275) as its first
         // statement and the slot lock after it, then the checks — the order FireAsync
@@ -1240,6 +1251,8 @@ public sealed class RemindersRepository
             .FirstOrDefaultAsync(r => r.Id == reminderId && r.LedgerId == ledgerId, cancellationToken)
             .ConfigureAwait(false);
         if (series is null) return new FireResult(FireOutcome.NotFound, null);
+        // The series version the occurrence dialog read (ADR-0126), checked under the locks.
+        EntityVersions.RefuseStale(series, expectedVersion);
         if (series.TemplateHeaderId is not { } templateHeaderId)
             return new FireResult(FireOutcome.NotMaterialized, null);
 
@@ -1339,6 +1352,7 @@ public sealed class RemindersRepository
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         series.NextDueDate = await ComputeNextDueAsync(
             reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
+        series.BumpVersion();
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -1360,7 +1374,8 @@ public sealed class RemindersRepository
     public async Task<FireInvestmentResult> FireInvestmentAsync(
         Guid ledgerId, Guid reminderId, DateOnly occurrenceDate,
         CreateInvestmentTransactionRequest request, Guid? createdByUserId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         // Transaction first, with the ledger write lock (migration 275) as its first
         // statement and the slot lock after it, then the checks — the order FireAsync
@@ -1377,6 +1392,8 @@ public sealed class RemindersRepository
             .FirstOrDefaultAsync(r => r.Id == reminderId && r.LedgerId == ledgerId, cancellationToken)
             .ConfigureAwait(false);
         if (series is null) return new FireInvestmentResult(FireOutcome.NotFound, null);
+        // The series version the occurrence dialog read (ADR-0126), checked under the locks.
+        EntityVersions.RefuseStale(series, expectedVersion);
         if (series.TemplateHeaderId is not { } templateHeaderId)
             return new FireInvestmentResult(FireOutcome.NotMaterialized, null);
 
@@ -1442,6 +1459,7 @@ public sealed class RemindersRepository
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         series.NextDueDate = await ComputeNextDueAsync(
             reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
+        series.BumpVersion();
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         // The later transfers whose lots the fired row changed, re-planned in the walk's
@@ -1485,7 +1503,7 @@ public sealed class RemindersRepository
             .Select(x => new
             {
                 x.r.Id, x.r.Rrule, x.r.StartDate, x.r.EndDate, x.r.NextDueDate,
-                x.r.AutoCommitDaysBefore, x.r.IsActive, x.r.IsLoanReminder, x.r.Origin, x.r.SourceAccountId,
+                x.r.AutoCommitDaysBefore, x.r.IsActive, x.r.IsLoanReminder, x.r.Origin, x.r.SourceAccountId, x.r.Version,
                 x.h.Payee, x.h.CheckNumber, x.h.Action, TemplateHeaderId = x.h.Id, x.h.OriginatingAccountId,
             })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -1589,7 +1607,7 @@ public sealed class RemindersRepository
             row.Payee, headerMemo, headerTags, row.CheckNumber, row.Action,
             row.Rrule, row.StartDate, row.EndDate, row.NextDueDate, row.AutoCommitDaysBefore,
             row.IsActive, row.IsLoanReminder, row.Origin, row.SourceAccountId, legs,
-            estimateDto);
+            estimateDto, row.Version);
     }
 
     /// <summary>Tag names in the order the register lists them.</summary>
@@ -1869,7 +1887,8 @@ public sealed class RemindersRepository
     /// entered from an account other than the stored source with <c>SourceImmutable</c>.
     /// </summary>
     public async Task<EditReminderResult> EditBankAsync(
-        Guid ledgerId, Guid reminderId, EditReminderRequest request, CancellationToken cancellationToken = default)
+        Guid ledgerId, Guid reminderId, EditReminderRequest request, CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         // The template's legs and its date recompute the accounts they sit on, so the
         // ledger write lock (migration 275) is the transaction's first statement.
@@ -1879,6 +1898,9 @@ public sealed class RemindersRepository
             .FirstOrDefaultAsync(r => r.Id == reminderId && r.LedgerId == ledgerId, cancellationToken)
             .ConfigureAwait(false);
         if (series is null) return new EditReminderResult(EditOutcome.NotFound, null);
+        // The version the editor loaded (ADR-0126), checked under the lock against the row read
+        // under it: an auto-post since then moved the cursor and bumped it, so this save is refused.
+        EntityVersions.RefuseStale(series, expectedVersion);
         if (series.TemplateHeaderId is not { } templateHeaderId)
             return new EditReminderResult(EditOutcome.NotMaterialized, null);
 
@@ -1971,6 +1993,7 @@ public sealed class RemindersRepository
             series.NextDueDate = await ComputeNextDueAsync(
                 reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
 
+        series.BumpVersion();
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new EditReminderResult(EditOutcome.Ok, null);
@@ -1984,7 +2007,8 @@ public sealed class RemindersRepository
     /// brokerage other than the stored source with <c>SourceImmutable</c>.
     /// </summary>
     public async Task<EditReminderResult> EditInvestmentAsync(
-        Guid ledgerId, Guid reminderId, EditInvestmentReminderRequest request, CancellationToken cancellationToken = default)
+        Guid ledgerId, Guid reminderId, EditInvestmentReminderRequest request, CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         // The ledger write lock (migration 275) is the transaction's first statement,
         // before the reads the edit is checked and built from, as the bank edit takes it.
@@ -1994,6 +2018,7 @@ public sealed class RemindersRepository
             .FirstOrDefaultAsync(r => r.Id == reminderId && r.LedgerId == ledgerId, cancellationToken)
             .ConfigureAwait(false);
         if (series is null) return new EditReminderResult(EditOutcome.NotFound, null);
+        EntityVersions.RefuseStale(series, expectedVersion);
         if (series.TemplateHeaderId is not { } templateHeaderId)
             return new EditReminderResult(EditOutcome.NotMaterialized, null);
 
@@ -2058,6 +2083,7 @@ public sealed class RemindersRepository
             series.NextDueDate = await ComputeNextDueAsync(
                 reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
 
+        series.BumpVersion();
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new EditReminderResult(EditOutcome.Ok, null);
@@ -2068,12 +2094,21 @@ public sealed class RemindersRepository
     /// balance interaction). Mirrors <c>AccountsRepository.SetIsActiveAsync</c>.
     /// </summary>
     public async Task<ActiveOutcome> SetActiveAsync(
-        Guid ledgerId, Guid reminderId, bool active, CancellationToken cancellationToken = default)
+        Guid ledgerId, Guid reminderId, bool active, CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
+        // A user write (ADR-0126): the ledger write lock first, the version after it, one bump
+        // in the same statement as the flag.
+        await using var tx = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        await EntityVersions.RefuseStaleReminderAsync(_db, ledgerId, reminderId, expectedVersion, cancellationToken)
+            .ConfigureAwait(false);
         var n = await _db.RecurringTransactions
             .Where(r => r.Id == reminderId && r.LedgerId == ledgerId)
-            .ExecuteUpdateAsync(s => s.SetProperty(r => r.IsActive, active), cancellationToken)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(r => r.IsActive, active)
+                .SetProperty(r => r.Version, r => r.Version + 1), cancellationToken)
             .ConfigureAwait(false);
+        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return n == 1 ? ActiveOutcome.Ok : ActiveOutcome.NotFound;
     }
 
@@ -2110,9 +2145,12 @@ public sealed class RemindersRepository
     /// </remarks>
     public async Task<UnskipResult> UnskipAsync(
         Guid ledgerId, Guid reminderId, DateOnly occurrenceDate,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken)
+        // The ledger write lock first, then the slot lock, as every fire takes them
+        // (ADR-0126: a skip and an un-skip are user writes and move the series cursor).
+        await using var tx = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
         await LockOccurrenceSlotAsync(reminderId, occurrenceDate, cancellationToken)
             .ConfigureAwait(false);
@@ -2121,6 +2159,7 @@ public sealed class RemindersRepository
             .FirstOrDefaultAsync(r => r.Id == reminderId && r.LedgerId == ledgerId, cancellationToken)
             .ConfigureAwait(false);
         if (series is null) return new UnskipResult(UnskipOutcome.NotFound, null);
+        EntityVersions.RefuseStale(series, expectedVersion);
         if (series.TemplateHeaderId is null) return new UnskipResult(UnskipOutcome.NotMaterialized, null);
 
         var exception = await _db.RecurringOccurrenceExceptions
@@ -2140,6 +2179,7 @@ public sealed class RemindersRepository
         series.NextDueDate = await ComputeNextDueAsync(
                 reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken)
             .ConfigureAwait(false);
+        series.BumpVersion();
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
 
@@ -2154,9 +2194,12 @@ public sealed class RemindersRepository
     /// </summary>
     public async Task<SkipResult> SkipAsync(
         Guid ledgerId, Guid reminderId, DateOnly occurrenceDate, Guid? createdByUserId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        // The ledger write lock first, then the slot lock, as every fire takes them
+        // (ADR-0126: a skip is a user write and moves the series cursor).
+        await using var tx = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
         // Same slot lock the fire path takes, and the reason it exists: this method
         // reads txn_headers then writes an exception row, while FireAsync reads the
@@ -2171,6 +2214,7 @@ public sealed class RemindersRepository
             .FirstOrDefaultAsync(r => r.Id == reminderId && r.LedgerId == ledgerId, cancellationToken)
             .ConfigureAwait(false);
         if (series is null) return new SkipResult(SkipOutcome.NotFound, null);
+        EntityVersions.RefuseStale(series, expectedVersion);
         if (series.TemplateHeaderId is null) return new SkipResult(SkipOutcome.NotMaterialized, null);
 
         var alreadyFired = await _db.TxnHeaders.AsNoTracking()
@@ -2208,6 +2252,7 @@ public sealed class RemindersRepository
 
         series.NextDueDate = await ComputeNextDueAsync(
             reminderId, series.Rrule, series.StartDate, series.EndDate, cancellationToken).ConfigureAwait(false);
+        series.BumpVersion();
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new SkipResult(SkipOutcome.Ok, series.NextDueDate,
@@ -2234,6 +2279,7 @@ public sealed class RemindersRepository
         // A series carries no tax date (ADR-0116): an occurrence takes one only when
         // it is posted, so the template's is always NULL (not entered).
         header.TransactedAt = null;
+        // A NEW template header (version 1), set before it is first saved: nothing to be stale against.
         header.IsPending = false;
         header.IsHidden = false;
         header.IsMergedInto = null;

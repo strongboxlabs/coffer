@@ -82,7 +82,7 @@ interface CategoryRowsProps {
      *  panel is the expensive thing on this screen. */
     detailId: string | null;
     onToggleDetail: (categoryId: string) => void;
-    onSetTarget: (categoryId: string, amount: number | null) => void;
+    onSetTarget: (categoryId: string, amount: number | null, version: number) => void;
     saving?: boolean;
     /** Owner or editor: a target can be set. A viewer reads each row's mark. */
     canEdit: boolean;
@@ -410,7 +410,7 @@ function Numbers({
     row: BudgetCategoryRow;
     currency: string;
     conflict: string | null;
-    onSetTarget: (categoryId: string, amount: number | null) => void;
+    onSetTarget: (categoryId: string, amount: number | null, version: number) => void;
     saving?: boolean;
     canEdit: boolean;
 }) {
@@ -480,12 +480,16 @@ function TargetCell({
     row: BudgetCategoryRow;
     currency: string;
     conflict: string | null;
-    onSetTarget: (categoryId: string, amount: number | null) => void;
+    /** `version` is the cell's, as the field opened on it (0 when it showed no stored cell). */
+    onSetTarget: (categoryId: string, amount: number | null, version: number) => void;
     saving?: boolean;
     /** A viewer reads the mark, in the same typed-or-usual style, and sets nothing. */
     canEdit: boolean;
 }) {
     const [editing, setEditing] = useState(false);
+    // The cell's version when the field opened: what a save names, whatever a refetch
+    // brings in while the person types (ADR-0126).
+    const openedVersion = useRef(0);
     const [draft, setDraft] = useState('');
     const inputRef = useRef<HTMLInputElement | null>(null);
     // Enter or Escape takes the field away with focus on it, and the cell's
@@ -550,7 +554,7 @@ function TargetCell({
             // empty, and only Enter clears it: a blur means the reader left a field
             // they never changed.
             if (trimmed === '') {
-                if (row.target !== null || (unconverted && how === 'enter')) onSetTarget(row.categoryId, null);
+                if (row.target !== null || (unconverted && how === 'enter')) onSetTarget(row.categoryId, null, openedVersion.current);
                 return;
             }
             const parsed = Number(trimmed);
@@ -562,7 +566,7 @@ function TargetCell({
             // never rewritten by a visit.
             const rounded = roundToMinorUnits(parsed, currency);
             if (rounded === row.target) return;
-            onSetTarget(row.categoryId, rounded);
+            onSetTarget(row.categoryId, rounded, openedVersion.current);
         };
         return (
             <MoneyInput
@@ -601,6 +605,7 @@ function TargetCell({
             type="button"
             onClick={() => {
                 setDraft(row.target !== null ? amountText(row.target, currency) : '');
+                openedVersion.current = row.targetVersion ?? 0;
                 setEditing(true);
             }}
             title={unconverted ? `Your target.${typedIn} Press Enter on the empty field to clear it, or type a new one.`

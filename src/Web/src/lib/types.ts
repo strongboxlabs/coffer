@@ -43,6 +43,7 @@ export type {
 } from './types/marketSeries';
 export type {
     AccountSummary,
+    AccountDefaults,
     AccountDetail,
     CreateAccountRequest,
     UpdateAccountRequest,
@@ -115,7 +116,10 @@ export type {
     LedgerEntriesPage,
     SetReconStatusRequest,
     DeleteTransactionResponse,
+    TransactionVersionConflict,
+    BulkVersionConflict,
 } from './types/register';
+export type { EntityVersionConflict, VersionedEntity } from './types/entityVersion';
 export type {
     TransactionPosting,
     TransactionNotesRequest,
@@ -164,10 +168,16 @@ export type { CsvAmountShapeName, CsvMappingShape, CsvDecimalSeparatorName, CsvD
 export type {
     SelectionStatusFilter,
     SelectionRequest,
+    VersionedSelectionRequest,
     SelectionSummary,
     BulkReconStatusResponse,
     BulkDeleteResponse,
     BulkUnhideResponse,
+    BulkApproveResponse,
+    BulkEditField,
+    BulkEditExclusion,
+    BulkEditResponse,
+    BulkEditValue,
     BulkMoveAccountResponse,
 } from './types/selection';
 export type { PayeeSuggestion } from './types/payee';
@@ -208,6 +218,8 @@ export type {
 export type { Schedule } from './types/schedule';
 export type {
     OfxPreviewAccount,
+    OfxPreviewSecurity,
+    OfxSecurityMapping,
     OfxPreviewResponse,
     OfxImportResponse,
     OfxIngestError,

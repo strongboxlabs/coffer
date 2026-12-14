@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 
 using Coffer.Api.Auth;
 using Coffer.Api.Contracts;
+using Coffer.Api.Db;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
 
@@ -144,12 +145,15 @@ public static class SecuritiesEndpoints
         Guid ledgerId,
         Guid securityId,
         PatchSecurityRequest request,
+        HttpResponse response,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         SecuritiesRepository securities,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Securities, request.Version) is { } versionRequired)
+            return versionRequired;
 
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
@@ -157,8 +161,9 @@ public static class SecuritiesEndpoints
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
                 "Ledger not found or not visible to this user.");
 
-        var outcome = await securities.PatchAsync(ledgerId, securityId, request, cancellationToken)
+        var outcome = await securities.PatchAsync(ledgerId, securityId, request, cancellationToken, request.Version)
                                       .ConfigureAwait(false);
+        if (outcome == SecuritiesRepository.PatchResult.Ok) SetVersionHeader(response, request.Version!.Value);
         return outcome switch
         {
             SecuritiesRepository.PatchResult.Ok => Results.NoContent(),
@@ -204,15 +209,20 @@ public static class SecuritiesEndpoints
 
     private static async Task<IResult> ReplaceComponentsAsync(
         Guid ledgerId, Guid securityId, ReplaceSecurityComponentsRequest request,
+        HttpResponse response,
         ICurrentUserAccessor currentUser, LedgersRepository ledgers,
         SecuritiesRepository securities, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Securities, request.Version) is { } versionRequired)
+            return versionRequired;
         var visible = await ledgers.GetVisibleByIdAsync(currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible, "Ledger not found or not visible to this user.");
 
-        var outcome = await securities.ReplaceComponentsAsync(ledgerId, securityId, request.Components, cancellationToken).ConfigureAwait(false);
+        var outcome = await securities.ReplaceComponentsAsync(
+            ledgerId, securityId, request.Components, cancellationToken, request.Version).ConfigureAwait(false);
+        if (outcome == SecuritiesRepository.ComponentsResult.Ok) SetVersionHeader(response, request.Version!.Value);
         return outcome switch
         {
             SecuritiesRepository.ComponentsResult.Ok => Results.NoContent(),
@@ -321,6 +331,7 @@ public static class SecuritiesEndpoints
         Guid ledgerId,
         Guid securityId,
         CreateSecurityPriceRequest request,
+        HttpResponse response,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         SecuritiesRepository securities,
@@ -329,6 +340,8 @@ public static class SecuritiesEndpoints
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Securities, request.Version) is { } versionRequired)
+            return versionRequired;
 
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
@@ -341,10 +354,13 @@ public static class SecuritiesEndpoints
         // earlier; read before the write that can do either.
         var before = await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false);
         var outcome = await securities.AddPriceAsync(
-            ledgerId, securityId, request, cancellationToken).ConfigureAwait(false);
+            ledgerId, securityId, request, cancellationToken, request.Version).ConfigureAwait(false);
         if (outcome.Kind == SecuritiesRepository.AddPriceResult.Ok)
+        {
+            SetVersionHeader(response, request.Version!.Value);
             await backfill.StartIfEarlierAsync(db, ledgerId, currentUser.UserId, before, cancellationToken)
                 .ConfigureAwait(false);
+        }
         return outcome.Kind switch
         {
             SecuritiesRepository.AddPriceResult.Ok =>
@@ -378,6 +394,7 @@ public static class SecuritiesEndpoints
         Guid securityId,
         Guid priceId,
         PatchSecurityPriceRequest request,
+        HttpResponse response,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         SecuritiesRepository securities,
@@ -386,6 +403,8 @@ public static class SecuritiesEndpoints
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Securities, request.Version) is { } versionRequired)
+            return versionRequired;
 
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
@@ -397,10 +416,13 @@ public static class SecuritiesEndpoints
         // its start earlier. A delete only narrows what is needed, so it is no trigger.
         var before = await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false);
         var outcome = await securities.PatchPriceAsync(
-            ledgerId, securityId, priceId, request, cancellationToken).ConfigureAwait(false);
+            ledgerId, securityId, priceId, request, cancellationToken, request.Version).ConfigureAwait(false);
         if (outcome == SecuritiesRepository.PatchPriceResult.Ok)
+        {
+            SetVersionHeader(response, request.Version!.Value);
             await backfill.StartIfEarlierAsync(db, ledgerId, currentUser.UserId, before, cancellationToken)
                 .ConfigureAwait(false);
+        }
         return outcome switch
         {
             SecuritiesRepository.PatchPriceResult.Ok => Results.NoContent(),
@@ -427,11 +449,17 @@ public static class SecuritiesEndpoints
         Guid ledgerId,
         Guid securityId,
         Guid priceId,
+        HttpRequest httpRequest,
+        HttpResponse response,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         SecuritiesRepository securities,
         CancellationToken cancellationToken)
     {
+        // If-Match carries the security's version as read (ADR-0126).
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest, VersionedEntity.Securities);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -439,7 +467,8 @@ public static class SecuritiesEndpoints
                 "Ledger not found or not visible to this user.");
 
         var outcome = await securities.DeletePriceAsync(
-            ledgerId, securityId, priceId, cancellationToken).ConfigureAwait(false);
+            ledgerId, securityId, priceId, cancellationToken, version).ConfigureAwait(false);
+        if (outcome == SecuritiesRepository.DeletePriceResult.Ok) SetVersionHeader(response, version!.Value);
         return outcome switch
         {
             SecuritiesRepository.DeletePriceResult.Ok => Results.NoContent(),
@@ -449,6 +478,13 @@ public static class SecuritiesEndpoints
             _ => Results.Problem("Unknown delete-price result.", statusCode: 500),
         };
     }
+
+    /// <summary>The security's version after a write the version it was sent allowed (ADR-0126):
+    /// one more, since the write bumped once under the lock. Answered in <c>ETag</c> so the
+    /// editor's next request of the chain (the components PUT after the PATCH, the next price)
+    /// sends it.</summary>
+    private static void SetVersionHeader(HttpResponse response, long sentVersion) =>
+        response.Headers.ETag = $"\"{(sentVersion + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}\"";
 
     private static DateOnly? ParseCursor(string? cursor)
     {

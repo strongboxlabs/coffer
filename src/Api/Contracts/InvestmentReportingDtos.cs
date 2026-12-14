@@ -482,6 +482,18 @@ public sealed record ContributionSourceTotals(
 /// two are only comparable across accounts once the spans are known to match.
 /// </para>
 /// <para>
+/// <see cref="TimeWeightedCumulative"/> is the same chain NOT annualized: the
+/// time-weighted growth over the covered span as a fraction (a tenth is +10%; a total
+/// loss is −1). It is null exactly when <see cref="TimeWeightedReturn"/> is, with the
+/// same <see cref="TimeWeightedUnavailableReason"/>, and a figure that needs a missing
+/// exchange rate is null there too (ADR-0114 D9). The two agree by construction:
+/// <see cref="TimeWeightedReturn"/> == (1 + cumulative)^(1 /
+/// <see cref="TimeWeightedCoveredYears"/>) − 1, exact over the unrounded covered time;
+/// <see cref="TimeWeightedCoveredDays"/> is that span rounded to whole days, so a client
+/// checking the identity must use the years field. It has no minimum window: nothing is
+/// extrapolated, so a short range reports its real figure.
+/// </para>
+/// <para>
 /// <see cref="Accounts"/> is present at LEDGER scope and null at account scope:
 /// every brokerage the report covered, with its start and end value on the same
 /// valuation basis, so those two columns sum to the report's own. It is the only
@@ -512,6 +524,7 @@ public sealed record ReturnsResult(
     double? MoneyWeightedReturn,
     string? MoneyWeightedUnavailableReason,
     double? TimeWeightedReturn,
+    double? TimeWeightedCumulative,
     string? TimeWeightedUnavailableReason,
     DateTime? TimeWeightedCoveredFrom,
     DateTime? TimeWeightedCoveredTo,

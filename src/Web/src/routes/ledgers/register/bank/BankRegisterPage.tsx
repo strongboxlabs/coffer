@@ -21,6 +21,7 @@ import type {
     AccountSummary,
     BankRow,
     BulkDeleteResponse,
+    BulkEditField,
     BulkReconStatusResponse,
     CreateTransactionRequest,
     DeleteTransactionResponse,
@@ -39,6 +40,21 @@ import type { TxnRowNewPrefill } from '../../TxnRowEdit';
 import { bankEditSeed } from '../../bank-edit/editSeed';
 import { rowsToDuplicatePrefill } from './duplicatePrefill';
 import { saveBankEdit } from '../../bank-edit/save';
+import {
+    useTransactionConflict,
+    versionedResult,
+    type Guarded,
+    type VersionedEntries,
+} from '../shell/useTransactionConflict';
+import { bankEditLines } from '../shell/transactionConflictLines';
+import {
+    bulkConflictWords,
+    isBulkVersionConflict,
+    versionConflictOf,
+    versionOfHeader,
+    windowVersionOfHeader,
+    withHeaderVersions,
+} from '@/lib/api/transactionVersion';
 import { ReminderEditorDialog } from '../../reminders/ReminderEditorDialog';
 import {
     invalidateRegisterStatusCounts,
@@ -48,6 +64,8 @@ import { RegisterDeleteConfirm } from '../shell/RegisterDeleteConfirm';
 import { useRegisterFocusHome } from '../shell/useRegisterFocusHome';
 import { useRegisterKeyboardNav } from '../shell/useRegisterKeyboardNav';
 import { useRegisterBulkRecovery } from '../shell/useRegisterBulkRecovery';
+import { useRegisterBulkEdit } from '../shell/useRegisterBulkEdit';
+import { BulkEditDialog } from '../shell/BulkEditDialog';
 import { buildAccountPathMap } from '@/lib/accountPath';
 import { CalendarClock, RefreshCw, Upload } from 'lucide-react';
 
@@ -63,6 +81,7 @@ import { RegisterTopBar } from '../shell/RegisterTopBar';
 import { RegisterShell } from '../shell/RegisterShell';
 import { accountReadError } from '../shell/accountReadError';
 import { RegisterScrollSurface } from '../shell/RegisterScrollSurface';
+import { RegisterPositionIndicator } from '../RegisterPositionIndicator';
 import { RegisterScrollTrack } from '../RegisterScrollTrack';
 import { RegisterDateJumpPopover } from '../RegisterDateJumpPopover';
 import { RegisterControlsBar } from '../shell/RegisterControlsBar';
@@ -333,11 +352,44 @@ export function BankRegisterPage() {
         });
     }
 
+    // A write refused for a stale header version (FU-100) opens one dialog for every
+    // single-row write below: save, merge, approve and delete.
+    const conflicts = useTransactionConflict();
+    const conflictLabels = {
+        accountName: (id: string | null) =>
+            id === null ? '' : (accountsQuery.data ?? []).find((a) => a.id === id)?.name ?? '',
+        securityName: () => '',
+    };
+
     const patchMutation = useMutation({
-        // A merge or the PATCH, by the body (bank-edit/save.ts).
-        mutationFn: (args: { headerId: string; body: PatchTransactionRequest }) =>
-            saveBankEdit(ledgerId, args.headerId, args.body, accountId),
-        onSuccess: (savedEntries, args) => {
+        // A merge or the PATCH, by the body (bank-edit/save.ts), at the version the window
+        // shows for the header, and the survivor's for a merge.
+        mutationFn: async (args: { headerId: string; body: PatchTransactionRequest; version?: number | null }) => {
+            // The editor names the version of the row as it OPENED on it: its fields were seeded
+            // from that row, and a window reload since (an import, an external change) must not
+            // lend it a newer one. Without one, the window's now.
+            const version = args.version ?? versionOfHeader(register.entries, args.headerId);
+            const body: PatchTransactionRequest = args.body.mergeFromHeaderId
+                ? {
+                    ...args.body,
+                    mergeFromVersion: args.body.mergeFromVersion
+                        ?? windowVersionOfHeader(register.entries, args.body.mergeFromHeaderId),
+                }
+                : args.body;
+            return versionedResult(await conflicts.guard({
+                version,
+                action: body.mergeFromHeaderId ? 'merge' : 'save',
+                merge: body.mergeFromHeaderId && body.mergeFromVersion !== undefined
+                    ? { survivorId: body.mergeFromHeaderId, fromVersion: body.mergeFromVersion }
+                    : undefined,
+                send: (v, fromVersion) => saveBankEdit(
+                    ledgerId, args.headerId, fromVersion === undefined ? body : { ...body, mergeFromVersion: fromVersion },
+                    accountId, v),
+                lines: (current) => bankEditLines(body, current, conflictLabels),
+            }));
+        },
+        onSuccess: (saved, args) => {
+            const savedEntries = saved.entries;
             queryClient.invalidateQueries({ queryKey: ['payees', ledgerId] });
             // Any save can clear / drop a `needs_review` row: an
             // edit-then-approve (approve: true) clears the flag, and a
@@ -363,6 +415,14 @@ export function BankRegisterPage() {
             queryClient.invalidateQueries({ queryKey: ['merge-candidates', ledgerId] });
             queryClient.invalidateQueries({ queryKey: ['similar-payees', ledgerId] });
 
+            // Use current on a conflict naming the merge's survivor: the merge is dropped,
+            // the survivor shows as it is now in its own slot, and the edited row stays as loaded.
+            if (saved.discarded && saved.survivor === true && saved.headerId !== undefined) {
+                register.replaceHeaderEntries(saved.headerId, saved.entries);
+                invalidateRegisterStatusCounts(queryClient, ledgerId, accountId);
+                return;
+            }
+
             // Always swap the saved header's rows in place for the server's
             // answer: every entry the header has in this account, which can
             // be several (each line of a split seen from its other side is
@@ -380,7 +440,9 @@ export function BankRegisterPage() {
             // position — important after the user spends seconds in
             // an edit and expects to land back where they were.
             const savedHeaderId = args.headerId;
-            const mergedIntoId = args.body.mergeFromHeaderId ?? null;
+            // Use current re-seats the header from the entries the server answered with
+            // the conflict, whatever the edit was: a discarded merge did not merge.
+            const mergedIntoId = saved.discarded ? null : args.body.mergeFromHeaderId ?? null;
             if (mergedIntoId !== null) {
                 // Inverted-merge direction: the editor row
                 // (savedHeaderId) became the loser; the candidate
@@ -436,7 +498,8 @@ export function BankRegisterPage() {
             }
 
             const isBalanceAffecting =
-                args.body.mergeFromHeaderId != null
+                saved.discarded
+                || args.body.mergeFromHeaderId != null
                 || args.body.postings != null
                 || args.body.postedAt != null;
             if (isBalanceAffecting) {
@@ -523,10 +586,23 @@ export function BankRegisterPage() {
     // Returns the freshly-resolved register entries when account-scoped, which
     // this mutation ignores: the optimistic patch already fired in onMutate,
     // on every row of the header.
-    const approveMutation = useMutation<RegisterEntry[], ApiError, { headerId: string }>({
-        mutationFn: (args) => approveTransaction(ledgerId, args.headerId, accountId),
+    const approveMutation = useMutation<VersionedEntries, ApiError, { headerId: string }>({
+        mutationFn: async (args) => {
+            return versionedResult(await conflicts.guard({
+                version: versionOfHeader(register.entries, args.headerId),
+                action: 'approve',
+                send: (v) => approveTransaction(ledgerId, args.headerId, accountId, v),
+            }));
+        },
         onMutate: (args) => patchHeaderNeedsReview(args.headerId, false),
-        onSuccess: () => {
+        onError: (err, args) => {
+            // A refused approve (Cancel on the conflict dialog included) left the row as
+            // it was: put its review flag back, which onMutate cleared ahead of the answer.
+            if (versionConflictOf(err) !== undefined) patchHeaderNeedsReview(args.headerId, true);
+        },
+        onSuccess: (saved, args) => {
+            // Use current: the row is re-seated from the transaction as it is now.
+            if (saved.discarded) register.replaceHeaderEntries(args.headerId, saved.entries);
             // Approve clears the row's `needs_review`. Invalidate the
             // per-ledger accounts query so the sidebar's green review-
             // dot (sourced from `needsReviewCount`) resets live when
@@ -589,14 +665,28 @@ export function BankRegisterPage() {
     // on screen. It reads as a click that did not register, so the user clicks
     // again. The error is shown instead, as the investment register shows it.
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    // A bulk delete the server refused whole because selected rows changed (FU-100).
+    const [staleSelection, setStaleSelection] = useState<string | null>(null);
 
     const deleteMutation = useMutation<
-        DeleteTransactionResponse,
+        Guarded<DeleteTransactionResponse>,
         ApiError,
         BankRow
     >({
-        mutationFn: (target) => deleteTransaction(ledgerId, target.headerId),
-        onSuccess: (_response, target) => {
+        mutationFn: (target) =>
+            conflicts.guard({
+                // The row the confirm was opened on, with the version it showed.
+                version: target.version,
+                action: 'delete',
+                send: (v) => deleteTransaction(ledgerId, target.headerId, v),
+            }),
+        onSuccess: (guarded, target) => {
+            // Use current: nothing was deleted; the row is re-seated from the transaction
+            // as it is now (or leaves, when it is gone already).
+            if (guarded.discarded) {
+                register.replaceHeaderEntries(target.headerId, guarded.entries);
+                return;
+            }
             // In-place delete: drop the row from the loaded window,
             // then refresh balance + net-amount on every remaining
             // entry (the server's recompute has already shifted
@@ -615,6 +705,8 @@ export function BankRegisterPage() {
             });
         },
         onError: (err) => {
+            // Cancel on the conflict dialog already said what happened.
+            if (versionConflictOf(err) !== undefined) return;
             setDeleteError(err.detail || err.message || 'Delete failed.');
         },
     });
@@ -668,7 +760,7 @@ export function BankRegisterPage() {
     // updated balance rows surface for every remaining row.
     const bulkDeleteMutation = useMutation<BulkDeleteResponse, ApiError, void>({
         mutationFn: () =>
-            bulkDeleteTransactions(ledgerId, selection.selection),
+            bulkDeleteTransactions(ledgerId, withHeaderVersions(selection.selection, register.entries)),
         onSuccess: () => {
             selection.clear();
             register.refresh();
@@ -683,6 +775,14 @@ export function BankRegisterPage() {
             });
         },
         onError: (err) => {
+            // Rows changed since the window loaded: nothing was deleted. Say so and
+            // reload the window, so the reader can select again.
+            if (isBulkVersionConflict(err)) {
+                setStaleSelection(bulkConflictWords(err));
+                selection.clear();
+                register.refresh();
+                return;
+            }
             setDeleteError(err.detail || err.message || 'Delete failed.');
         },
     });
@@ -736,6 +836,15 @@ export function BankRegisterPage() {
         accountId,
         selection,
         onRefresh: () => register.refresh(),
+        entries: register.entries,
+    });
+    // Bulk edits (FU-027): Payee, Memo, Date, Category and Tags on the selection.
+    const bulkEdit = useRegisterBulkEdit({
+        ledgerId,
+        accountId,
+        selection,
+        onRefresh: () => register.refresh(),
+        entries: register.entries,
     });
 
     const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(
@@ -908,8 +1017,8 @@ export function BankRegisterPage() {
                         accounts={accountsQuery.data ?? []}
                         accountPaths={accountPaths}
                         currentAccountId={accountId}
-                        onPatch={(headerId, body) =>
-                            patchMutation.mutateAsync({ headerId, body })
+                        onPatch={(headerId, body, version) =>
+                            patchMutation.mutateAsync({ headerId, body, version }).then((saved) => saved.entries)
                         }
                         isPatching={patchMutation.isPending}
                         onCreate={(body) => createMutation.mutateAsync(body)}
@@ -926,7 +1035,10 @@ export function BankRegisterPage() {
                         isBulkDeleting={bulkDeleteMutation.isPending}
                         onBulkUnhide={recovery.onBulkUnhide}
                         bulkUnhidePending={recovery.bulkUnhidePending}
+                        onBulkApprove={recovery.onBulkApprove}
+                        bulkApprovePending={recovery.bulkApprovePending}
                         onOpenMoveDialog={recovery.openMoveDialog}
+                        onOpenBulkEdit={bulkEdit.open}
                         onShowOtherSide={(counterpartyAccountId, headerId) => {
                             // Navigate to the counterparty account's
                             // register with ?focus=<headerId> so the
@@ -946,6 +1058,7 @@ export function BankRegisterPage() {
                             } as unknown as Parameters<typeof navigate>[0]);
                         }}
                         indexBuckets={indexBuckets}
+                        windowPosition={register.position}
                         currentYearMonth={currentYearMonth}
                         onSeekBucket={seekToBucket}
                         filter={filter}
@@ -977,6 +1090,18 @@ export function BankRegisterPage() {
                 onConfirm={recovery.onMoveConfirm}
                 onCancel={recovery.closeMoveDialog}
             />
+            <BulkEditDialog
+                ledgerId={ledgerId}
+                field={bulkEdit.field}
+                accounts={accountsQuery.data ?? []}
+                count={selection.summary?.count ?? 0}
+                allMode={selection.selection.kind === 'all'}
+                pending={bulkEdit.pending}
+                error={bulkEdit.error}
+                result={bulkEdit.result}
+                onApply={bulkEdit.apply}
+                onCancel={bulkEdit.close}
+            />
             {deleteError !== null ? (
                 <ConfirmDialog
                     open
@@ -988,6 +1113,18 @@ export function BankRegisterPage() {
                     onCancel={() => setDeleteError(null)}
                 />
             ) : null}
+            {(staleSelection ?? recovery.staleSelection) !== null ? (
+                <ConfirmDialog
+                    open
+                    title="The selection is out of date"
+                    body={staleSelection ?? recovery.staleSelection}
+                    confirmLabel="OK"
+                    variant="neutral"
+                    onConfirm={() => { setStaleSelection(null); recovery.dismissStale(); }}
+                    onCancel={() => { setStaleSelection(null); recovery.dismissStale(); }}
+                />
+            ) : null}
+            {conflicts.dialog}
         </MainArea>
     );
 }
@@ -1082,7 +1219,9 @@ interface RegisterTableProps {
      *  promise so the edit row can exit edit mode only after the
      *  server confirms (or surface errors on failure). Resolves to every
      *  entry the saved header has in this register, in register order. */
-    onPatch: (headerId: string, body: PatchTransactionRequest) => Promise<RegisterEntry[]>;
+    onPatch: (
+        headerId: string, body: PatchTransactionRequest, openedVersion: number | null,
+    ) => Promise<RegisterEntry[]>;
     /** True while a save is in flight — disables Save and the input
      *  cells in the edit row so a rapid second commit doesn't race
      *  the first. */
@@ -1105,7 +1244,7 @@ interface RegisterTableProps {
      *  out of the delete affordance upstream, so this always hits
      *  the bank delete endpoint. Returns the server's chosen kind
      *  (hard-deleted vs soft-hidden) for toast copy. */
-    onDelete: (target: BankRow) => Promise<DeleteTransactionResponse>;
+    onDelete: (target: BankRow) => Promise<unknown>;
     /** Navigate to the counterparty account's register, optionally
      *  with `?focus=<headerId>` so the receiving page scrolls to and
      *  focuses that row on load. */
@@ -1126,8 +1265,12 @@ interface RegisterTableProps {
     /** ADR-0072 D2: bulk-unhide the (hidden) selection. */
     onBulkUnhide: () => void;
     bulkUnhidePending: boolean;
+    onBulkApprove: () => void;
+    bulkApprovePending: boolean;
     /** ADR-0072 D3: open the move-to-account dialog for the selection. */
     onOpenMoveDialog: () => void;
+    /** FU-027: open the bulk edit dialog for one field. */
+    onOpenBulkEdit: (field: BulkEditField) => void;
     /** Slice 2c: clear the bank-feed `needs_review` flag on one
      *  row. Caller wires this to the approve mutation
      *  (PATCH /transactions/{id} with `approve: true` per slice
@@ -1139,6 +1282,9 @@ interface RegisterTableProps {
      *  most-recent first. Empty array → track + popover both
      *  self-hide. */
     indexBuckets: readonly import('@/lib/types/register').IndexBucketDto[];
+    /** Where the loaded window sits in the whole register, for the position
+     *  indicator a non-date sort shows (FU-026). */
+    windowPosition: import('@/lib/useWindowedRegister').RegisterWindowPosition | null;
     /** `yyyy-MM` of the topmost loaded entry — drives the
      *  scroll-track's active-bucket highlight + the "you are here"
      *  pill. Null when no entries are loaded. */
@@ -1198,9 +1344,13 @@ function RegisterTable({
     isBulkDeleting,
     onBulkUnhide,
     bulkUnhidePending,
+    onBulkApprove,
+    bulkApprovePending,
     onOpenMoveDialog,
+    onOpenBulkEdit,
     onApprove,
     indexBuckets,
+    windowPosition,
     currentYearMonth,
     onSeekBucket,
     canEdit,
@@ -1237,6 +1387,8 @@ function RegisterTable({
     // shows ALL editable fields at once with Save / Cancel, not per-cell
     // commit-on-blur.
     const [editingHeaderId, setEditingHeaderId] = useState<string | null>(null);
+    // The version of the row being edited as the editor opened on it (FU-100, ADR-0126).
+    const [editOpenedVersion, setEditOpenedVersion] = useState<number | null>(null);
     // Whether a new-transaction row is being composed. Mutually
     // exclusive with editingHeaderId — entering one cancels the
     // other.
@@ -1366,6 +1518,9 @@ function RegisterTable({
          *  Duplicate can clone the whole split (every posting), not just
          *  the canonical leg. */
         splitLegs?: readonly BankRow[];
+        /** True when opened on one expanded line of a split this account
+         *  owns: the menu offers only Show other side. */
+        splitLine?: boolean;
     } | null>(null);
     const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
@@ -1527,6 +1682,14 @@ function RegisterTable({
 
 
     function startEdit(headerId: string) {
+        // The edited header's version as the window shows it now, which is what the editor
+        // is seeded from: the save names it, whatever a later window reload brings in.
+        const opened = displayRows.find((r) => rowHasHeader(r, headerId));
+        setEditOpenedVersion(
+            opened === undefined ? null
+                : opened.kind === 'txn' ? opened.txn.version
+                : opened.kind === 'split-parent' ? opened.legs[0]!.version
+                : opened.leg.version);
         setEditingHeaderId(headerId);
         setIsCreatingNew(false);
         setSaveError(null);
@@ -1550,7 +1713,7 @@ function RegisterTable({
     // editor's Save from under the pointer (ADR-0023 §L).
     async function saveEdit(headerId: string, body: PatchTransactionRequest) {
         try {
-            const savedEntries = await onPatch(headerId, body);
+            const savedEntries = await onPatch(headerId, body, editOpenedVersion);
             setSaveError(null);
             setEditingHeaderId(null);
             // Move the keyboard cursor onto the saved row's NEW
@@ -1843,9 +2006,9 @@ function RegisterTable({
                     systemCategoryIds={systemIds}
                     currency={currency}
                     today={today}
-                    // Leg rows are non-interactive except focus-on-click;
-                    // selection / status / edit / context-menu belong to
-                    // the group, not the leg.
+                    // Leg rows take focus-on-click and a right-click menu of
+                    // one item, Show other side; selection / status / edit
+                    // belong to the group, not the leg.
                     selected={false}
                     onToggleSelected={() => {}}
                     status={row.leg.status}
@@ -1854,6 +2017,10 @@ function RegisterTable({
                     onCycleReconStatus={() => {}}
                     focused={focusedRowId === row.leg.id}
                     onFocus={() => setFocusedRowId(row.leg.id)}
+                    onContextMenu={(anchor) =>
+                        setContextMenu({ anchor, target: row.leg, splitLine: true })
+                    }
+                    title="Right-click to show the other side"
                 />
             );
         }
@@ -2040,6 +2207,9 @@ function RegisterTable({
                         onSeek={onSeekBucket}
                     />
                 ) : null}
+                positionIndicator={sort.column !== 'date' ? (
+                    <RegisterPositionIndicator position={windowPosition} />
+                ) : null}
             >
                 {/* virtuoso owns row positioning + measurement;
                     customScrollParent wires it to the surface
@@ -2089,6 +2259,11 @@ function RegisterTable({
                 onRequestBulkDelete={() => setPendingDelete({ kind: 'bulk' })}
                 onClearSelection={() => selection.clear()}
                 statusFilter={statusFilter}
+                onBulkApprove={onBulkApprove}
+                bulkApprovePending={bulkApprovePending}
+                approveDisabled={selectionHasReadOnly}
+                approveDisabledTitle="Selection includes rows whose canonical owner is elsewhere (investment header, or split counter-side). Approve those from the source register."
+                allMode={selection.selection.kind === 'all'}
                 onBulkUnhide={onBulkUnhide}
                 bulkUnhidePending={bulkUnhidePending}
                 unhideDisabled={selectionHasReadOnly}
@@ -2096,6 +2271,12 @@ function RegisterTable({
                 onOpenMoveDialog={onOpenMoveDialog}
                 moveDisabled={moveDisabled}
                 moveIsCategory={isCategory}
+                bulkEdit={{
+                    onOpen: onOpenBulkEdit,
+                    includeCategory: !isCategory,
+                    disabled: selectionHasReadOnly,
+                    disabledTitle: 'Selection includes rows whose canonical owner is elsewhere (investment header, or split counter-side). Edit those from the source register.',
+                }}
                 moveDisabledTitle="Selection includes an investment transaction. Moving its leg off the brokerage would leave the holdings behind — recategorise it from the category's register instead."
             />
         </RegisterShell>
@@ -2153,6 +2334,7 @@ function RegisterTable({
                     onShowRawData: setRawDataTarget,
                 }, {
                     originatingSplit: contextMenu.originatingSplit,
+                    splitLine: contextMenu.splitLine,
                     noAuthoring: isCategory,
                 }), canEdit)}
                 onClose={closeContextMenu}

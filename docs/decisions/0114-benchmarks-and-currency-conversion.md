@@ -780,9 +780,11 @@ an advisory (below). An IMMUTABLE SQL minor-units function is generated from the
 data file and pinned to it by a guard test. For a stored account or ledger code that
 would now be refused for any reason (not an ISO 4217 currency with an exponent, an
 "N.A." entry, or CLF or UYW), it returns 2, so such a code keeps working at 2 places in
-SQL as in the API. Only `recompute_holdings_cost_basis` (as last defined in migration
-275) and `realized_gains_walk` (migration 217) use it, and they change in the same
-migration with the same rounding as the API.
+SQL as in the API. Migration 301 re-issues `recompute_holdings_cost_basis` (from migration 275's
+body) and `realized_gains_walk` (from 217's) to call it with the same rounding as the
+API. Migration 314 adds the trade-price rule's functions (`fn_trade_day_executions`,
+`fn_trade_price_check`, `fn_last_trade_price`) as further users and grants it to
+coffer_service.
 
 `budget_targets` gets no per-currency CHECK (settled by Claude, 2026-11-16). Stored
 amounts that do not fit are kept (below), and D12 stamps existing 2-place targets with a
@@ -1038,9 +1040,8 @@ as the rounded note gives the bank's figure on every side (settled by Claude,
 2026-11-17). The note is read from the row's held figure
 (`review_cleared_amount`, above) while the row needs review, so a row accepted since
 shows none, and a later rounding of the row's own figure shows the rounded note again.
-The wording is proposed and awaits the owner's approval. The editor's split layout has no
-Amount field; where it shows the note is not yet decided, and until then a split shows it
-in the widget only.
+The wording shipped as written. The editor's split layout has no
+Amount field, so a split shows the note in the widget only.
 
 **A CSV layout names its decimal separator.** Each CSV layout gets a decimal-separator
 setting, point or comma. It is guessed from the sample only when a layout is first made,

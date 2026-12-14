@@ -2,6 +2,8 @@
 
 Status: Accepted — amended by [ADR-0094](0094-restore-is-ui-only-and-the-kek-has-no-env-channel.md): the installer no
 longer asks "restoring a backup?" and no longer writes a master key into `.env`; amended by
+[ADR-0092](0092-kek-lifecycle-in-the-ui.md): the installer generates only the database role
+passwords, into `./secrets/`, and the API mints the master key on first boot; amended by
 [ADR-0110](0110-upgrade-from-the-app.md): `install.sh` is a callable contract, and a private
 fork's tokens may be held on the host.
 Date: 2026-07-10
@@ -117,7 +119,7 @@ ad-hoc remote use without a domain.
 
 **MCP (ADR-0063).** The domain path also offers to enable the MCP server and
 takes its origin (default `https://mcp.<domain>`), written to `.env` as
-`COFFER_MCP_ENABLED` + `COFFER_WEB_ORIGIN_1`. The origin is wired to
+`COFFER_MCP_ENABLED` + `COFFER_MCP_URL` (an older install's `COFFER_WEB_ORIGIN_1` is still read as a fallback; `COFFER_WEB_URL` is written too). The origin is wired to
 `Api:Fido2:Origins__1` (compose) so the MCP OAuth sign-in — which runs on that
 host — is an allowed WebAuthn origin; without it, sign-in on an MCP subdomain
 fails with an origin mismatch even though `RpId` (the parent domain) already
@@ -127,7 +129,7 @@ leaves it open.
 
 ### D3 — Local secret generation + wipe option
 
-Secrets are generated on the host (`openssl`): the master KEK
+Secrets are generated on the host (`openssl`). *(Amended by ADR-0092 D1, ADR-0092 D3 and ADR-0094 D3: the installer now generates only the three DB role passwords, into `./secrets/`; `.env` holds no master key, the API mints it on first boot and the setup ceremony shows it.)* Originally: the master KEK
 (`rand -base64 32`) and the DB passwords (`rand -hex 24` — hex can't contain the
 `$svc$`/`$app$` dollar-quote tags `db/init` forbids). `.env` is written `chmod
 600` with a loud "back up `COFFER_MASTER_KEK_BASE64`" warning. Re-running detects
@@ -135,7 +137,7 @@ an existing install and offers **upgrade in place** or **wipe & reinstall**
 (`down -v` + typed `wipe` confirm). Image tag defaults to `latest`
 (`COFFER_IMAGE_TAG`).
 
-**Restore branch.** A fresh install mints a random KEK, but restoring another
+**Restore branch.** *(Superseded by ADR-0094 D3: the installer asks nothing about restore and writes no key; the restore form takes the source key and checks it against the archive's KEK fingerprint, ADR-0092 D4.)* A fresh install mints a random KEK, but restoring another
 install's data needs THAT install's KEK (a fresh one can't decrypt it, ADR-0014)
 — otherwise a manual `.env` key-swap after install. So the config step asks
 "restoring a backup?"; if yes it takes the existing `COFFER_MASTER_KEK_BASE64`

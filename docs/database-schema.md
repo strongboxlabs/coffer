@@ -3,7 +3,7 @@
 Column-level reference for the Coffer PostgreSQL schema. Mirrors the SQL in [db/migrations/](../db/migrations/). When the SQL and this document disagree, fix whichever is wrong — never let them drift.
 
 Conventions:
-- All `id` columns are `UUID` with `DEFAULT gen_random_uuid()` (built-in on PG13+).
+- All `id` columns are `UUID` with `DEFAULT gen_random_uuid()` (built-in on PG13+), except the single-row tables (`drive_sync`, `backup_settings`, `oidc_server_keys`, `upgrade_repo_token`), whose `id` is a `SMALLINT` fixed at 1.
 - All `_at` columns are `TIMESTAMPTZ`.
 - Money is `NUMERIC(19, 4)` (`budget_targets.amount` and the six `realized_gains` money columns are `NUMERIC(20, 3)`, widened from `NUMERIC(19, 2)` by migration 301, so 17 integer digits remain). Every money figure is held at its own currency's ISO 4217 minor units, 0, 2 or 3 places, not at 2 places for every currency ([ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md) D15). The places come from one checked-in ISO 4217 data file, compiled into the API and the SPA, with a test that flags drift between them. An IMMUTABLE SQL minor-units function is generated from the same file and pinned to it by a guard test (settled by Claude, 2026-11-16). For a stored account or ledger code that would now be refused for any reason (not an ISO 4217 currency with an exponent, an ISO "N.A." entry, or the 4-place fund units `CLF` and `UYW`), the function returns 2, so such a code keeps working at 2 places in SQL as in the API ([ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md) D15, settled by Claude, 2026-11-16). A leg's `amount` is CHECKed to at most 3 places whatever its currency (the same migration replaces migration 159's 2-place CHECK); the exact rule per currency is enforced in the API (see `txn_legs.amount`). Share quantities and unit prices are `NUMERIC(25, 12)` (migrations 043 and 050). Prices, share quantities and exchange rates are not money and do not follow a currency's minor units.
 - Enum-style fields are `TEXT` with a `CHECK` constraint listing allowed values (cheaper to evolve than Postgres ENUMs).
@@ -12,6 +12,8 @@ Conventions:
 ---
 
 ## Entity-relationship diagram
+
+The diagram shows structural and key columns only; the per-table sections under **Tables** are the authoritative full column list.
 
 ```mermaid
 erDiagram
@@ -132,7 +134,10 @@ erDiagram
         bool is_trade_commission
         text tax_status
         bool counts_in_net_worth
+        uuid default_dividend_category_id FK
+        uuid default_fee_category_id FK
         timestamptz created_at
+        bigint version
     }
 
     account_external_ids {
@@ -195,6 +200,7 @@ erDiagram
         text name
         text color
         timestamptz created_at
+        bigint version
     }
 
     %% ---- Transactions (events + postings + overlays) ----
@@ -224,6 +230,7 @@ erDiagram
         uuid ledger_operation_id FK
         uuid originating_account_id FK
         timestamptz created_at
+        bigint version
     }
 
     txn_legs {
@@ -251,6 +258,8 @@ erDiagram
         bool notes_tags_inherited
         text notes_header_memo
         bool notes_header_in_play
+        timestamptz carried_acquired_at
+        numeric carried_unit_cost
     }
 
     txn_header_account_balances {
@@ -321,6 +330,7 @@ erDiagram
         bool quote_symbol_public
         timestamptz quote_currency_confirmed_at
         timestamptz created_at
+        bigint version
     }
 
     holdings {
@@ -509,7 +519,9 @@ erDiagram
         jsonb source_payload
         int auto_commit_days_before
         uuid template_header_id FK
+        int estimate_sample_count
         timestamptz created_at
+        bigint version
     }
 
     recurring_occurrence_exceptions {
@@ -551,21 +563,26 @@ erDiagram
         uuid ledger_id PK,FK
         text job_type PK
         bool enabled
-        int hour_local
-        int minute_local
+        smallint hour_local
+        smallint minute_local
         text timezone
         uuid configured_by_user_id FK
         timestamptz last_run_at
         timestamptz next_run_at
         timestamptz created_at
         timestamptz updated_at
+        int consecutive_failures
+        text last_error
+        timestamptz last_failure_at
+        text disabled_reason
+        timestamptz last_success_at
     }
 
     global_scheduled_jobs {
         text job_type PK
         bool enabled
-        int hour_local
-        int minute_local
+        smallint hour_local
+        smallint minute_local
         text timezone
         bytea passphrase_ciphertext
         uuid configured_by_user_id FK
@@ -573,6 +590,11 @@ erDiagram
         timestamptz next_run_at
         timestamptz created_at
         timestamptz updated_at
+        int consecutive_failures
+        text last_error
+        timestamptz last_failure_at
+        text disabled_reason
+        timestamptz last_success_at
     }
 
     %% ---- MCP (connected apps) ----
@@ -610,7 +632,7 @@ erDiagram
 
     %% ---- Backups / Drive / system settings / snapshots ----
     drive_sync {
-        int id PK
+        smallint id PK
         bool enabled
         bytea oauth_ciphertext
         text folder_id
@@ -619,6 +641,7 @@ erDiagram
         text connected_email
         timestamptz last_sync_at
         text last_sync_status
+        text last_sync_error
         uuid configured_by_user_id FK
         timestamptz created_at
         timestamptz updated_at
@@ -631,17 +654,17 @@ erDiagram
     }
 
     oidc_server_keys {
-        int id PK
+        smallint id PK
         bytea signing_key_ciphertext
         bytea encryption_key_ciphertext
         timestamptz created_at
     }
 
     backup_settings {
-        int id PK
-        int retention_daily
-        int retention_weekly
-        int retention_monthly
+        smallint id PK
+        smallint retention_daily
+        smallint retention_weekly
+        smallint retention_monthly
         uuid configured_by_user_id FK
         timestamptz updated_at
     }
@@ -679,11 +702,12 @@ erDiagram
         jsonb content_json
         int content_size_uncompressed
         timestamptz created_at
+        text ledger_digest
     }
 
     %% ==== Relationships ====
     %% Identity / auth / access
-    users ||--o| ledgers : "last opened"
+    ledgers |o--o{ users : "last opened"
     users ||--o{ webauthn_credentials : "registers"
     users ||--o{ recovery_codes : "has"
     users ||--o{ auth_sessions : "logs in via"
@@ -810,18 +834,22 @@ erDiagram
     ledgers ||--o{ ledger_events : "raised in"
     ledgers ||--o| ledger_consistency_state : "last checked"
     ledgers ||--o{ ledger_notification_subscribers : "notified for"
-    users ||--o{ ledger_notification_subscribers : "subscribed by"
-    users ||--o{ notification_subscribers : "subscribed by"
     users ||--o{ admin_audit_events : "acted by"
 
     %% Which import wrote a row, so an import can be undone (mig 221).
     ledger_operations ||--o{ txn_headers : "wrote"
 ```
 
-> **`system_events` and `__schema_migrations` are deliberately absent.** Neither
-> carries a `ledger_id` or a `user_id` — `system_events` is deployment-scoped by
-> design (ADR-0096 D3) and has no foreign key to draw — so they have sections under
-> **Tables** but no entity here.
+> **The diagram is partial.** It shows structural and key columns only (the per-table
+> sections under **Tables** are the authoritative column list), and not every table has
+> an entity block: `budget_targets`, `feed_csv_mappings`, `ledger_events`,
+> `ledger_consistency_state`, `ledger_notification_subscribers`, `admin_audit_events`
+> and `ledger_snapshot_parts` appear only as relationship lines, and
+> `in_kind_conversions`, `in_kind_conversion_originals`, `system_events`,
+> `notification_subscribers` and `__schema_migrations` do not appear at all.
+> `system_events` and `notification_subscribers` carry no `ledger_id` or `user_id` —
+> they are deployment-scoped by design (ADR-0096 D1) and have no foreign key to draw.
+> All of them have sections under **Tables**.
 
 
 
@@ -926,7 +954,7 @@ Server-side state for in-flight WebAuthn ceremonies (per ADR-0013). Rows live ~6
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | `id` | `UUID` | PK | |
-| `flow` | `TEXT` | NOT NULL CHECK in (`setup`, `login`, `register`, `invite`, `masterkey-reveal`, `backup-passphrase-reveal`, and nine `step-up:<action>` flows: `passkey-add`, `passkey-delete`, `recovery-codes`, `mcp-token`, `grant-admin`, `restore`, `backup-passphrase`, `backup-delete`, `mcp-writes`) | The ceremony shape this challenge was issued for. The `step-up:*` flows (migration 248, ADR-0105 D1) are one per guarded action, so a tap approves exactly the action it was minted for; they are listed in the CHECK, not matched by prefix, so a new guarded action is a deliberate widening. The `/complete` consumer must request the same flow it was issued for; mismatched flows fail the lookup. `register` (migration 140) is the add-a-passkey ceremony for an already-authenticated user, distinct from `setup` (which also creates the user). `invite` (migration 176, ADR-0083 slice B) is the invite-redeem ceremony — a scoped, repeatable clone of the first-user `setup` ceremony that `InvitesEndpoints` runs when a recipient redeems an invite link. |
+| `flow` | `TEXT` | NOT NULL CHECK in (`setup`, `login`, `register`, `invite`, `masterkey-reveal`, `backup-passphrase-reveal`, and ten `step-up:<action>` flows: `passkey-add`, `passkey-delete`, `recovery-codes`, `mcp-token`, `grant-admin`, `restore`, `backup-passphrase`, `backup-delete`, `mcp-writes`, `upgrade`) | The ceremony shape this challenge was issued for. The `step-up:*` flows (migration 248, ADR-0105 D1; `step-up:upgrade` added in migration 270, ADR-0110) are one per guarded action, so a tap approves exactly the action it was minted for; they are listed in the CHECK, not matched by prefix, so a new guarded action is a deliberate widening. The `/complete` consumer must request the same flow it was issued for; mismatched flows fail the lookup. `register` (migration 140) is the add-a-passkey ceremony for an already-authenticated user, distinct from `setup` (which also creates the user). `invite` (migration 176, ADR-0083 slice B) is the invite-redeem ceremony — a scoped, repeatable clone of the first-user `setup` ceremony that `InvitesEndpoints` runs when a recipient redeems an invite link. |
 | `user_id` | `UUID` | FK → `users(id)` ON DELETE CASCADE | NULL during the bootstrap setup flow (the user row doesn't exist yet — it's created at /complete in the same transaction as the credential). For login, the resolved user. |
 | `options_json` | `TEXT` | NOT NULL | Fido2NetLib's `CredentialCreateOptions` / `AssertionOptions` JSON serialisation. The challenge bytes live inside. |
 | `metadata_json` | `TEXT` | | Per-flow scratch: setup stores the proposed username + display name + the predetermined user_id here so `/complete` can build the user row; login leaves it NULL. |
@@ -958,7 +986,7 @@ Per-user permissions on each ledger. Composite PK `(user_id, ledger_id)`.
 
 The ≥1-owner-per-ledger invariant is enforced in **API code**, not a DB trigger. The original constraint trigger (`trg_user_ledger_grants_owner_present` + `fn_validate_ledger_has_owner()`) was **dropped in migration 087** (ADR-0032, triggers-as-last-resort): any endpoint that revokes or downgrades a grant does its own owner-count check and returns a typed 422 rather than letting a Postgres exception surface as a 500. Direct-SQL ownership re-assignment remains the operator's responsibility.
 
-`user_visible_ledgers` is a view over this table joined to `ledgers` — used by the login-time picker, the auto-open validation, and as a building block for the Phase 3 RLS policies.
+[`user_visible_ledgers`](#user_visible_ledgers) is a view over this table joined to `ledgers` — used by the login-time picker, the auto-open validation, and as a building block for the Phase 3 RLS policies.
 
 ### `invites`
 
@@ -1009,7 +1037,10 @@ Both real accounts (bank, credit_card, investment, asset, liability, loan) **and
 | `tax_status` | `TEXT` | CHECK in (NULL, `taxable`, `tax_deferred`, `tax_free`, `other`) | ADR-0066 (migration 149). The account's tax treatment, orthogonal to `account_type` (a brokerage and a Roth IRA are both `investment`). Importer seeds a best-guess from the source account name/type; Coffer owns it thereafter (import-once). Distinguishes 1099-B-relevant taxable accounts from tax-deferred/tax-free for reporting: since [ADR-0118](decisions/0118-investment-balance-and-loan-reports.md) D8 each realized gain counts under its brokerage's tax status (the brokerage whose `holdings_account_id` names the sibling the gain is recorded on), NULL reading as "Not set", never as taxable. |
 | `counts_in_net_worth` | `BOOLEAN` | NOT NULL DEFAULT `true` | Migration 308, [ADR-0118](decisions/0118-investment-balance-and-loan-reports.md) D6 (FU-113's setting, "Count in net worth" in the account editor). False leaves the account out of net worth: the Overview's net worth, assets and liabilities, every net worth history point, the Net worth report and the balances report's net worth, and MCP `net_worth` and `net_worth_history`. Its register, the sidebar's type and folder subtotals, Cash ahead and the Overview's investments value keep it. A net worth total picks its accounts only through `NetWorthScope.NetWorthAccounts` or `NetWorthScope.Counted`; every reader of the column is one of the places `NetWorthReaderCatalogTests` lists. Inert on a category and on a holdings sibling, whose value folds into its brokerage. Every existing account got `true`; the Moneydance importer does not read Moneydance's own flag. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
+| `default_dividend_category_id` | `UUID` | NULL; composite FK `fk_accounts_default_dividend_category (default_dividend_category_id, ledger_id)` → `accounts(id, ledger_id)` `ON DELETE SET NULL (default_dividend_category_id)`, `DEFERRABLE INITIALLY DEFERRED` (a snapshot restore inserts accounts in chunks); CHECK `ck_accounts_default_categories_investment_only`: both defaults NULL or `account_type = 'investment'` | Migration 315, [ADR-0123](decisions/0123-bulk-approve-and-account-default-categories.md) D5 (FU-055). The category a new dividend in this investment account starts on in the editor; never applied by the server. A category merge repoints it; deleting the category clears it. |
+| `default_fee_category_id` | `UUID` | NULL; same FK shape as above (`fk_accounts_default_fee_category (default_fee_category_id, ledger_id)`, `ON DELETE SET NULL (default_fee_category_id)`) and the same CHECK | Migration 315, ADR-0123 D5. The category a fee typed in this investment account starts on in the editor. |
 | `import_provider_key` | `TEXT` | CHECK length ≤ 64 (`ck_accounts_import_provider_key_length`) | Migration 223: which file provider this account's imports default to, so the import dialog can preselect it. Free text rather than an enum because the provider set is open — a new `IFileProvider` must not need a migration to be selectable. |
+| `version` | `BIGINT` | NOT NULL DEFAULT 1 | Migration 317 ([ADR-0126](decisions/0126-edit-versions-for-the-rest.md)). The account's, or the category's (a category is an account row, so one column serves both), edit version: 1 when created, plus 1 for each write an editor could have loaded the row for, checked against the version the client read and bumped once in the same save, inside the ledger write lock. A feed sync that moves the last-sync stamp (which the sync-from editor shows) bumps it too, unchecked. Snapshot restore raises every restored row above the highest version the table held before it. Not an EF concurrency token. |
 
 **Cross-column CHECK constraints (migration 007):**
 
@@ -1032,7 +1063,7 @@ to host the asset side of investment transactions. The link is the
 
 ### `account_external_ids`
 
-Junction (migration 064, ADR-0031) mapping accounts to per-provider external ids, so one Coffer account can carry a distinct id per source (SimpleFIN emits one, the Moneydance import another). The importer's account-adoption path consults this to find an existing account before creating a new one — closing the dual-source account-drift gap that single-column `accounts.external_id` keying caused. RLS inherits from the parent account.
+Junction (migration 064, ADR-0031) mapping accounts to per-provider external ids, so one Coffer account can carry a distinct id per source (SimpleFIN emits one, the Moneydance import another). The importer's account-adoption path consults this to find an existing account before creating a new one — closing the dual-source account-drift gap that single-column `accounts.external_id` keying caused. RLS is by the table's own `ledger_id`, role-aware since migration 174.
 
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
@@ -1043,7 +1074,7 @@ Junction (migration 064, ADR-0031) mapping accounts to per-provider external ids
 | `external_id` | `TEXT` | NOT NULL | The source-specific identifier. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
 
-Constraints/indexes: UNIQUE `uq_account_external_ids_source_extid (ledger_id, source, external_id)` (the importer's primary lookup); UNIQUE `uq_account_external_ids_account_source (account_id, source)` (at most one id per source per account); index `idx_account_external_ids_account (account_id)`. RLS policy `account_external_ids_per_user` — `USING (account_id IN (SELECT id FROM accounts))`.
+Constraints/indexes: UNIQUE `uq_account_external_ids_source_extid (ledger_id, source, external_id)` (the importer's primary lookup); UNIQUE `uq_account_external_ids_account_source (account_id, source)` (at most one id per source per account); index `idx_account_external_ids_account (account_id)`. RLS policies `account_external_ids_read` (FOR SELECT TO coffer_app: the caller holds any grant on the row's `ledger_id`) and `account_external_ids_write` (FOR ALL TO coffer_app: the caller holds an owner or editor grant on `ledger_id`, in both USING and WITH CHECK), from migration 174; the 064 policy `account_external_ids_per_user` was dropped there.
 
 ### `feed_connections`
 
@@ -1090,7 +1121,7 @@ requiring a fresh sync.
 | `last_provider_raw_payload` | `JSONB` | | Verbatim per-account JSON from the provider (SimpleFIN account shape, including the `holdings[]` block discarded by the typed projection). Overwritten on each sync's directory upsert. Diagnostic / classifier-iteration use only; not a source of truth. Migration 080. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT `now()` | |
 
-**RLS** `feed_connection_accounts_per_user` gates on `ledger_id` directly (migration 072 flattened the former transitive `feed_connection_id IN (SELECT id FROM feed_connections)` subquery).
+**RLS** `feed_connection_accounts_read` (FOR SELECT, any grant on the ledger) and `feed_connection_accounts_write` (FOR ALL, `role IN ('owner','editor')`, USING and WITH CHECK) gate on `ledger_id` directly (migration 072 flattened the former transitive `feed_connection_id IN (SELECT id FROM feed_connections)` subquery; migration 174 dropped `feed_connection_accounts_per_user` and split it by role).
 
 **Upsert key** `uq_feed_connection_accounts_external`:
 `UNIQUE (feed_connection_id, external_id)` — every sync's directory write
@@ -1153,11 +1184,12 @@ can be cleared in one account while still uncleared in the other.
 | `needs_review` | `BOOLEAN` | NOT NULL DEFAULT FALSE | Bank-feed workflow flag (migration 037 / slice 2c). TRUE on rows the SimpleFIN sync just inserted; the register renders these with a distinct visual treatment (left bar in state-warning palette) until the Approve endpoint clears the bit — or until the row is merged away, which clears it too (see `is_merged_into`). A promote-on-clear sets it again on a row in a register whose cleared figure rounds, on a row in a register the user split into more than one posting when the cleared figure is not the split's total on the synced account (every line stays as split, decided by the owner, 2026-11-17), and, when a merge loser clears at a figure other than the one it held (for a split loser, its total), on the row the loser was folded into: the end of its merge chain, unless that row is hidden; the winner's own amounts are left ([ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md) D15). Each such hold records its reason in `review_cleared_amount` and `review_cleared_by_match`. Orthogonal to `is_pending` — a row can be `(is_pending=T, needs_review=T)` (bank-pending AND new to user) or `(is_pending=F, needs_review=T)` (cleared, awaiting approval). Manual entries + MD-imported rows write FALSE on insert. Partial index `(ledger_id) WHERE needs_review` backs the future "review-only" register filter + the inbox count badge. |
 | `action` | `TEXT` | CHECK in (NULL, `buy`, `buyx`, `sell`, `sellx`, `dividend_cash`, `dividend_reinvest`, `divx`, `transfer`, `misc`, `transfer_shares`) | Investment-event action. Lifted from `txn_legs.investment_action` in migration 047; catalog locked to the 9-action set in migration 062 per ADR-0027 (`buyx`/`sellx`/`divx` first-class; `interest`/`misc_income`/`misc_expense` coalesced into `misc`; `split` moved to `security_splits` by migration 060). Migration 151 (ADR-0065) added the Ledger-native `transfer_shares` (in-kind share move; no MD txntype). One action per event, shared across all postings. NULL on non-investment events. A Moneydance row that takes the importer's bank route but whose home account is a brokerage (QIF cash words with `xfrtp_bank`, or no `xfer_type` at all) is `transfer` when it has exactly one posting and NULL when it has more; a reminder template is the same when its embedded txn is not investment-shaped. Migration 260 applied that rule to earlier imports, reminder templates and the occurrences already fired from them included (ADR-0027, 2026-10-21 amendment). |
 | `is_recurring_template` | `BOOLEAN` | NOT NULL DEFAULT FALSE | Migration 124 (ADR-0048): TRUE marks this header as a recurring-series **template**, not a live event. The `live_txn_headers` / `template_txn_headers` views partition on this flag so the register only ever sees live rows; templates fire occurrences via `recurring_transactions.template_header_id`. |
-| `recurring_transaction_id` | `UUID` | FK → `recurring_transactions(id)` | Migration 124: on a **fired** occurrence, back-reference to the series that produced it. NULL on ordinary rows and on templates. |
-| `occurrence_date` | `DATE` | | Migration 124: the series occurrence date a fired row materializes (paired with `recurring_transaction_id`). |
+| `recurring_transaction_id` | `UUID` | composite FK `txn_headers_recurring_transaction_fkey (recurring_transaction_id, ledger_id)` → `recurring_transactions(id, ledger_id)` `ON DELETE SET NULL (recurring_transaction_id)` (migrations 124, 183); hard-deleting a series leaves its fired occurrences, unlinked | Migration 124: on a **fired** occurrence, back-reference to the series that produced it. NULL on ordinary rows and on templates. |
+| `occurrence_date` | `DATE` | | Migration 124: the series occurrence date a fired row materializes (paired with `recurring_transaction_id`; unique per `(recurring_transaction_id, occurrence_date)` where both are set and the header is not a reminder template, `uq_txn_headers_recurring_occurrence`, migration 218). |
 | `ledger_operation_id` | `UUID` | FK `txn_headers_ledger_operation_id_fkey` → `ledger_operations(id)` ON DELETE SET NULL, DEFERRABLE INITIALLY DEFERRED (migration 302) | Migration 221: which import wrote this row, so `POST /ledger-operations/{id}/undo-import` can hide exactly that set. **ON DELETE SET NULL is load-bearing** — `AuditRetentionService` prunes `ledger_operations`, and CASCADE would delete the transactions with the audit row. The consequence is that undo expires with the retention window. `ledger_operations` is not in a snapshot, so a restored row can name a run the prune deleted after the snapshot was taken; the restore clears the stamp (`fn_ledger_snapshot_reconcile_external_refs`), the same `SET NULL` the prune applied to the live row, before the deferred check fires (migration 302). Any other write is checked at its commit. |
 | `originating_account_id` | `UUID` | composite FK `(originating_account_id, ledger_id)` → `accounts(id, ledger_id)` ON DELETE RESTRICT (`txn_headers_originating_account_ledger_fkey`) | Migration 263: the account the transaction was entered from — the entering side of a one-split, the split side of a multi-split, the brokerage of an investment event (for `transfer_shares`, its source brokerage as `transfer_shares_source_brokerages` defines it). Stored because posting counts cannot tell the two sides of a one-split apart, nor the two sides of a split whose every line goes to one category. The writers that reshape a transaction (a split, turning a row into an event, a repoint that leaves no leg on the account) hand it to the side that keeps it. RESTRICT: an account that still originates a header cannot be deleted, so a writer that removes an account's last leg without handing ownership over fails at the delete (legs already refuse their account's delete the same way). The Moneydance importer writes the home account. **NULL exactly when the header has no legs.** Invariants, asserted and never enforced at runtime: (a) the value is the account of a leg of its header; (b) an actioned event other than `transfer_shares` is owned by a brokerage carrying a leg in every posting; (c) a `transfer_shares` event by its source brokerage; (d) an action-less header of several postings on which some account carries a leg in every posting, by one of those accounts. Migration 263 backfills existing headers from their current shape (narrowing ties by the Moneydance home account, the reminder's source account, a real account over a category, the outflow side, then the lower id) and fails the upgrade if any header breaks an invariant; the Moneydance import check (`OriginatingAccountInvariants`) and the API tests run the same clauses. Indexed by `idx_txn_headers_originating_account`. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
+| `version` | `BIGINT` | NOT NULL DEFAULT 1 | Migration 316 ([ADR-0125](decisions/0125-transaction-edit-versions.md), FU-100). The header's edit version: 1 when created, plus 1 for each user-visible write the API makes to it, in the save that writes it, once however many fields changed (a merge bumps both rows). A write that names the version it read is refused when this has moved on (`transaction-version-conflict`, 409), and the HTTP routes require it. A background writer (ingest on existing rows, the re-plan of later transfers, the category-amounts and stored-notes repairs, and the tag, category and security merges that rewrite a transaction's rows) bumps the header once when it changes a field an editor loads and can send back, and checks nothing; reconciliation toggles, the other repairs, imports and demo seeding change no such field or create rows, and neither check nor bump ([ADR-0125](decisions/0125-transaction-edit-versions.md) D6). A plain column, not an EF concurrency token. A snapshot captures it, and a restore raises every restored header's version by the highest the ledger held before the restore (`LedgerSnapshotsRepository.RestoreAsync`), so a restored header never comes back at a version an open editor may hold for other content. Read as `resolved_transactions.header_version` and `RegisterRowDto.version`. |
 
 > **Re-importing a file backfills these carriers.** A row imported before a carrier column existed has no way to acquire it otherwise, so the file-import dedup path fills `provider_raw_payload` and every `ingest_*` column above **over NULL only** when it re-sees a row it already knows (by `external_id`, or by `(fi_id, fitid)` for OFX). It never overwrites a stored value and never touches money, payee or memo — so it is safe on an accepted row and is the repair path for an unreviewed one.
 
@@ -1344,14 +1376,15 @@ The rows an in-kind conversion holds together (migration 310, [ADR-0119](decisio
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | `in_kind_conversions.id` | `UUID` | PK; UNIQUE `(id, ledger_id)` | |
-| `in_kind_conversions.ledger_id` | `UUID` | NOT NULL | RLS scope. |
+| `in_kind_conversions.ledger_id` | `UUID` | NOT NULL; FK `fk_in_kind_conversions_ledger` → `ledgers(id)` ON DELETE RESTRICT; indexed (`idx_in_kind_conversions_ledger`) | RLS scope. |
 | `in_kind_conversions.transfer_header_id` | `UUID` | NOT NULL UNIQUE; composite FK → `txn_headers(id, ledger_id)` ON DELETE NO ACTION, DEFERRABLE INITIALLY DEFERRED | The transfer of shares. |
 | `in_kind_conversions.source_correction_header_id` | `UUID` | UNIQUE NULL; composite FK as above | The source brokerage's correction, a `transfer` it owns: the sale's non-share postings and the re-paired cash it has a line in. NULL when the source had none to carry. |
 | `in_kind_conversions.destination_correction_header_id` | `UUID` | UNIQUE NULL; composite FK as above | The destination brokerage's correction, a `transfer` it owns: the buys' non-share postings, and any re-paired cash the source has no line in. NULL when the destination had none to carry. CHECK: a conversion's own transfer and corrections are different headers (each UNIQUE covers its one column). |
-| `in_kind_conversions.created_at` | `TIMESTAMPTZ` | NOT NULL | |
+| `in_kind_conversions.created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
 | `in_kind_conversion_originals.header_id` | `UUID` | PK; composite FK → `txn_headers(id, ledger_id)`, deferred | An original the conversion hid; an original of at most one conversion. |
 | `in_kind_conversion_originals.conversion_id` | `UUID` | NOT NULL; composite FK → `in_kind_conversions(id, ledger_id)` ON DELETE CASCADE, deferred | |
-| `in_kind_conversion_originals.side` | `TEXT` | CHECK in (`sell`, `buy`) | |
+| `in_kind_conversion_originals.ledger_id` | `UUID` | NOT NULL; the ledger half of both composite FKs; indexed (`idx_in_kind_conversion_originals_ledger`) | RLS scope. |
+| `in_kind_conversion_originals.side` | `TEXT` | NOT NULL; CHECK in (`sell`, `buy`) | |
 
 The header references refuse, at commit, a delete of any header a conversion names by any path but the undo. **RLS** the read and write pair; `coffer_app` has SELECT, INSERT and DELETE. Both tables are in the snapshot scope, and the ledger delete removes them before the headers. `fn_constraints_immediate()` checks the deferred references inside the convert's dry run, which rolls back.
 
@@ -1367,7 +1400,7 @@ Per-**leg** reconciliation overlay (migration 171, ADR-0082). Reconciliation is 
 | `cleared_at` | `TIMESTAMPTZ` | | Audit timestamp for the `status='cleared'` transition. DB CHECK `(status='cleared') ⇔ (cleared_at IS NOT NULL)` keeps the pair consistent. |
 | `cleared_by_user_id` | `UUID` | FK → `users(id)` ON DELETE SET NULL | User who marked the leg cleared. NULL when uncleared / reconciling or when the user row was removed. |
 
-**Index** `idx_txn_leg_recon_ledger`: `(ledger_id)`. **RLS**: `FOR ALL TO coffer_app` scoped to the user's `user_ledger_grants`. Writes upsert the register account's leg(s) via `SetReconStatusAsync` / `BulkSetReconStatusAsync`; reads flow through `resolved_transactions` (`COALESCE(lr.status, 'uncleared')`).
+**Index** `idx_txn_leg_recon_ledger`: `(ledger_id)`. **RLS**: the role-aware pair of migration 174: `txn_leg_recon_read` (FOR SELECT TO coffer_app, any grant on the ledger) and `txn_leg_recon_write` (FOR ALL TO coffer_app, `role IN ('owner','editor')` in USING and WITH CHECK). Migration 171 created it as one any-grant FOR ALL policy, `txn_leg_recon_per_user`, which 174 dropped. Writes upsert the register account's leg(s) via `SetReconStatusAsync` / `BulkSetReconStatusAsync`; reads flow through `resolved_transactions` (`COALESCE(lr.status, 'uncleared')`).
 
 ### `txn_header_account_balances`
 
@@ -1482,7 +1515,7 @@ Written by `SavedReportsRepository` behind `/api/ledgers/{id}/reports/saved`. Th
 
 **`spec.to`** was rewritten once outside `SavedReportsRepository`, by migration 304. On every row with a fixed range (`dateMode` `Static`, or absent, which the API then read as `Static`) whose `to` is a string of exactly the form `YYYY-MM-DDT00:00:00Z` naming a real day, it moves `to` one day later in the same form. It leaves `to` as it is on the two shapes whose bound was already exclusive in that form: a calendar year (`from` 1 January, `to` 1 January of the next year) and a whole month (`from` the 1st, `to` the 1st of the next month, as the Overview's cash-flow chart opens one), a custom range typed with exactly those bounds included; on a day that does not exist, which the cast would fail on; and on `9999-12-31`, whose next day the API cannot read. It touches no sliding spec, no range without a `to`, no other key, and not `updated_at`. For an aggregation report the move gives back the last day its range had been leaving out. A Returns report keeps the last day it showed: the returns series read an explicit `to` as the last instant it counted, and reads it as exclusive from the same release. The new value is derived from the row alone (no clock, no session time zone), so an upgraded install and an older backup restored later end with the same rows. The runner journals the script after its COMMIT, so a stop between the two runs it again; the comment it sets on `spec` in the same transaction carries `(mig 304)`, and a run that finds that marker changes nothing. Snapshots are not rewritten: a restore refuses a snapshot of another schema version. Since migration 306's release the API reads an absent `dateMode` as the app always has, by the one default set (ADR-0104 D5, 2026-11-25 amendment): on an Income and Expenses or Transactions spec as a sliding window of 12 months, which ignores `from` and `to`, and as a fixed range only on a Returns spec, which runs from inception when it names no range.
 
-**Captured** by `fn_ledger_snapshot_payload` / `_part_names` / `_insert_order` (last; nothing references it), and cleared by `fn_ledger_snapshot_clear` and `fn_ledger_delete`. Captured rather than excluded following `user_account_groups` (migration 033, the sidebar tabs; dropped in migration 258), the closest precedent at the time — user-created, per-(user, ledger), carrying a `user_id`, and captured. A restore that silently dropped someone's saved reports would be a data loss the schema never admitted to. `SchemaDriftGuardTests` forces the choice into this migration either way.
+**Captured** by `fn_ledger_snapshot_payload` / `_part_names` / `_insert_order` (inserted after `txn_legs` and `txn_leg_note_tags` and before `report_pins`, which references it through `fk_report_pins_report` on `(saved_report_id, ledger_id)`, backed by `uq_saved_reports_id_ledger`), and cleared by `fn_ledger_snapshot_clear` and `fn_ledger_delete`. Captured rather than excluded following `user_account_groups` (migration 033, the sidebar tabs; dropped in migration 258), the closest precedent at the time — user-created, per-(user, ledger), carrying a `user_id`, and captured. A restore that silently dropped someone's saved reports would be a data loss the schema never admitted to. `SchemaDriftGuardTests` forces the choice into this migration either way.
 
 *Pins are not here.* ADR-0104 D2 makes pinning a separate act that can target a saved report **or** a catalog preset, and it is per-user rather than per-ledger. Its table arrives with the rail that renders it.
 
@@ -1540,6 +1573,7 @@ Index `ix_report_pins_user_ledger (user_id, ledger_id, sort_order)` — "what is
 | `quote_symbol_public` | `BOOLEAN` | NOT NULL DEFAULT TRUE, CHECK (`quote_symbol_public OR quote_symbol IS NOT NULL`) | When FALSE, `quote_symbol` is a private / feed-only identifier (e.g. a 529 portfolio number): matched by the no-egress SimpleFIN provider but never sent to an external (egress) provider. The CHECK codifies that a bare ticker is always public — non-public requires a `quote_symbol`. Migration 156 (ADR-0054 D2). |
 | `quote_currency_confirmed_at` | `TIMESTAMPTZ` | | When a Yahoo read last named this security's currency (ADR-0114 D5). The quote refresh sets it on every read that names one, and in the same transaction re-stamps the currency of the security's `security_prices` rows with `source = 'fetch'` that carry another. For a symbol quoted in its major unit only the currency changes. For one quoted in a minor unit (`GBp`), those rows hold the minor unit's figures, so price, high and low are divided by its factor and rounded once to 4dp, as a new fetch is stored; volume is kept, and a row already in the major unit is not touched. No other source's row is touched. NULL until a read names it: the refresh then asks Yahoo once for the currency of each such security that has fetched prices, held or not, and the consistency check's `quote_currency` projection reports it. Existing rows took NULL; snapshots carry the column with the rest of the row, and one taken before migration 300 restores it as NULL. Migration 300. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
+| `version` | `BIGINT` | NOT NULL DEFAULT 1 | Migration 317 ([ADR-0126](decisions/0126-edit-versions-for-the-rest.md)). The security's edit version: the same rule as `accounts.version`. |
 
 ### `holdings`
 
@@ -1604,13 +1638,13 @@ sub-select (the `security_splits` pattern).
 | `security_id` | `UUID` | NOT NULL FK → `securities(id)` ON DELETE CASCADE | |
 | `sell_leg_id` | `UUID` | NOT NULL FK → `txn_legs(id)` ON DELETE CASCADE; UNIQUE | The holdings-side disposal leg. |
 | `sold_at` | `TIMESTAMPTZ` | NOT NULL | |
-| `quantity` | `NUMERIC` | NOT NULL | Shares disposed (absolute). |
+| `quantity` | `NUMERIC(25,12)` | NOT NULL | Shares disposed (absolute). |
 | `proceeds` | `numeric(20,3)` | NOT NULL | `−leg.amount`, net of a sell-side fee when the brokerage folds fees. **Scaled by migration 182** — unconstrained `NUMERIC` here can hold values that overflow .NET `decimal` on read once `lots.unit_cost` has 12 decimals (migration 180), and an overflow fails the `realized_gains` MCP tool and its report outright. The sibling money columns (`proceeds_lt`, `cost_basis_sold`, `cost_basis_sold_lt`, `realized_gain`, `realized_gain_lt`) carry the same scale; `quantity` is `numeric(25,12)`. Migration 182 set all six to `numeric(19,2)`; **migration 301 widens them to `numeric(20,3)`**, 17 integer digits as before, so a 3-place currency's figure fits ([ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md) D15). The same migration redefines `recompute_holdings_cost_basis` (migration 275's) and `realized_gains_walk` (migration 217's) to round each figure once at the minor units of the account's currency, read through the SQL minor-units function, with identical rounding in both (settled by Claude, 2026-11-16). Existing rows are derived data and the migration does not re-derive them: the consistency check's `realized_gains` projection reports a row not at its account's places, and its existing repair re-derives it (settled by Claude, 2026-11-16). |
-| `cost_basis_sold` | `NUMERIC` | NOT NULL | Σ consumed FIFO lot cost. |
-| `realized_gain` | `NUMERIC` | NOT NULL | `proceeds − cost_basis_sold`. |
-| `proceeds_lt` | `NUMERIC` | NOT NULL DEFAULT 0 | Long-term portion of proceeds — lots held > 1 year at sale (migration 169, ADR-0064). Short-term proceeds = `proceeds − proceeds_lt`. |
-| `cost_basis_sold_lt` | `NUMERIC` | NOT NULL DEFAULT 0 | Long-term portion of `cost_basis_sold` (migration 169). Short-term = `cost_basis_sold − cost_basis_sold_lt`. |
-| `realized_gain_lt` | `NUMERIC` | NOT NULL DEFAULT 0 | Long-term realized gain = `proceeds_lt − cost_basis_sold_lt` (migration 169). Short-term = `realized_gain − realized_gain_lt`. A sale straddling the 1-year line splits across both buckets; the recompute buckets each consumed FIFO lot by holding period (LT iff `sold_at > acquired_at + 1 year`). |
+| `cost_basis_sold` | `NUMERIC(20,3)` | NOT NULL | Σ consumed FIFO lot cost. |
+| `realized_gain` | `NUMERIC(20,3)` | NOT NULL | `proceeds − cost_basis_sold`. |
+| `proceeds_lt` | `NUMERIC(20,3)` | NOT NULL DEFAULT 0 | Long-term portion of proceeds — lots held > 1 year at sale (migration 169, ADR-0064). Short-term proceeds = `proceeds − proceeds_lt`. |
+| `cost_basis_sold_lt` | `NUMERIC(20,3)` | NOT NULL DEFAULT 0 | Long-term portion of `cost_basis_sold` (migration 169). Short-term = `cost_basis_sold − cost_basis_sold_lt`. |
+| `realized_gain_lt` | `NUMERIC(20,3)` | NOT NULL DEFAULT 0 | Long-term realized gain = `proceeds_lt − cost_basis_sold_lt` (migration 169). Short-term = `realized_gain − realized_gain_lt`. A sale straddling the 1-year line splits across both buckets; the recompute buckets each consumed FIFO lot by holding period (LT iff `sold_at > acquired_at + 1 year`). |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
 
 ### `security_prices`
@@ -1620,7 +1654,7 @@ sub-select (the `security_splits` pattern).
 | `id` | `UUID` | PK | |
 | `ledger_id` | `UUID` | NOT NULL FK → `ledgers(id)` ON DELETE RESTRICT | Denormalized from `securities.ledger_id` (migration 049). |
 | `security_id` | `UUID` | NOT NULL FK → `securities(id, ledger_id)` ON DELETE CASCADE | UNIQUE with `price_date`. Composite FK (migration 049) — a price row can only reference a security in the same ledger. |
-| `price` | `NUMERIC(19,4)` | NOT NULL | Closing price (Moneydance's `urt`/`rate`, inverted: MD stores rates as 1/price for securities). Was bumped to `NUMERIC(25,12)` in migration 043, then **constrained back to `NUMERIC(19,4)` in migration 155** (ADR-0070 D8) to match `high`/`low` and scrub 32-bit-float representation noise (e.g. a two-decimal close stored with a run of noise digits after it); 4dp is ample for valuation and the DB now enforces it. (The trade price `txn_legs.unit_price` stays `NUMERIC(25,12)` — a per-share execution price legitimately needs >4dp.) |
+| `price` | `NUMERIC(19,4)` | NOT NULL, CHECK `security_prices_price_nonneg` (`price >= 0`, migration 051) | Closing price (Moneydance's `urt`/`rate`, inverted: MD stores rates as 1/price for securities). Was bumped to `NUMERIC(25,12)` in migration 043, then **constrained back to `NUMERIC(19,4)` in migration 155** (ADR-0070 D8) to match `high`/`low` and scrub 32-bit-float representation noise (e.g. a two-decimal close stored with a run of noise digits after it); 4dp is ample for valuation and the DB now enforces it. (The trade price `txn_legs.unit_price` stays `NUMERIC(25,12)` — a per-share execution price legitimately needs >4dp.) |
 | `currency_code` | `TEXT` | NOT NULL DEFAULT `'USD'` | The currency `price` is in. Since **migration 281** every valuation reads it: a position priced in another currency than its account's converts into the account's at the day's rate, in the API (ADR-0114 D7), and nothing stored converts. A `fetch` row's is the currency Yahoo names for the symbol, in its major unit (a minor-unit quote such as `GBp` is divided by its factor before it is stored), and fetch rows from before that fix were stamped `USD` until a refresh confirms the security's currency (`securities.quote_currency_confirmed_at`, migration 300); a `manual` row's is the one typed beside the price; a `simplefin` row's is its account's; an `import` row's is the one the Moneydance import names, and rows imported before ADR-0114 keep `USD` (ADR-0114 D5). A `trade` row's is the currency of the brokerage that made the day's picked trade (**migration 274**, ADR-0084 D2, 2026-11-04 amendment); before 274 every trade-derived row was written `USD`, and the trade-price check reports one in another currency than its brokerage's. |
 | `price_date` | `DATE` | NOT NULL | One row per `(security, calendar day)` = that day's closing price. Was `TIMESTAMPTZ` until **migration 154** (ADR-0070), which collapsed it to a UTC calendar `DATE` and deduped multiple same-day rows (a Yahoo EOD close, a SimpleFIN intraday balance, repeat syncs) down to the source-ladder winner. UNIQUE with `security_id`. |
 | `high` | `NUMERIC(19,4)` | NULLABLE; `high IS NULL OR low IS NULL OR high >= low` | Intraday high. Sourced from `lo` after MD's reciprocal inversion (urt.lo → price.high). NULL when MD didn't carry one (typical for manually-entered prices). Added in migration 013. |
@@ -1630,7 +1664,7 @@ sub-select (the `security_splits` pattern).
 
 ### `security_splits`
 
-Stock-split / corporate-action records (migration 060, ADR-0026). Captured at import; the lot fan-out + recompute on a `split` action is a deferred follow-up.
+Stock-split / corporate-action records (migration 060, ADR-0026). Captured at import; `recompute_holdings_cost_basis()` consumes these rows as split events and scales open lot quantities (ADR-0064).
 
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
@@ -1641,7 +1675,7 @@ Stock-split / corporate-action records (migration 060, ADR-0026). Captured at im
 | `ratio` | `NUMERIC(25,12)` | NOT NULL CHECK (`ratio > 0`) | Split ratio (`new_shares / old_shares`, e.g. 2.0 for a 2:1 forward split, 0.5 for a 1-for-2 reverse). Migration 060. The load-bearing field. |
 | `old_shares` | `NUMERIC(25,12)` | | Pre-split share basis (audit from MD `csplit.oldshrs`; not used by the recompute). |
 | `new_shares` | `NUMERIC(25,12)` | | Post-split share basis (audit from MD `csplit.newshrs`; not used by the recompute). |
-| `external_id` | `TEXT` | UNIQUE WHERE NOT NULL | Source-system id; the Moneydance import's dedup key within its one seeding run. |
+| `external_id` | `TEXT` | per-ledger UNIQUE `(ledger_id, external_id)` WHERE NOT NULL (`uq_security_splits_external_id_per_ledger`, migration 060) | Source-system id; the Moneydance import's dedup key within its one seeding run. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
 
 ### `security_components`
@@ -1778,7 +1812,7 @@ One recorded operation on a ledger — a feed sync / file import, a Moneydance b
 |---|---|---|---|
 | `id` | `UUID` | PK | |
 | `ledger_id` | `UUID` | NOT NULL FK → `ledgers(id)` ON DELETE RESTRICT | RLS anchor — one-hop via `user_ledger_grants`. Survives `feed_connection_id` being nulled by a disconnect. |
-| `feed_connection_id` | `UUID` | FK → `feed_connections(id)` ON DELETE SET NULL | NULL for runs not tied to a connection (file imports, quote refresh) or after a disconnect. |
+| `feed_connection_id` | `UUID` | nullable; composite FK `ledger_operations_feed_connection_id_ledger_fkey (feed_connection_id, ledger_id)` → `feed_connections(id, ledger_id)` ON DELETE SET NULL (feed_connection_id), so `ledger_id` is kept (migration 121; renamed in 132 and 185) | NULL for runs not tied to a connection (file imports, quote refresh) or after a disconnect. |
 | `family` | `TEXT` | NOT NULL CHECK in (`ingest`, `quote`, `snapshot`) | Operation family — `ingest` (feed/file/Moneydance import, and a Demo's examples row), `quote` (price refresh), or `snapshot` (restore). `snapshot` added in mig 185 (ADR-0086); `ingest`/`quote` from mig 132/135 (ADR-0055). |
 | `provider_key` | `TEXT` | NOT NULL | Concrete operation within the family — `simplefin` / `ofx` / `qif` / `csv-generic` / `csv-fidelity` / `moneydance` / `simplefin-holdings` (ingest; a file import is recorded under its reader's key, and `file` is the key migration 132 gave the file runs recorded before then, which Activity lists as File import), `demo` (ingest: a Demo's examples phase, opened `running` inside the Demo's import and closed by the seeder; not an import, so undo-import refuses it, ADR-0115 D3), `quote-refresh` or `market-series-backfill` (quote: a refresh, or the standalone benchmark and exchange-rate backfill ADR-0114 D11 starts), or `snapshot-restore` (snapshot). NOT NULL (mig 132; backfilled for existing ingest rows). |
 | `triggered_via` | `TEXT` | NOT NULL CHECK in (`manual`, `file-upload`, `post-sync`, `scheduled`) | How the operation started (mig 132). `file-upload` is a user's file or Moneydance upload; `manual` covers a snapshot restore and the Demo's Moneydance import, its examples (`demo`) and its card statement import (`csv-generic`), none of which was uploaded (ADR-0115 D3). Refines the "who" (`triggered_by_user_id`) with "how" (ADR-0054 D4 / ADR-0055). |
@@ -1819,7 +1853,7 @@ One row per promote-on-clear event (`sync_run_promotions` → `provider_run_prom
 |---|---|---|---|
 | `id` | `UUID` | PK | |
 | `ledger_operation_id` | `UUID` | NOT NULL FK `ledger_operation_promotions_ledger_operation_id_fkey` → `ledger_operations(id)` ON DELETE CASCADE, DEFERRABLE INITIALLY DEFERRED (migration 302) | (Renamed from `sync_run_id`.) Deferred so a snapshot restore can delete a restored promotion whose run has gone before the check fires. |
-| `header_id` | `UUID` | NOT NULL FK → `txn_headers(id)` ON DELETE CASCADE | Audit follows the row. |
+| `header_id` | `UUID` | NOT NULL; part of the composite FK `ledger_operation_promotions_header_id_ledger_fkey (header_id, ledger_id)` → `txn_headers(id, ledger_id)` ON DELETE CASCADE (migration 121; renamed in 132 and 185; not deferred) | Audit follows the row. |
 | `was_amount` | `NUMERIC(19,4)` | NOT NULL | Pre-promotion source-side leg amount; on a split, its total on the synced account. |
 | `became_amount` | `NUMERIC(19,4)` | NOT NULL | Post-promotion source-side leg amount; on a split, which no promotion rewrites, the same total as `was_amount` (ADR-0114 D15). |
 | `ledger_id` | `UUID` | NOT NULL; part of the composite FK `ledger_operation_promotions_run_ledger_fkey` `(ledger_operation_id, ledger_id)` → `ledger_operations(id, ledger_id)` ON DELETE CASCADE, DEFERRABLE INITIALLY DEFERRED (migration 302) | Denormalized for RLS/query (migration 072; FK column renamed in mig 132). It is **not** a direct FK to `ledgers(id)` — coherence is enforced by the composite FK to the parent run. |
@@ -1848,7 +1882,8 @@ Templates for scheduled/recurring transactions. Originates from Moneydance "remi
 | `auto_commit_days_before` | `INTEGER` | | If set, an occurrence auto-fires this many days before its due date (mig 124, ADR-0047); NULL = manual confirm only. |
 | `template_header_id` | `UUID` | composite FK `(template_header_id, ledger_id)` → `txn_headers(id, ledger_id)` ON DELETE RESTRICT, DEFERRABLE INITIALLY DEFERRED | The template `txn_headers` row this series fires from (mig 124, ADR-0048 — templates live in `txn_headers` with `is_recurring_template=true`, surfaced via the `template_txn_headers` view). DEFERRABLE because it and `txn_headers.recurring_transaction_id` reference each other (resolved at commit during snapshot restore). |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
-| `estimate_sample_count` | `INTEGER` | CHECK > 0 when set (`ck_recurring_transactions_estimate_sample_count`) | Migration 220: how many prior occurrences an ESTIMATED reminder averages to produce its amount. NULL on a fixed-amount series. Partial index `idx_recurring_transactions_estimated` backs the auto-post job's scan; the samples themselves come from `reminder_estimate_samples`. |
+| `estimate_sample_count` | `INTEGER` | CHECK `ck_recurring_transactions_estimate_sample_count` (`estimate_sample_count IS NULL OR estimate_sample_count BETWEEN 1 AND 24`; the API rejects values above 24) | Migration 220: how many prior occurrences an ESTIMATED reminder averages to produce its amount. NULL on a fixed-amount series. Partial index `idx_recurring_transactions_estimated` backs the auto-post job's scan; the samples themselves come from `reminder_estimate_samples`. |
+| `version` | `BIGINT` | NOT NULL DEFAULT 1 | Migration 317 ([ADR-0126](decisions/0126-edit-versions-for-the-rest.md)). The reminder series' edit version: the same rule as `accounts.version`; a fire, a skip and an auto-post change what the reminder editor loads, so they bump it. |
 
 ### `recurring_occurrence_exceptions`
 
@@ -1857,15 +1892,15 @@ Per-occurrence exceptions to a recurring series (migration 125, ADR-0047) — a 
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | `id` | `UUID` | PK | |
-| `ledger_id` | `UUID` | NOT NULL FK → `ledgers(id)` ON DELETE RESTRICT | Per-ledger anchor. |
-| `recurring_transaction_id` | `UUID` | NOT NULL FK → `recurring_transactions(id)` ON DELETE CASCADE | The series. |
+| `ledger_id` | `UUID` | NOT NULL FK → `ledgers(id)` ON DELETE CASCADE | Per-ledger anchor. |
+| `recurring_transaction_id` | `UUID` | NOT NULL; composite FK `(recurring_transaction_id, ledger_id)` → `recurring_transactions(id, ledger_id)` ON DELETE CASCADE | The series. |
 | `occurrence_date` | `DATE` | NOT NULL | The excepted date. UNIQUE with `recurring_transaction_id`. |
-| `created_by_user_id` | `UUID` | FK → `users(id)` | Who skipped it. |
+| `created_by_user_id` | `UUID` | FK → `users(id)` ON DELETE SET NULL (nullable) | Who skipped it. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
 
 ### `loan_terms`
 
-Amortization parameters for a loan account, **1:1** with `accounts` (one row per `account_type='loan'` account). Added in migration 127 ([decisions/0050-account-editor-and-loan-amortization.md](decisions/0050-account-editor-and-loan-amortization.md)). Moneydance keeps these on the loan *account* (`obj_type:"o"`), not the reminder. The current balance owed is **not** stored here — it is derived from the loan account's posted leg sum (ADR-0050 D3), so the principal/interest split recomputes each period as the balance amortizes. The MD importer **seeds** this row once (`ON CONFLICT (account_id) DO NOTHING`); Coffer owns it thereafter (ADR-0050 D10). Read-only at the API layer (the importer is the sole writer); the API reads it to compute the per-occurrence loan reminder split (principal / interest / escrow).
+Amortization parameters for a loan account, **1:1** with `accounts` (one row per `account_type='loan'` account). Added in migration 127 ([decisions/0050-account-editor-and-loan-amortization.md](decisions/0050-account-editor-and-loan-amortization.md)). Moneydance keeps these on the loan *account* (`obj_type:"o"`), not the reminder. The current balance owed is **not** stored here — it is derived from the loan account's posted leg sum (ADR-0050 D3), so the principal/interest split recomputes each period as the balance amortizes. The MD importer **seeds** this row once (`ON CONFLICT (account_id) DO NOTHING`); Coffer owns it thereafter (ADR-0050 D10). Written by the account editor (create and update of a loan account) as well as seeded once by the importer; the API also reads it to compute the per-occurrence loan reminder split (principal / interest / escrow).
 
 | Column | Type | Constraints / FK | Notes |
 |---|---|---|---|
@@ -1886,7 +1921,7 @@ Amortization parameters for a loan account, **1:1** with `accounts` (one row per
 
 The money terms (`original_principal`, `escrow_amount`, `fixed_payment`) are validated in the API at the minor units of the loan account's currency, and the loan payment preview request carries that currency ([ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md) D15, settled by Claude, 2026-11-16). The columns keep scale 4 and carry no CHECK for it.
 
-RLS: flattened per-ledger policy `loan_terms_per_user` (same shape as migrations 071/072/075/125). Covered by `fn_ledger_snapshot_payload` / `fn_ledger_snapshot_restore` (added alongside the table in migration 127).
+RLS: role-aware pair `loan_terms_read` (FOR SELECT, any grant on the ledger) and `loan_terms_write` (FOR ALL, USING and WITH CHECK require `role IN ('owner','editor')`), created by migration 174 / ADR-0083 D2; it replaced the flattened `loan_terms_per_user` policy of migration 127. Covered by `fn_ledger_snapshot_payload` / `fn_ledger_snapshot_restore` (added alongside the table in migration 127).
 
 ### `budget_targets`
 
@@ -1904,6 +1939,7 @@ The number a person **typed** for one category in one month (migration 225, [dec
 | `currency_code` | `TEXT` | NOT NULL, no default | The currency `amount` was typed in: the ledger's reporting currency (`ledgers.currency_code`) when it was typed ([ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md) D12, **migration 280**). `BudgetTargetsRepository` stamps it on every insert and on every retype, read from the ledger under the ledger write lock (migration 275), which a reporting-currency change also takes, so a target is never stamped with a code already replaced when it commits. A typed target and a fill from the average take the reporting currency; a copy of last month (`copyFromMonth`) keeps each copied target's own currency and amount. Nothing rewrites it when the reporting currency changes, so changing the currency back reads every target as typed; a target in another currency than the ledger's converts at read time. Migration 280 set every existing target to its ledger's new code. No default, on purpose: a writer that names no currency is refused rather than stamped with one the person may not have typed in. |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
 | `updated_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
+| `version` | `BIGINT` | NOT NULL DEFAULT 1 | Migration 317 ([ADR-0126](decisions/0126-edit-versions-for-the-rest.md)). The edit version of one (category, month) cell: 1 when created, plus 1 per write. A cell with no row has none; a client reads that as 0, "must not exist", so a concurrent first set loses to the unique key and reports a conflict. |
 
 Unique: `uq_budget_targets_category_month (ledger_id, category_id, target_month)`. Index: `ix_budget_targets_ledger_month (ledger_id, target_month)` for the month-at-a-time read.
 
@@ -1963,7 +1999,7 @@ ADR-0096 D1 as written proposed *extending* `ledger_operations` for ledger scope
 
 Index `ix_ledger_events_ledger_occurred (ledger_id, occurred_at DESC)` — one index serving both reads: the panel's bounded top-N per ledger, and `AuditRetentionService`'s cutoff scan. That service prunes rows older than `Api:EventRetentionDays` (default **365**), a separate and longer knob than `Api:AuditRetentionDays` (180) because the two answer different questions — the audit logs answer "what happened recently", the event log answers "how long has this been going wrong".
 
-RLS: enabled, with a **single read policy** `ledger_events_read` (SELECT for any grant) and **no write policy, on purpose**. `NotificationPublisher` writes through `ServiceDbContextFactory` (BYPASSRLS) and no app-role path writes here at all — the panel only reads. RLS is default-deny for anything without a permissive policy, so a `coffer_app` INSERT/UPDATE/DELETE is refused outright; this mattered because migration 017's `ALTER DEFAULT PRIVILEGES` handed `coffer_app` write *permission* on every new table, until migration 254 removed both that default and these tables' unused write grants (FU-086). Same treatment migration 174 gave the other service-written logs (`ledger_operations`, `mcp_tool_invocations`). **Not** part of `fn_ledger_snapshot_payload` / `_restore` — this is a record of what was *announced*, not ledger data, and restoring it would resurrect stale notices (a "drift found" that has since been repaired) and erase newer ones. A rollback must not rewrite what you were already told.
+RLS: enabled, with a **single read policy** `ledger_events_read` (SELECT for any grant) and **no write policy, on purpose**. `NotificationPublisher` writes through `ServiceDbContextFactory` (BYPASSRLS) and no app-role path writes here at all — the panel only reads. RLS is default-deny for anything without a permissive policy, so a `coffer_app` INSERT/UPDATE/DELETE is refused outright; this mattered because migration 017's `ALTER DEFAULT PRIVILEGES` handed `coffer_app` write *permission* on every new table, until migration 254 removed both that default and these tables' unused write grants (FU-086). Unlike `ledger_operations`, which has had an owner/editor write policy since migration 254 because manual syncs, imports and quote refreshes write it as `coffer_app`, this table has no app-role write path. **Not** part of `fn_ledger_snapshot_payload` / `_restore` — this is a record of what was *announced*, not ledger data, and restoring it would resurrect stale notices (a "drift found" that has since been repaired) and erase newer ones. A rollback must not rewrite what you were already told.
 
 ### `ledger_consistency_state`
 
@@ -2024,7 +2060,7 @@ Index `ix_ledger_notification_subscribers_ledger (ledger_id) WHERE is_enabled` �
 
 There is deliberately **no** unique constraint on `(ledger_id, subscriber_key)`: two `webhook` rows pointing at two destinations is a legitimate setup. Migration 214's backfill therefore enforces its own idempotence with a `NOT EXISTS` on `subscriber_key` rather than leaning on a constraint — and it compares the key rather than the ciphertext because `SealWithMasterKey` draws a fresh nonce per call, so two seals of the same URL differ byte for byte and ciphertext equality can never be tested.
 
-RLS: `ledger_notification_subscribers_read` (SELECT for any grant) / `ledger_notification_subscribers_write` (ALL, `role = 'owner'`, repeated in USING and WITH CHECK). Owner-only since migration 255 (FU-095): a target receives the ledger's events, and an editor could point them at an address of their own. Before that, 174 let editors write it too. Every member can see where their ledger reports. The publisher's health columns are written as the service role. **Not** part of `fn_ledger_snapshot_payload` / `_restore` — delivery configuration, the same class as `feed_connections`: it must survive a data rollback, and there is a security edge besides. Capturing it would let restoring an old snapshot re-enable a target the user deliberately removed and re-arm a webhook URL they had revoked.
+RLS: `ledger_notification_subscribers_read` (SELECT for any grant) / `ledger_notification_subscribers_write` (ALL, `role = 'owner'`, repeated in USING and WITH CHECK). Owner-only since migration 255 (FU-095): a target receives the ledger's events, and an editor could point them at an address of their own. Before that, migration 208 created it with the owner/editor pair (the pattern of 174 / ADR-0083 D2), so editors could write it too. Every member can see where their ledger reports. The publisher's health columns are written as the service role. **Not** part of `fn_ledger_snapshot_payload` / `_restore` — delivery configuration, the same class as `feed_connections`: it must survive a data rollback, and there is a security edge besides. Capturing it would let restoring an old snapshot re-enable a target the user deliberately removed and re-arm a webhook URL they had revoked.
 
 ### `system_events`
 
@@ -2098,6 +2134,7 @@ RLS: own-user **and** per-ledger-visibility policy `user_preferences_per_user` �
 The single per-ledger daily scheduler (migration 136). One row per `(ledger_id, job_type)`; a single `SchedulerService` background worker polls `next_run_at` and dispatches each due row by `job_type` to a registered handler. Generalizes the former `quote_schedules` (mig 135, migrated in as `job_type='quote-refresh'`). Job types:
 - **`quote-refresh`** (ADR-0054 B) — a quote refresh as `configured_by_user_id` (using that user's `quotes` opt-in), recorded `triggered_via='scheduled'`.
 - **`snapshot`** (ADR-0037) — an `auto` snapshot for the ledger (5-cap eviction applies); replaces the original fixed-weekly auto-snap, which was a no-op under RLS.
+- **`feed-sync`** (migration 215) — the scheduled bank/feed sync for the ledger.
 - **`reminder-auto-post`** (ADR-0097) — posts the due occurrences of the ledger's reminders set to auto-post. Its row is created, enabled at 05:00 local with no `timezone`, the first time a reminder asks for it (`recurring_transactions.auto_commit_days_before` set): a reminder saved with Auto-post, a Moneydance import that brings one, or the consistency check's `reminder_auto_post` Repair, which a ledger whose reminders ask and which has no row reports (2026-11-18 amendment). None of them changes a row that exists, and the check never reports one.
 
 | Column | Type | Constraints / FK | Notes |
@@ -2180,7 +2217,7 @@ The owner-chosen name and the last-used time of one **OAuth** connection to `/mc
 | `label` | `TEXT` | CHECK (`label IS NULL OR label <> ''`) | The owner's name for the connection; NULL = none set, and the client's own registered name is shown. A blank name clears it. |
 | `last_used_at` | `TIMESTAMPTZ` | | Last authenticated `/mcp` request on this connection. NULL = none recorded: a connection from before the table existed, or one not used since. Not backfilled — a stamped `now()` would claim a use that did not happen. |
 
-RLS enabled + forced, own-user policy (the `mcp_access_tokens` pattern). The stamp and the admin list use the service role with the user named explicitly. A restore leaves the rows in place: it revokes every authorization (FU-076) but does not delete them, so a restored connection keeps its name and reads as revoked.
+RLS enabled + forced, own-user policy (the `mcp_access_tokens` pattern). The stamp and the admin list use the service role with the user named explicitly. A restore leaves the rows in place: it revokes every authorization (FU-076) but does not delete them, so a restored connection keeps its name and reads as revoked. Index `idx_oauth_connection_meta_user (user_id)`. Grants: `coffer_app` SELECT, INSERT, UPDATE, DELETE; `coffer_service` ALL.
 
 ### `mcp_tool_invocations`
 
@@ -2199,15 +2236,18 @@ Per-call audit of MCP **write**-tool invocations (migration 170, ADR-0081 D3; tw
 | `completed_at` | `TIMESTAMPTZ` | NULL; CHECK `(status = 'pending') = (completed_at IS NULL)` | Finalize instant; NULL while pending. |
 | `trace_id` | `TEXT` | NULL | `HttpContext.TraceIdentifier`, correlating the row with the app log line + client response. |
 
+Index `idx_mcp_tool_invocations_user_time (user_id, created_at DESC)` (migration 170). `coffer_app` holds SELECT and INSERT only and `coffer_service` holds ALL; the RLS policy `mcp_tool_invocations_per_user` is FOR ALL TO coffer_app, but the grant limits `coffer_app` to those two.
+
 ### Tables this document deliberately does not describe
 
 Five tables exist in the schema and have no section here, on purpose:
 
 * `OpenIddictApplications`, `OpenIddictAuthorizations`, `OpenIddictScopes`,
-  `OpenIddictTokens` — created and owned by the OpenIddict library's own
-  migrations, not by `db/migrations/`. Their shape is the library's to change,
-  and documenting a copy here would rot silently on the next package bump. See
-  [decisions/0063-mcp-server-and-reporting.md](decisions/0063-mcp-server.md)
+  `OpenIddictTokens` — created by `db/migrations/146_openiddict.sql`, hand-transcribed
+  from OpenIddict 7.5.0's EF Core model (Coffer uses DbUp, not EF migrations).
+  Their shape is the library's to change, and documenting a copy here would rot
+  silently: a package bump that changes the model needs a new migration. See
+  [decisions/0063-mcp-server.md](decisions/0063-mcp-server.md)
   for how they are used. A restore sets every authorization's and token's
   `Status` to `revoked` (FU-076) and keeps the applications, so a connector signs
   in again rather than registering anew. Coffer writes one key of its own into an
@@ -2225,15 +2265,15 @@ omission was deliberate.
 
 ### `admin_audit_events`
 
-Durable record of deployment-level administrative actions on key material (migration 191, [decisions/0092-kek-lifecycle-in-the-ui.md](decisions/0092-kek-lifecycle-in-the-ui.md) D2). Once the master KEK became viewable and rotatable from the UI, "who saw the key, and when" had to be answerable after the fact — and until 191 the only record was the application log, which rotates away and isn't queryable. Scope is deliberately administrative-and-global rather than "everything": the two existing audit surfaces don't fit and weren't stretched — `ledger_operations` (ADR-0055) is per-ledger and RLS-scoped, `mcp_tool_invocations` (ADR-0081) is the MCP **write** audit. This table is for actions that belong to the *deployment*. The vocabulary lives in `AdminAuditActions`: `master-key.revealed` / `.rotated` / `.adopted` / `.shown-at-setup`, plus `backup-passphrase.revealed` (migration 192), and the privilege changes (FU-090, no migration): `user.admin-granted` / `.admin-revoked` / `.disabled` / `.enabled`, `member.role-changed` / `.removed`, `invite.issued` / `.revoked`. The setup disclosure is its own action rather than folded into `.revealed`, so an auditor can tell the unavoidable bootstrap showing — which happens once per install and has no fresh-assertion gate, the registration ceremony being the proof — from a deliberate later one.
+Durable record of deployment-level administrative actions on key material (migration 191, [decisions/0092-kek-lifecycle-in-the-ui.md](decisions/0092-kek-lifecycle-in-the-ui.md) D2). Once the master KEK became viewable and rotatable from the UI, "who saw the key, and when" had to be answerable after the fact — and until 191 the only record was the application log, which rotates away and isn't queryable. Scope is deliberately administrative-and-global rather than "everything": the two existing audit surfaces don't fit and weren't stretched — `ledger_operations` (ADR-0055) is per-ledger and RLS-scoped, `mcp_tool_invocations` (ADR-0081) is the MCP **write** audit. This table is for actions that belong to the *deployment*. The vocabulary lives in `AdminAuditActions`: `master-key.revealed` / `.rotated` / `.adopted` / `.adopted-new` / `.shown-at-setup`, `mcp.connection-revoked`, the upgrade actions `upgrade.started` / `.settings-changed` / `.token-changed` (ADR-0110), plus `backup-passphrase.revealed` (migration 192), and the privilege changes (FU-090, no migration): `user.admin-granted` / `.admin-revoked` / `.disabled` / `.enabled`, `member.role-changed` / `.removed`, `invite.issued` / `.revoked`. The setup disclosure is its own action rather than folded into `.revealed`, so an auditor can tell the unavoidable bootstrap showing — which happens once per install and has no fresh-assertion gate, the registration ceremony being the proof — from a deliberate later one.
 
-**Append-only, and deliberately not pruned.** `AdminAuditRepository` exposes append + read and nothing else: a row the party it describes could edit wouldn't be worth writing. `AuditRetentionService` trims `ledger_operations` and `mcp_tool_invocations` on `Api:AuditRetentionDays` because those are high-volume operational records; key access is the opposite — a handful of rows per install, ever, whose whole value is that they are old — so the service explicitly skips this table and says so at the call site.
+**Append-only, and deliberately not pruned.** `AdminAuditRepository` exposes append + read and nothing else: a row the party it describes could edit wouldn't be worth writing. `AuditRetentionService` trims `ledger_operations` and `mcp_tool_invocations` on `Api:AuditRetentionDays` because those are high-volume operational records; key access is the opposite — low volume (key access, privilege changes, connection revocations, upgrades), whose whole value is that the rows are old — so the service explicitly skips this table and says so at the call site.
 
 | Column | Type | Constraints / FK | Notes |
 |---|---|---|---|
 | `id` | `UUID` | PK `pk_admin_audit_events`, DEFAULT `gen_random_uuid()` | |
 | `occurred_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | Indexed DESC (`ix_admin_audit_events_occurred_at`) — newest-first, optionally filtered by `action`, is the only query shape this table has. |
-| `action` | `TEXT` | NOT NULL, CHECK `ck_admin_audit_events_action` (`action <> ''`) | Stable event name. The emptiness CHECK is the *only* constraint: the value set is deliberately **not** enumerated in SQL. An enumerated CHECK needs a migration to admit each new string, and an audit log is exactly the kind of table that grows new event types — so the vocabulary lives in the `AdminAuditActions` C# constants instead. This is the repo's position on vocabulary columns; migrations 212, 214 and 216 cite 191 for it. |
+| `action` | `TEXT` | NOT NULL, CHECK `ck_admin_audit_events_action` (`action <> ''`) | Stable event name. The emptiness CHECK is the *only* constraint: the value set is deliberately **not** enumerated in SQL. An enumerated CHECK needs a migration to admit each new string, and an audit log is exactly the kind of table that grows new event types — so the vocabulary lives in the `AdminAuditActions` C# constants instead. This is the repo's position on vocabulary columns; migrations 192 and 216 cite 191 for it, and 216 also names 212 and 214 as following the same position. |
 | `actor_user_id` | `UUID` | FK → `users(id)` ON DELETE SET NULL | Who did it. SET NULL, not CASCADE: the event must outlive the account, otherwise removing a user erases the record of what they did. NULL also covers the actor-less case — a `master-key.adopted` row is written during the adoption boot, before anyone is signed in. |
 | `detail` | `TEXT` | NULL | Free-text operator context (e.g. "rotated to v2; 3 ledger key(s)"). A `COMMENT ON COLUMN` carries the rule: **never** key material, passphrases, or ciphertext, because any admin can read it back. |
 
@@ -2319,7 +2359,7 @@ The three upgrade switches (`upgrade.in_app_enabled`, default on; `upgrade.auto_
 
 ### `ledger_snapshots`
 
-Server-side capped snapshots of the user-curated ledger graph (migration 111, ADR-0037) — the in-place recovery half of the backup design (weekly auto-snaps + manual). Capped at 5 per ledger (auto-evicted first) in `LedgerSnapshotsRepository`, **not** a DB constraint (the eviction rule is nicer in LINQ than SQL). **Where the payload lives depends on the snapshot's format version, and `content` is only the v1 answer.** v1 put gzip JSON in `content`; v2 (migration 179) leaves `content` empty and writes `content_json`; v3 (migration 193) leaves `content_json` NULL and chunks the payload into `ledger_snapshot_parts`, which is what the `ledger_snapshot_parts` section below describes. The API discriminates on `content.Length > 0`. In every version the scope is the same: the in-scope per-ledger tables built by `fn_ledger_snapshot_payload`, with operational state (feed_connections, ledger operations, sessions) and the materialized `txn_header_account_balances` excluded — balances are re-derived on restore.
+Server-side capped snapshots of the user-curated ledger graph (migration 111, ADR-0037) — the in-place recovery half of the backup design (scheduled auto-snaps + manual). Capped at 5 per ledger (auto-evicted first) in `LedgerSnapshotsRepository`, **not** a DB constraint (the eviction rule is nicer in LINQ than SQL). **Where the payload lives depends on the snapshot's format version, and `content` is only the v1 answer.** v1 put gzip JSON in `content`; v2 (migration 179) leaves `content` empty and writes `content_json`; v3 (migration 193) leaves `content_json` NULL and chunks the payload into `ledger_snapshot_parts`, which is what the `ledger_snapshot_parts` section below describes. The API discriminates on `content.Length > 0`. In every version the scope is the same: the in-scope per-ledger tables built by `fn_ledger_snapshot_payload`, with operational state (feed_connections, ledger operations, sessions) and the materialized `txn_header_account_balances` excluded — balances are re-derived on restore.
 
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
@@ -2401,6 +2441,7 @@ transaction tables.
 | `name` | `TEXT` | NOT NULL | UNIQUE per ledger via `uq_tags_name_per_ledger` (exact) and, since migration 264, `uq_tags_name_key_per_ledger` on `(ledger_id, tag_name_key(name))`: two names that differ only by case or surrounding white space are one tag. 264 merged the case variants a ledger held into the earliest created (then the lowest id), moving their links and repointing every saved report filtered on a merged variant, before creating the index. The API's dictionary re-reads a name whose save the index refused (another writer created it meanwhile) and saves once more, a rename it refuses is `tag-name-exists`, and the importer's insert conflicts on it. The pre-Phase-A global UNIQUE on `name` is dropped by migration 014. |
 | `color` | `TEXT` | | Optional UI hint |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL DEFAULT now() | |
+| `version` | `BIGINT` | NOT NULL DEFAULT 1 | Migration 317 ([ADR-0126](decisions/0126-edit-versions-for-the-rest.md)). The tag's edit version: the same rule as `accounts.version`. |
 
 ---
 
@@ -2413,8 +2454,8 @@ counts are read from `txn_leg_note_tags`. Projects from
 `live_txn_headers` + `txn_legs` (ADR-0022; rewritten by migration 023)
 directly — the header/leg override layer it used to COALESCE through was
 retired by migration 230 (ADR-0100). The column shape is migration 266's
-(see the note below the table), plus the six columns migration 301 (ADR-0114 D13, D15) appends, mapped by the EF
-`ResolvedTransactionView` entity.
+(see the note below the table), plus the six columns migration 301 (ADR-0114 D13, D15) appends and the one migration 316
+(ADR-0125) appends, `header_version`, mapped by the EF `ResolvedTransactionView` entity.
 
 Key column derivations:
 
@@ -2435,6 +2476,7 @@ Key column derivations:
 | `counterparty_amount`, `counterparty_currency_code` | `other.amount` and the other leg's account's `currency_code` (`LEFT JOIN accounts ca ON ca.id = other.account_id`), through the same `LEFT JOIN other` (migration 301, [ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md) D13). The register row carries them (`CounterpartyAmount` and `CounterpartyCurrencyCode`, and `TransferAmount` and `TransferCurrencyCode` on an investment row's transfer slot) only on a transfer between real accounts in different currencies (ADR-0114 D14, "The register row"); on a category row, a row whose other side is a category (which mirrors), a row with no other side and a transfer in one currency they are dropped. |
 | `txn_group_id` | `CASE WHEN l.header_total_postings > 1 THEN h.id ELSE NULL END` — emits `header.id` only when the header has multiple postings (preserves the pre-ADR-0022 grouping semantics expected by the API's AssembleEntries). |
 | `leg_index` | `txn_legs.posting_index` |
+| `header_version` | `header.version` (migration 316, [ADR-0125](decisions/0125-transaction-edit-versions.md)): the header's edit version, the same on every leg of the header. Read onto the register row as `version`, which an editor sends back with its write. |
 | `header_id` | `txn_headers.id` (added in migration 028 — unconditional header identity, used by the SPA's inline-edit flow which targets a header even for single-row entries where `txn_group_id` is NULL). |
 | `created_at` | `txn_legs.created_at` — leg insertion timestamp; all legs of a single header share this value (one transaction, one `now()`). |
 | `notes_kind` … `notes_header_in_play` | The row's own leg's stored memo-and-tags presentation (`txn_legs.notes_*`, migration 264): what the row shows, as its own account's register shows it. |
@@ -2446,33 +2488,43 @@ Migration 301 dropped and recreated it again, with `live_txn_headers`, `template
 
 Marked `security_invoker = true` so RLS evaluates as the caller's role (`coffer_app`), not the view owner's; `coffer_app` holds SELECT only (re-granted by 266 and again by 301).
 
-See `db/migrations/301_each_currency_keeps_its_minor_units.sql` for the current SQL.
+Migration 316 dropped and recreated it once more, with the same three views, to add `txn_headers.version`: each came back with migration 301's body and columns and one column appended, `header_version` here and `version` on `live_txn_headers`, the other two views unchanged in shape; the same `security_invoker` setting and `coffer_app` SELECT grant were re-applied.
+
+See `db/migrations/316_transactions_carry_an_edit_version.sql` for the current SQL.
 
 ### `live_txn_headers`
 
-`txn_headers WHERE NOT is_recurring_template` (migration 124, ADR-0048): the live events, so no read surface sees a reminder's template header. `resolved_transactions` projects from it, and the SQL balance and holdings recomputes read it. Its columns are `txn_headers`' except `memo` (dropped by migration 266 with the view's other memo columns), `originating_account_id` and `ledger_operation_id`, which it has never exposed. `security_invoker = true`, and `coffer_app` holds SELECT only (both re-applied by 266 and by 301, which each recreated the view).
+`txn_headers WHERE NOT is_recurring_template` (migration 124, ADR-0048): the live events, so no read surface sees a reminder's template header. `resolved_transactions` projects from it, and the SQL balance and holdings recomputes read it. Its columns are `txn_headers`' except `memo` (dropped by migration 266 with the view's other memo columns), `originating_account_id` and `ledger_operation_id`, which it has never exposed; `version` (migration 316) is the last. `security_invoker = true`, and `coffer_app` holds SELECT only (both re-applied by 266 and by 301, which each recreated the view).
 
 ### `template_txn_headers`
 
-`txn_headers WHERE is_recurring_template` (migration 124): the reminder templates. The same columns as `live_txn_headers` without `ingest_amount`, `review_cleared_amount` and `review_cleared_by_match`, and the same `security_invoker` setting and grant (migrations 266 and 301).
+`txn_headers WHERE is_recurring_template` (migration 124): the reminder templates. The same columns as `live_txn_headers` without `ingest_amount`, `review_cleared_amount`, `review_cleared_by_match` and `version`, and the same `security_invoker` setting and grant (migrations 266 and 301).
 
 ### `balance_walk_headers`
 
-`live_txn_headers WHERE is_merged_into IS NULL AND NOT is_hidden` (migration 277): the headers the balance walk counts, those that carry a running balance. Columns `id`, `ledger_id`, `posted_at`, `seq`. `balance_walk` reads its headers from it, and `fn_recompute_balances_for_account` its seed, so the walk and the seed cannot disagree about which headers count. `security_invoker = true`, and `coffer_app` holds SELECT only. Migration 301 recreated it with the same body and comment, because it reads `live_txn_headers`, which 301 recreated.
+`live_txn_headers WHERE is_merged_into IS NULL AND NOT is_hidden` (migration 277): the headers the balance walk counts, those that carry a running balance. Columns `id`, `ledger_id`, `posted_at`, `seq`. `balance_walk` reads its headers from it, and `fn_recompute_balances_for_account` its seed, so the walk and the seed cannot disagree about which headers count. `security_invoker = true`, and `coffer_app` holds SELECT only. Migrations 301 and 316 each recreated it with the same body and comment, because it reads `live_txn_headers`, which each of them recreated (316 added `version`).
+
+### `user_visible_ledgers`
+
+`user_ledger_grants` joined to `ledgers` on `ledgers.id = ledger_id` (migration 014): `user_id`, `ledger_id`, `role`, `ledger_name` (`ledgers.name`) and `granted_at`, the ledgers a user holds any role on. Used by the login-time picker and the auto-open validation. `security_invoker = true` (migration 017), so the caller's RLS on the underlying tables applies.
+
+### `account_current_balances`
+
+Documented under [Current balance](#current-balance--account_current_balances-view) in the Triggers section.
 
 ---
 
 ## Functions
 
 The API uses Postgres-side functions for paths whose shape doesn't fit
-cleanly in LINQ — read paths and set-based recomputes both. **Forty-nine** are
+cleanly in LINQ — read paths and set-based recomputes both. **Fifty-one** are
 bound to EF via `HasDbFunction` in `AppDbContext.OnModelCreating`; the C#
 method on `AppDbContext` is a translation anchor only — its body is
 never executed. Three are documented in full below and the others are
 tabulated after them, followed by the ones only SQL calls.
 
 The register's keyset page and its filter were the SQL functions
-`register_entry_keys` and `register_filtered_entries` (migrations 019 to 226)
+`register_entry_keys` and `register_filtered_entries` (migrations 019 to 257)
 until migration 266 dropped them: they keyed and filtered entries on the view's
 own memo and tag columns, which 266 dropped too. The register reads the stored
 presentation through `RegisterQuery` (LINQ over `resolved_transactions`), which
@@ -2503,7 +2555,7 @@ Recursive walker that returns the root-to-leaf category path as a
 `/`-joined string (e.g. `Food/Groceries/Produce`). Used by the
 `resolved_transactions` view to render `counterparty_account_name`
 without the consumer having to walk `accounts.parent_id` themselves.
-Defined in migration 020.
+Defined in migration 021.
 
 ### `security_price_upsert_from_trade(p_ledger_id, p_security_id, p_day, p_price, p_currency_code)`
 
@@ -2679,8 +2731,8 @@ it is the check's finding and not also advice):
 - `fn_trade_price_check`, the checker. It re-states the rule rather than calling
   it so that it can catch the WRITERS diverging — a checker that reuses the
   writer's code cannot catch the writer being wrong. That has a matching blind
-  spot, recorded in FU-048: when the RULE is wrong, both sides compute the same
-  wrong answer and the check reports healthy. Since migration 274 it also reads the
+  spot: when the RULE is wrong, both sides compute the same wrong answer and the
+  check reports healthy. Since migration 274 it also reads the
   currency of the brokerage that made the picked trade (`fn_trade_currency`, the rule's)
   and compares the stored row's currency with it.
 - `fn_unbacked_price_dates`, the advisory's dates in one pass (migration 241),
@@ -2696,12 +2748,12 @@ it is the check's finding and not also advice):
 
 ### The rest of the bound functions
 
-Fifty functions are bound via `HasDbFunction`; the three above (two bound, plus the
+Fifty-one functions are bound via `HasDbFunction`; the three above (two bound, plus the
 SQL-only `account_path`) are documented in full because their signatures are contracts
 callers have to match. The
 remainder are listed rather than expanded — each is a single-purpose call whose
 shape lives in its migration — so that this section answers "what runs in the
-database" completely rather than partially. Four rows sit beside the bound functions
+database" completely rather than partially. Some rows sit beside the bound functions
 they serve but are SQL-only, marked so in their notes.
 
 | Function | What it does | Notes |
@@ -2745,11 +2797,11 @@ they serve but are SQL-only, marked so in their notes.
 | `fn_ledger_write_lock(ledger_id, wait_ms)` | The ledger write lock: a transaction-scoped advisory lock on `coffer.ledger-write:<ledger_id>`, taken as the first statement of a transaction that writes to the ledger and can recompute its balances or holdings; returns true. | **Migration 275.** Refuses (SQLSTATE 25000) a transaction that has already written or row-locked anything without it (a row lock assigns a transaction id as a write does, so `fn_lock_*` and the trade-price `FOR SHARE` count), unless the transaction inserted the ledger row (the Moneydance import) or the session is a migration's (`MigrationRunner` connects with `coffer.migration_session = on`; the function then does nothing); refuses any isolation level but READ COMMITTED, and a session that holds another advisory lock other than the same ledger's snapshot-create lock, so it comes before the reminder slot lock (all 25000); refuses a null ledger or a wait that is not positive (22023). Does nothing when the transaction already holds it (the transaction-local setting `coffer.ledger_write_held` lists the ledgers it took) or the session holds the session form. Waits at most `wait_ms` under a transaction-local `lock_timeout` restored once granted, then refuses with SQLSTATE `LW001`, which the API answers as a 422 `ledger-write-busy`; the default, 15000, is half the API's 30-second command timeout, and the API passes half of its context's own (`LedgerWriteLock.BeginLedgerWriteAsync`, which opens a READ COMMITTED transaction when none is open). `fn_recompute_balances_for_account` and `recompute_holdings_cost_basis` call it themselves with the default wait. Writers that recompute neither but lock or write rows such a transaction goes on to need take it first too (ADR-0112 D3): a tag merge, delete or clean-up, a budget fill, a feed connection's delete and a ledger's delete. So do a typed budget target and a reporting-currency change (`PATCH /api/ledgers/{id}`), so a target is stamped with the reporting currency current when it commits (ADR-0112 D3, 2026-11-13 amendment; ADR-0114 D12), and the market-series writers (`MarketSeriesFetcher`, `MarketSeriesRepository`), so two runs take turns. Writes to one ledger take turns; reads, snapshot creates and other ledgers do not wait ([ADR-0112](decisions/0112-one-write-lock-per-ledger.md)). Bound as a TVF; EXECUTE is granted to `coffer_app` and `coffer_service`. |
 | `fn_ledger_write_session_lock(ledger_id, wait_ms)` / `fn_ledger_write_session_unlock(ledger_id)` | The ledger write lock held by a session until released. | **Migration 275.** For snapshot restore, whose transaction is REPEATABLE READ: taken before that transaction begins, released after it ends, so the restore and the ledger's writers take turns; while the session holds it, `fn_ledger_write_lock` does nothing there. Refuses after a write or row lock and while the session holds another advisory lock other than the ledger's snapshot-create lock; waits and refuses as the transaction form does. |
 | `reminder_occurrence_lock(recurring_transaction_id, occurrence_date)` | Advisory lock for one series occurrence. | Stops the auto-post job and a hand-fire from materializing the same occurrence twice, and a fire and a skip from both acting on one. A fire takes it after its ledger's write lock (`fn_ledger_write_lock`), so fires of one ledger take turns whatever their occurrence ([ADR-0112](decisions/0112-one-write-lock-per-ledger.md), superseding migration 218's parallel slots); a skip takes it alone. |
-| `reminder_estimate_samples(recurring_transaction_id, …)` | The prior amounts an estimated reminder averages over. | Backs `estimate_sample_count`. |
+| `reminder_estimate_samples(ledger_id, recurring_transaction_id)` | The prior amounts an estimated reminder averages over. | Backs `estimate_sample_count`. |
 | `ledger_snapshot_payload(ledger_id)` | Builds a snapshot's payload from the in-scope tables. | The captured set is `fn_ledger_snapshot_part_names()`; `SchemaDriftGuardTests` asserts the payload's keys match it. |
-| `ledger_snapshot_write(…)` / `ledger_snapshot_restore(…)` | Write and replay a snapshot payload. | v3 chunks through `ledger_snapshot_parts`; `ledger_snapshot_restore_stored` is the stored-payload variant. `ledger_snapshot_write` takes an optional third argument, the chunk size (default 2000, migration 247) — EF binds the two-argument form. Both restore paths finish with `fn_ledger_snapshot_reconcile_external_refs`, which applies an FK's own `ON DELETE` action to a restored row whose parent outside the snapshot has since been deleted: an account's deleted bank connection (migration 247), and a header's or a promotion's run pruned by audit retention (migration 302). Since migration 306 it also hands over the saved reports and pins the restore put back of anyone with no grant on the ledger (`saved_reports_hand_over_former_members`), since a snapshot holds them but not the grants. Since 302 it takes the restore's expected row counts per table and returns them less the rows it deleted (since 306 the reports and pins that went too, counted from the tables, as a private report deleted takes other members' pins on it), which `fn_ledger_snapshot_verify_restored` then checks. Every FK the fix-up reconciles is `DEFERRABLE INITIALLY DEFERRED`, so the restored row lands first and the restore's `SET CONSTRAINTS ALL IMMEDIATE` checks it after the fix-up. A restore runs while its session holds the ledger write lock's session form (`fn_ledger_write_session_lock`, see `ledger_snapshots`). |
+| `ledger_snapshot_write(…)` / `ledger_snapshot_restore(…)` | Write and replay a snapshot payload. | v3 chunks through `ledger_snapshot_parts`; `ledger_snapshot_restore_stored` is the stored-payload variant. `fn_ledger_snapshot_restore_parts(ledger_id, snapshot_id)` (last redefined in migration 310) replays a v3 snapshot's `ledger_snapshot_parts` rows, and the restore calls it; `fn_ledger_snapshot_parts_payload(snapshot_id)` reassembles the parts into the single v2-shaped payload (migration 193; empty parts give `[]`, not `[null]`, since 195). Both are granted to `coffer_app`. `ledger_snapshot_write` takes an optional third argument, the chunk size (default 2000, migration 247) — EF binds the two-argument form. Both restore paths finish with `fn_ledger_snapshot_reconcile_external_refs`, which applies an FK's own `ON DELETE` action to a restored row whose parent outside the snapshot has since been deleted: an account's deleted bank connection (migration 247), and a header's or a promotion's run pruned by audit retention (migration 302). Since migration 306 it also hands over the saved reports and pins the restore put back of anyone with no grant on the ledger (`saved_reports_hand_over_former_members`), since a snapshot holds them but not the grants. Since 302 it takes the restore's expected row counts per table and returns them less the rows it deleted (since 306 the reports and pins that went too, counted from the tables, as a private report deleted takes other members' pins on it), which `fn_ledger_snapshot_verify_restored` then checks. Every FK the fix-up reconciles is `DEFERRABLE INITIALLY DEFERRED`, so the restored row lands first and the restore's `SET CONSTRAINTS ALL IMMEDIATE` checks it after the fix-up. A restore runs while its session holds the ledger write lock's session form (`fn_ledger_write_session_lock`, see `ledger_snapshots`). |
 | `ledger_delete(ledger_id)` | Deletes a ledger and everything scoped to it. | One function so the delete order is stated once rather than reconstructed by an ORM. `LedgersRepository.DeleteAsync` calls it in a transaction that takes the ledger write lock (`fn_ledger_write_lock`) first, so a write to the ledger in flight finishes before the wipe and one that starts later waits for it. |
-| `restore_readiness()` | The connecting role, the live database, and whether the role may create databases and owns this one. | Migration 246. A backup restore builds a new database and swaps it in, which needs both; the restore endpoints refuse before staging when either is missing. |
+| `restore_readiness()` | The connecting role, the live database, whether the role may create databases and owns this one, the database's locale provider, and its restore marker (the database COMMENT). | Migration 246. The locale provider lets staging refuse an ICU database, since the swap rebuilds a libc one only. A restore stamps the marker `coffer-restore:<attempt>:<replaced-name>`, so a boot that died after the swap recognises its own restore and does not run it again. A backup restore builds a new database and swaps it in, which needs both; the restore endpoints refuse before staging when either is missing. |
 | `snapshot_ledger_lock(ledger_id)` / `snapshot_ledger_unlock(ledger_id)` | A SESSION advisory lock serialising snapshot creates for one ledger. | Migration 247. Taken before the capture transaction and released after it: the five-snapshot cap is checked before the capture, so without the lock two concurrent creates can both pass it. A lock inside the REPEATABLE READ transaction would come after its snapshot. Since migration 275 the lock refuses a session that holds the same ledger's write lock: the snapshot-create lock is taken first. |
 | `tag_name_key(name)` | The one definition of "the same tag name": `lower()` of the name with leading and trailing white space removed, white space being .NET's `char.IsWhiteSpace` set written out character by character (the set `string.Trim()` uses, which the writers store). | Migration 263. `IMMUTABLE STRICT`, `pg_catalog`-qualified and with no SET clause, so it means the same under any `search_path` and the planner inlines it into the queries that compare keys. Every name-to-id lookup goes through it, and migration 264's unique index `uq_tags_name_key_per_ledger` is on it. `[[:space:]]` is not used because it follows the server locale. EXECUTE is granted to `coffer_app`. |
 | `tag_name_keys(names)` | One row `(name, key)` per name of an array: `tag_name_key` over a request's names. | Migration 263. The row source the API joins to `tags` in LINQ, so a request's names (saved or not yet) are keyed in SQL in the same round trip; EF cannot root a query on a parameter array, and folding them in .NET would be a second definition of the rule. Not STRICT, so it inlines. Linear in the names and the ledger's tags: the match plans as a hash or merge join. EXECUTE is granted to `coffer_app`. |
@@ -2758,7 +2810,7 @@ they serve but are SQL-only, marked so in their notes.
 | `saved_reports_repoint_security(ledger_id, from_security_id, to_security_id)` | On a security merge, rewrites one security to the other in `spec.securityIds` on every saved report of the ledger, every member's included, each list then naming a security once; returns the reports changed and, of those, the ones the caller can see. | **Migration 308** ([ADR-0118](decisions/0118-investment-balance-and-loan-reports.md) D13), the category repoint's twin, for the same reason and with the same checks: an owner or editor grant (`insufficient_privilege`), two different securities of the ledger (`invalid_parameter_value`). Called by `SecuritiesRepository.MergeSecuritiesAsync` inside the merge's transaction, after the provider mappings move and before the source is deactivated, and never on a dry run, so a failed merge leaves the reports as they were; the merge's result does not count them. Writes `spec.securityIds` and nothing else (`updated_at` stays). `SECURITY DEFINER`, pinned `search_path`; EXECUTE is granted to `coffer_app` only. |
 | `saved_reports_hand_over(ledger_id, member_user_id, removed_by)` | A removed member's saved reports on one ledger: the shared ones pass to an heir, renamed on a clash; the private ones and the member's pins are deleted. Returns the heir and how many reports passed on, were renamed and were deleted, and how many pins went. | **Migration 306.** Called by `LedgersRepository.RemoveMemberAsync` as the service role, in the removal's SERIALIZABLE transaction, after the grant's delete; it refuses (`invalid_parameter_value`) while the member still holds a grant, when `removed_by` is someone else without an owner grant, and when no human owner is left to inherit. The heir is `removed_by` when that is someone else; otherwise the ledger's longest-standing other human owner (`granted_at`, then user id), never the system identity. See `saved_reports` for the renaming. Also called, with no remover, by `saved_reports_hand_over_former_members` (below). Not a definer: its callers (the removal, migration 306, a snapshot restore's fix-up) run as its owner, which bypasses RLS; PUBLIC's EXECUTE is revoked and nobody is granted it, so no request can reach it. |
 
-`account_path(account_id)` is documented above but is NOT one of the forty-nine — it
+`account_path(account_id)` is documented above but is NOT one of the fifty-one — it
 is called from SQL (the resolved view) rather than bound through EF.
 
 Nor are migration 306's readers and rewrite of the ids inside a saved report's spec,
@@ -2828,9 +2880,20 @@ migration 301, [ADR-0114](decisions/0114-benchmarks-and-currency-conversion.md)
 D15 (settled by Claude, 2026-11-16): a currency code's ISO 4217 minor units, 0, 2 or 3.
 It is `IMMUTABLE`, generated from the checked-in ISO 4217 data file that the API and the
 SPA compile in, and pinned to that file by a guard test. It returns 2 for a stored
-account or ledger code that would now be refused for any reason (see Conventions). Only
+account or ledger code that would now be refused for any reason (see Conventions).
 `recompute_holdings_cost_basis` and `realized_gains_walk` read it, so they round at the
-same places, half away from zero.
+same places, half away from zero; since migration 314 the trade-price rule reads it too,
+for the precision test (see `fn_leg_prices_a_day`).
+
+Nor is `numeric_product(values NUMERIC[])`, added by migration 200: the exact `NUMERIC`
+product of an array (NULL elements skipped; an empty or NULL array gives 1). It is
+`IMMUTABLE`, `PARALLEL SAFE` and written in SQL so it inlines. It is built on the SQL
+function `numeric_mul(a, b)` and the aggregate `numeric_product_agg(NUMERIC)`
+(`INITCOND` 1), both created in the same migration. Split ratios are folded with it
+because `exp(sum(ln()))` is float and would turn a whole-share position into one a hair
+short of whole. `holdings_market_value_as_of_set`, `holdings_cost_basis_as_of` and the
+last-trade-price and valuation functions call it. `EXECUTE` is granted to `coffer_app` on
+`numeric_product` only.
 
 ### Trigger functions
 
@@ -2969,16 +3032,19 @@ sidebar's balances and the overview on the default, four-times and long-lived sh
 ADR-0019's symmetric-pair trigger (`fn_validate_counterparty_symmetric`)
 was retired when the legacy `transactions` table dropped in migration
 025. ADR-0022 replaces it with a structural invariant: the unique
-index `(header_id, posting_index, account_id)` on `txn_legs` enforces
-that each posting has exactly two legs on distinct accounts. "Other
-side of this leg" is one self-JOIN away:
+index `(header_id, posting_index, account_id)` on `txn_legs` guarantees
+that a posting touches each account at most once. A well-formed posting
+has exactly two legs, so "other side of this leg" is one self-JOIN away.
+The two-legs-per-posting rule is no longer enforced by the database: the
+cardinality and completeness triggers were dropped in migrations 085 and
+086, and the API holds the rule under ADR-0032.
 
 ```sql
 SELECT * FROM txn_legs
 WHERE header_id = $1 AND posting_index = $2 AND id != $3;
 ```
 
-Exactly one row by invariant. No deferred trigger needed.
+Exactly one row when the API-held invariant holds. The database does not enforce it.
 
 ### Folder cycle guard on `account_folders` (dropped)
 
@@ -2998,6 +3064,8 @@ has been re-justified against ADR-0032's gates since that ADR; FU-099 tracks it.
 
 ## Indexes
 
+This table lists every explicit index, grouped by table. Primary-key and constraint-backed indexes (UNIQUE and EXCLUDE constraints) are documented under their table, with one exception listed here for its read pattern (marked as a constraint).
+
 | Index | Table | Purpose |
 |---|---|---|
 | `uq_txn_headers_ledger_external_id` | `txn_headers(ledger_id, external_id) WHERE external_id IS NOT NULL` | Idempotent re-import key at the event level (ADR-0022). |
@@ -3009,28 +3077,100 @@ has been re-justified against ADR-0032's gates since that ADR; FU-099 tracks it.
 | `idx_thab_account_ledger` | `txn_header_account_balances(account_id, ledger_id)` | Migration 089. An account's running balances. Since migration 279 `account_balances_as_of_now` counts them here, which bounds its walk of `idx_txn_headers_ledger_posted_seq`, and reads them here, each row's header by key, when the walk finds none. |
 | `idx_txn_headers_is_merged_into` | `txn_headers(is_merged_into) WHERE is_merged_into IS NOT NULL` | Merged-into chain lookups; partial because most rows are NULL. |
 | `idx_txn_headers_originating_account` | `txn_headers(originating_account_id, ledger_id)` | Migration 263. Backs the composite FK's RESTRICT check on an account delete, and the writers that hand ownership from one account to another. |
+| `idx_txn_headers_needs_review` | `txn_headers(ledger_id) WHERE needs_review` | Migration 037. The needs-review inbox; partial because most rows are not flagged. |
+| `idx_txn_headers_recurring_template` | `txn_headers(id) WHERE is_recurring_template` | Migration 124. Small partial index over the reminder template headers, to partition them from live rows. |
+| `idx_txn_headers_recurring_transaction_id` | `txn_headers(recurring_transaction_id, ledger_id) WHERE recurring_transaction_id IS NOT NULL` | Migration 124. Fired occurrences back to their reminder series. |
+| `idx_txn_headers_ledger_operation` | `txn_headers(ledger_operation_id) WHERE ledger_operation_id IS NOT NULL` | Migration 221. Finds the rows one import created so the import can be reversed; NULLs skipped to avoid write cost. |
 | `uq_txn_legs_posting` | `txn_legs(header_id, posting_index, account_id)` | Two-legs-per-posting invariant + the importer's natural key for an inserted leg. |
 | `idx_txn_legs_header_posting` | `txn_legs(header_id, posting_index)` | "All legs of this header" — drives AssembleEntries. |
 | `idx_txn_legs_account_id` | `txn_legs(account_id)` | Per-account leg lookup + the balance recompute's per-account scan. Also the ledger's first invested day (`NeededFxPairs.FirstLivePostingOfFewAsync`, ADR-0114 D11): a bitmap scan of its investment accounts' legs, their distinct headers, and each header's posting day looked up by key (`uq_txn_headers_id_ledger`) in a scalar subquery, so it reads those accounts' legs and one header per event on them, however many headers lie before the first. Written as a join, the planner hashed a scan of every header of the ledger instead; as the first header in posting order, it walked `idx_txn_headers_ledger_posted_seq` over the whole history before the first investment. |
 | `idx_txn_legs_security_id` | `txn_legs(security_id) WHERE security_id IS NOT NULL` | Per-security investment register query. |
+| `idx_txn_legs_account_security_qty` | `txn_legs(account_id, security_id) WHERE security_id IS NOT NULL AND quantity IS NOT NULL` | Migration 073. The holdings cost-basis recompute's inner walk; partial, so bank legs are ignored. |
+| `idx_txn_legs_ledger_id` | `txn_legs(ledger_id)` | Migration 049. Plain per-ledger lookup, added with the ledger-isolation composite foreign keys. |
 | `ix_txn_leg_tags_ledger_tag` | `txn_leg_tags(ledger_id, tag_id)` | Migration 243. "Which legs carry this tag?", the direction the primary key cannot serve. |
 | `ix_txn_leg_note_tags_header` | `txn_leg_note_tags(header_id)` | Migration 264. A recompute reads a header's stored tag rows. |
 | `ix_txn_leg_note_tags_tag_in_play` | `txn_leg_note_tags(tag_id, leg_id) WHERE in_play` | Migration 264. A tag filter or report starts from the tag: its headers, then its legs. |
 | `ix_txn_leg_note_tags_ledger_tag` | `txn_leg_note_tags(ledger_id, tag_id)` | Migration 264. Serves the cascade from a deleted tag, which matches every role and so cannot use the partial index. |
 | `idx_holdings_account` | `holdings(account_id, security_id)` | Per-account positions |
+| `idx_holdings_ledger_id` | `holdings(ledger_id)` | Migration 049. Per-ledger lookup and foreign-key support for ledger isolation. |
 | `idx_prices_security_date` | `security_prices(security_id, price_date DESC)` | Latest price lookup |
-| `uq_fx_rates_pair_day` | `fx_rates(ledger_id, from_currency, to_currency, rate_date)` | Migration 280. One rate per pair and day, whatever its source, and the last rate on or before a day for a pair, read as a backward scan (see `fx_rates`). |
+| `idx_security_prices_ledger_id` | `security_prices(ledger_id)` | Migration 049. Per-ledger lookup and foreign-key support for ledger isolation. |
+| `uq_fx_rates_pair_day` | `fx_rates(ledger_id, from_currency, to_currency, rate_date)` (UNIQUE constraint) | Migration 280. One rate per pair and day, whatever its source, and the last rate on or before a day for a pair, read as a backward scan (see `fx_rates`). |
 | `idx_lots_holding` | `lots(holding_id) WHERE is_closed = FALSE` | Open-lot scan for sell-side matching |
+| `idx_lots_leg_id` | `lots(leg_id)` | Migration 025. Foreign-key lookup of lots by the leg that opened them (column renamed from `transaction_id` in the same migration). |
+| `idx_lots_ledger_id` | `lots(ledger_id)` | Migration 049. Per-ledger lookup and foreign-key support for ledger isolation. |
 | `idx_ledger_operations_started` | `ledger_operations(started_at DESC)` | Sync history list |
+| `idx_ledger_operations_feed_connection_started` | `ledger_operations(feed_connection_id, started_at DESC) WHERE feed_connection_id IS NOT NULL` | Migration 038 (as `idx_sync_runs_feed_connection_started`), renamed in 132 and 185. Per-connection run history, newest first; partial because non-feed operations have no connection. Also the foreign-key support index for `feed_connection_id`. |
+| `idx_ledger_operation_errors_run` | `ledger_operation_errors(ledger_operation_id)` | Migration 038 (renamed in 132 and 185). The error list entries of one operation. |
+| `idx_ledger_operation_promotions_run` | `ledger_operation_promotions(ledger_operation_id)` | Migration 038 (renamed in 132 and 185). The promote-on-clear rows of one operation. |
+| `idx_ledger_operation_promotions_header` | `ledger_operation_promotions(header_id)` | Migration 038 (renamed in 132 and 185). Promotion rows that point at a given header; also supports the header foreign key. |
 | `idx_recurring_active_due` | `recurring_transactions(next_due_date) WHERE is_active = TRUE` | Due-date scan |
-| `idx_txn_header_tags_tag` | `txn_header_tags(tag_id, header_id)` | Tag-first lookups |
+| `uq_recurring_loan_account` | `recurring_transactions(loan_account_id) WHERE loan_account_id IS NOT NULL` (UNIQUE) | Migration 168. One managed reminder per loan account. |
+| `idx_recurring_transactions_estimated` | `recurring_transactions(ledger_id) WHERE estimate_sample_count IS NOT NULL` | Migration 220. Finds the reminders whose amount is an estimate, a small subset. |
 | `uq_securities_cusip_per_ledger` | `securities(ledger_id, cusip) WHERE cusip IS NOT NULL` | Per-ledger CUSIP uniqueness. Replaced the global `uq_securities_cusip` (migration 002) in migration 048 — two ledgers can each hold the same CUSIP. |
 | `uq_securities_ticker_per_ledger` | `securities(ledger_id, LOWER(ticker)) WHERE ticker IS NOT NULL` | Per-ledger, case-insensitive ticker uniqueness (migration 048). |
 | `uq_securities_external_id_per_ledger` | `securities(ledger_id, external_id) WHERE external_id IS NOT NULL` | Idempotent source-system upsert (Moneydance imports), scoped per-ledger so two ledgers can each carry the same MD security id. Replaced the global `uq_securities_external_id` in migration 014. |
 | `uq_accounts_external_id_per_ledger` | `accounts(ledger_id, external_id) WHERE external_id IS NOT NULL` | Idempotent source-system upsert (Moneydance imports), scoped per-ledger. Replaced the global `uq_accounts_external_id` in migration 014. |
+| `idx_accounts_parent_id` | `accounts(parent_id) WHERE parent_id IS NOT NULL` | Migration 120. Parent lookups; nullable and mostly NULL, so only populated rows are indexed. |
+| `idx_accounts_holdings_account_id` | `accounts(holdings_account_id) WHERE holdings_account_id IS NOT NULL` | Migration 120. Foreign-key lookup for the holdings account link; nullable, so partial. |
+| `idx_accounts_feed_connection_id` | `accounts(feed_connection_id) WHERE feed_connection_id IS NOT NULL` | Migration 120. Foreign-key lookup for the feed connection link; nullable, so partial. |
 | `uq_recurring_external_id` | `recurring_transactions(ledger_id, external_id) WHERE external_id IS NOT NULL` | Idempotent source-system upsert (Moneydance reminders), scoped **per ledger**. Added global in migration 013; a UNIQUE index on `external_id` alone is not ledger-scoped, so importing the same MD export into a second ledger collides, and migration 162 re-scoped it to `(ledger_id, external_id)`. |
+| `uq_txn_headers_recurring_occurrence` | `txn_headers(recurring_transaction_id, occurrence_date) WHERE recurring_transaction_id IS NOT NULL AND occurrence_date IS NOT NULL AND NOT is_recurring_template` | Migration 218. One committed transaction per (reminder series, occurrence date); the constraint behind the reminder fire's idempotency. The template header is excluded. |
 | `uq_tags_name_per_ledger` | `tags(ledger_id, name)` | Per-ledger tag namespace. Replaced the global `tags_name_key` in migration 014. |
 | `uq_tags_name_key_per_ledger` | `tags(ledger_id, tag_name_key(name))` | Migration 264, built after its merge of existing case variants: two names that differ only by case or surrounding white space are one tag. The importer's insert conflicts on it; see `tags.name` for the API's handling. |
+| `uq_users_username` | `users(username) WHERE username IS NOT NULL` (UNIQUE) | Migration 015. Usernames are unique; the pre-existing placeholder user is renamed so a real user cannot claim the name. |
+| `idx_webauthn_credentials_user` | `webauthn_credentials(user_id)` | Migration 015. Foreign-key lookup of a user's passkey credentials. |
+| `idx_recovery_codes_user_unused` | `recovery_codes(user_id) WHERE used_at IS NULL` | Migration 015. A user's unused recovery codes; partial because used codes are not read. |
+| `idx_auth_sessions_user_active` | `auth_sessions(user_id) WHERE revoked_at IS NULL` | Migration 015. A user's non-revoked sessions; partial to skip revoked ones. |
+| `idx_webauthn_pending_challenges_expires` | `webauthn_pending_challenges(expires_at) WHERE consumed_at IS NULL` | Migration 016. Expiry sweep of unconsumed pending challenges; partial to skip consumed ones. |
+| `ix_invites_issued_by` | `invites(issued_by_user_id)` | Migration 175. Foreign-key lookup of invites by the issuing user. |
+| `ix_invites_ledger` | `invites(ledger_id) WHERE ledger_id IS NOT NULL` | Migration 175. Foreign-key lookup of invites for a ledger; partial because instance-only invites have no ledger. |
+| `uq_account_external_ids_source_extid` | `account_external_ids(ledger_id, source, external_id)` (UNIQUE) | Migration 064. One account per external id within a ledger and source. |
+| `uq_account_external_ids_account_source` | `account_external_ids(account_id, source)` (UNIQUE) | Migration 064. At most one external id per account and source. |
+| `idx_account_external_ids_account` | `account_external_ids(account_id)` | Migration 064. Per-account lookup of external ids. |
+| `uq_feed_connection_accounts_external` | `feed_connection_accounts(feed_connection_id, external_id)` (UNIQUE) | Migration 041. One row per provider account within a connection. |
+| `idx_feed_connection_accounts_conn` | `feed_connection_accounts(feed_connection_id)` | Migration 041. A connection's accounts. |
+| `uq_account_folders_sibling_name` | `account_folders(ledger_id, account_type, parent_id, lower(name))` (UNIQUE, NULLS NOT DISTINCT) | Migration 258. Folder names are unique among siblings, case-insensitively; top-level folders of one type collide too; the leading columns serve child lookups. |
+| `ix_account_folder_members_folder` | `account_folder_members(folder_id, ledger_id, account_type)` | Migration 258. Members of a folder; backs the composite foreign key to the folder. |
+| `idx_in_kind_conversions_ledger` | `in_kind_conversions(ledger_id)` | Migration 310. Foreign key and row-level-security scope lookup on ledger. |
+| `idx_in_kind_conversion_originals_conversion` | `in_kind_conversion_originals(conversion_id)` | Migration 310. Finds the hidden original rows belonging to one conversion. |
+| `idx_in_kind_conversion_originals_ledger` | `in_kind_conversion_originals(ledger_id)` | Migration 310. Foreign key and row-level-security scope lookup on ledger. |
+| `idx_txn_leg_recon_ledger` | `txn_leg_recon(ledger_id)` | Migration 171. Plain per-ledger lookup on the per-account reconciliation status table. |
+| `idx_security_splits_ledger_id` | `security_splits(ledger_id)` | Migration 060. Per-ledger lookup on the splits table. |
+| `idx_security_splits_security_split_at` | `security_splits(security_id, split_at)` | Migration 060. Splits of a security in date order. |
+| `uq_security_splits_external_id_per_ledger` | `security_splits(ledger_id, external_id) WHERE external_id IS NOT NULL` (UNIQUE) | Migration 060. Idempotent source-system upsert of splits, scoped per ledger. |
+| `idx_provider_security_mappings_security` | `provider_security_mappings(security_id)` | Migration 075. Mappings looked up by security. |
+| `idx_realized_gains_security` | `realized_gains(security_id)` | Migration 148. Realized gains by security. |
+| `idx_realized_gains_account` | `realized_gains(account_id)` | Migration 148. Realized gains by account. |
+| `idx_realized_gains_sold_at` | `realized_gains(sold_at)` | Migration 148. Realized gains by sale date. |
+| `idx_security_components_security` | `security_components(security_id)` | Migration 150. Components of a security (classification look-through). |
+| `ix_security_components_ledger` | `security_components(ledger_id)` | Migration 247. Per-ledger lookup, added for snapshot restore completeness. |
+| `ix_saved_reports_ledger_owner` | `saved_reports(ledger_id, owner_user_id)` | Migration 244. A ledger's saved reports by owner. |
+| `uq_report_pins_saved` | `report_pins(user_id, saved_report_id) WHERE saved_report_id IS NOT NULL` (UNIQUE) | Migration 245. A user pins a saved report at most once. |
+| `uq_report_pins_catalog` | `report_pins(user_id, ledger_id, catalog_key) WHERE catalog_key IS NOT NULL` (UNIQUE) | Migration 245. A user pins a catalog report at most once per ledger. |
+| `ix_report_pins_user_ledger` | `report_pins(user_id, ledger_id, sort_order)` | Migration 245. A user's pins for a ledger in display order. |
+| `uq_feed_csv_mappings_ledger_name` | `feed_csv_mappings(ledger_id, lower(name))` (UNIQUE) | Migration 222. Mapping names are unique per ledger, ignoring case. |
+| `ix_budget_targets_ledger_month` | `budget_targets(ledger_id, target_month)` | Migration 225. Month-first read of a ledger's budget targets; the UNIQUE (ledger_id, category_id, target_month) constraint cannot serve it. |
+| `idx_ledger_snapshots_ledger_created` | `ledger_snapshots(ledger_id, created_at DESC)` | Migration 111. A ledger's snapshots, newest first. |
+| `idx_ledger_snapshots_ledger_kind_created` | `ledger_snapshots(ledger_id, kind, created_at)` | Migration 111. The eviction rule finds the oldest auto snapshot of a ledger in O(log n). |
+| `idx_scheduled_jobs_due` | `scheduled_jobs(next_run_at) WHERE enabled` | Migration 136. The scheduler's due-job scan over enabled per-ledger jobs. |
+| `idx_global_scheduled_jobs_due` | `global_scheduled_jobs(next_run_at) WHERE enabled` | Migration 139. The scheduler's due-job scan over enabled deployment-wide jobs. |
+| `idx_mcp_access_tokens_user_active` | `mcp_access_tokens(user_id) WHERE revoked_at IS NULL` | Migration 145. A user's active (unrevoked) MCP tokens. |
+| `IX_OpenIddictApplications_ClientId` | `OpenIddictApplications("ClientId")` (UNIQUE) | Migration 146. OpenIddict schema: unique client id lookup. |
+| `IX_OpenIddictAuthorizations_ApplicationId_Status_Subject_Type` | `OpenIddictAuthorizations("ApplicationId", "Status", "Subject", "Type")` | Migration 146. OpenIddict schema: authorization lookup by application, status, subject and type. |
+| `IX_OpenIddictScopes_Name` | `OpenIddictScopes("Name")` (UNIQUE) | Migration 146. OpenIddict schema: unique scope name. |
+| `IX_OpenIddictTokens_ApplicationId_Status_Subject_Type` | `OpenIddictTokens("ApplicationId", "Status", "Subject", "Type")` | Migration 146. OpenIddict schema: token lookup by application, status, subject and type. |
+| `IX_OpenIddictTokens_AuthorizationId` | `OpenIddictTokens("AuthorizationId")` | Migration 146. OpenIddict schema: tokens of an authorization. |
+| `IX_OpenIddictTokens_ReferenceId` | `OpenIddictTokens("ReferenceId")` (UNIQUE) | Migration 146. OpenIddict schema: unique reference-token lookup. |
+| `idx_mcp_tool_invocations_user_time` | `mcp_tool_invocations(user_id, created_at DESC)` | Migration 170. A user's MCP tool-call history, newest first. |
+| `ix_admin_audit_events_occurred_at` | `admin_audit_events(occurred_at DESC)` | Migration 191. Admin audit log read newest first. |
+| `ix_system_events_occurred_at` | `system_events(occurred_at DESC)` | Migration 207. System event feed newest first. |
+| `ix_system_events_severity_occurred` | `system_events(severity, occurred_at DESC)` | Migration 207. System events filtered by severity, newest first. |
+| `ix_notification_subscribers_enabled` | `notification_subscribers(subscriber_key) WHERE is_enabled` | Migration 207. Enabled deployment-level notification subscribers. |
+| `ix_ledger_events_ledger_occurred` | `ledger_events(ledger_id, occurred_at DESC)` | Migration 208. A ledger's event feed, newest first. |
+| `ix_ledger_notification_subscribers_ledger` | `ledger_notification_subscribers(ledger_id) WHERE is_enabled` | Migration 208. Enabled notification subscribers of a ledger. |
+| `ix_ledger_consistency_state_last_checked` | `ledger_consistency_state(last_checked_at)` | Migration 242. Finds ledgers by when they were last consistency-checked. |
+| `idx_oauth_connection_meta_user` | `oauth_connection_meta(user_id)` | Migration 265. A user's OAuth connection metadata rows. |
 
 ---
 
@@ -3038,6 +3178,6 @@ has been re-justified against ADR-0032's gates since that ADR; FU-099 tracks it.
 
 | Extension | Purpose |
 |---|---|
-| `pg_trgm` | Trigram similarity for fuzzy payee matching |
-| `pgcrypto` | Cryptographic helpers; `gen_random_uuid()` is built-in PG13+ |
+| `pg_trgm` | Installed by migration 001; nothing currently uses it. Its only index (`idx_txn_payee_trgm`, migration 003) went with the legacy `transactions` table in migration 025. |
+| `pgcrypto` | Installed by migration 001; unused in SQL, since `gen_random_uuid()` is built-in PG13+ |
 | `pg_stat_statements` (recommended) | Query performance monitoring |

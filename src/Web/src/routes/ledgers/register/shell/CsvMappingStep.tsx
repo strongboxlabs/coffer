@@ -12,8 +12,9 @@ import { Button } from '@/components/ui/Button';
 import { usePendingChoiceProps } from '@/components/ui/pending';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { LayoutNameDialog } from '@/components/imports/LayoutNameDialog';
-import { errorMessage } from '@/lib/errorMessage';
+import { errorMessage, problemsOf } from '@/lib/errorMessage';
 
+import { CsvMappingProblemList } from './CsvMappingProblemList';
 import { csvDraftYaml, separatorIsGuess, type CsvDraft } from './csvDraft';
 import {
     DATE_FORMATS,
@@ -73,7 +74,7 @@ function guessedFrom(draft: CsvDraft, text: string): CsvDraft {
  * take the data away.
  */
 export function CsvMappingStep({
-    ledgerId, file, draft, onDraftChange, previewing, previewError,
+    ledgerId, file, draft, onDraftChange, previewing, previewError, previewProblems,
     onChoose, onContinue, onBack, onCancel,
 }: {
     ledgerId: string;
@@ -82,6 +83,8 @@ export function CsvMappingStep({
     onDraftChange: Dispatch<SetStateAction<CsvDraft>>;
     previewing: boolean;
     previewError: string | null;
+    /** The problems a refused preview names, when the document did not validate. */
+    previewProblems: readonly CsvMappingProblem[];
     onChoose: (mapping: CsvMappingChoice) => void;
     onContinue: () => void;
     onBack: () => void;
@@ -216,9 +219,10 @@ export function CsvMappingStep({
         onSuccess: (verdict) => setProblems(verdict.errors),
     });
 
-    // Save VALIDATES FIRST. The create endpoint refuses an invalid document, but its
-    // 422 body is not ProblemDetails, so the thrown ApiError cannot carry the problem
-    // list — validating first is what lets one click both save and explain itself.
+    // Save VALIDATES FIRST. The create endpoint refuses an invalid document and its
+    // refusal carries the list too, but validating first puts the list beside the
+    // document it describes and steps the naming dialog out of the way, so one click
+    // both saves and explains itself.
     async function validated(): Promise<boolean> {
         const verdict = await validateCsvMapping(ledgerId, yaml);
         setProblems(verdict.errors);
@@ -236,7 +240,14 @@ export function CsvMappingStep({
                 setNaming(false);
                 return null;
             }
-            return createCsvMapping(ledgerId, name, yaml);
+            try {
+                return await createCsvMapping(ledgerId, name, yaml);
+            } catch (e) {
+                // A refusal that names problems is read beside the document, and the
+                // dialog would sit in front of it, as it does when Check refuses.
+                if (problemsOf(e).length > 0) setNaming(false);
+                throw e;
+            }
         },
         onSuccess: (created) => { if (created !== null) { adopt(created); setNaming(false); } },
     });
@@ -348,6 +359,15 @@ export function CsvMappingStep({
 
     const busy = saveAs.isPending || overwrite.isPending || load.isPending;
     const saveError = saveAs.error ?? overwrite.error ?? load.error;
+    // The list beside the document: Check's, else a refused save's, else a refused
+    // Continue's. Each is reset when the document is edited, so none outlives the text
+    // it described.
+    const shownProblems: readonly CsvMappingProblem[] =
+        problems !== null && problems.length > 0
+            ? problems
+            : problemsOf(saveError).length > 0
+                ? problemsOf(saveError)
+                : previewProblems;
     // EVERY existing name, the loaded layout's own included. This button always
     // CREATES — Update is what changes a layout in place — so the name it is sitting
     // under is as unavailable as anyone else's. Excluding it let the one name most
@@ -436,7 +456,7 @@ export function CsvMappingStep({
                         ) : null}
                     </div>
 
-                    {saveError ? (
+                    {saveError && problemsOf(saveError).length === 0 ? (
                         <p role="alert" className="text-xs text-state-danger">
                             {errorMessage(saveError, 'Could not save the layout.')}
                         </p>
@@ -717,28 +737,9 @@ export function CsvMappingStep({
                             </div>
                         )}
 
-                        {problems !== null && problems.length > 0 ? (
-                            <div
-                                role="alert"
-                                className="rounded border border-state-warning/40 bg-state-warning-soft px-3 py-2 text-xs text-state-warning"
-                            >
-                                <p className="font-medium">
-                                    {problems.length} problem{problems.length === 1 ? '' : 's'}:
-                                </p>
-                                <ul className="mt-1 list-disc pl-4">
-                                    {problems.map((p, i) => (
-                                        <li key={i}>
-                                            {p.line !== null ? `line ${p.line}: ` : ''}
-                                            <span className="font-mono">
-                                                {p.path === '' ? '(document)' : p.path}
-                                            </span>
-                                            {' — '}
-                                            {p.message}
-                                        </li>
-                                    ))}
-                                </ul>
-                            </div>
-                        ) : null}
+                        {/* Check's list, else the one a refused Continue or a refused save
+                            carried: one list beside the document, whichever found them. */}
+                        <CsvMappingProblemList problems={shownProblems} />
 
                         {problems !== null && problems.length === 0 ? (
                             <p role="status" className="text-xs text-state-success">
@@ -773,7 +774,7 @@ export function CsvMappingStep({
                     <p role="alert" className="text-xs text-state-danger">{readError}</p>
                 ) : null}
 
-                {previewError !== null ? (
+                {previewError !== null && previewProblems.length === 0 ? (
                     <p role="alert" className="text-xs text-state-danger">{previewError}</p>
                 ) : null}
             </div>

@@ -533,9 +533,7 @@ public sealed class RecomputeOverlapTests : DatabaseTest
         await holder.RealizedGains.Where(g => g.LedgerId == w.Ledger.LedgerId)
             .ExecuteUpdateAsync(s => s.SetProperty(g => g.RealizedGain, g => g.RealizedGain));
 
-        var flipping = w.Client.PatchAsJsonAsync(
-            $"/api/ledgers/{w.Ledger.LedgerId}/accounts/{brokerage}/trade-commission",
-            new PatchAccountTradeCommissionRequest { Enabled = true });
+        var flipping = TradeCommission.PatchAsync(w.Factory, w.Ledger.LedgerId, brokerage, enabled: true);
         await WaitForLockWaitersOrDoneAsync(1, flipping);
         Assert.False(flipping.IsCompleted, "the flip did not wait at the held rows, so nothing was tested");
 

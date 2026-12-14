@@ -29,7 +29,7 @@ The realistic options are:
 The importer is **a .NET 10 console application**, hosted in the same
 solution that will hold the future API and worker. Specifically:
 
-- **Solution:** `Coffer.sln` at the repo root.
+- **Solution:** `Coffer.slnx` at the repo root.
 - **Project:** `src/Importer.Moneydance/Importer.Moneydance.csproj`,
   targeting `net10.0`.
 - **Tests:** `tests/Importer.Moneydance.Tests/Importer.Moneydance.Tests.csproj`
@@ -45,7 +45,7 @@ solution that will hold the future API and worker. Specifically:
   exits.
 
 Other projects (the API, the SimpleFIN sync worker, etc.) are added to
-`Coffer.sln` **only when their phase begins**. We do not pre-create empty
+`Coffer.slnx` **only when their phase begins**. We do not pre-create empty
 project shells — that's the kind of premature abstraction
 [engineering-standards.md §1](../engineering-standards.md) explicitly forbids.
 
@@ -60,9 +60,10 @@ coupled to the API's lifecycle, gave way to one import path behind the API's
 authorization and its import audit record (ADR-0071, same amendment).
 
 The console application stays, with only the read-only diagnostics `audit` and
-`reconcile` (`Importer.Moneydance.Cli/Program.cs`), which write nothing. The solution,
-project and test layout above, and Spectre.Console.Cli for the remaining commands, are
-unchanged.
+`reconcile` (`Importer.Moneydance.Cli/Program.cs`), which write nothing. The console tool
+now lives in its own project, `src/Importer.Moneydance.Cli`; `src/Importer.Moneydance` is the
+library the API and the tool share. The solution, the test project, and Spectre.Console.Cli
+for the remaining commands are unchanged.
 
 ## Consequences
 

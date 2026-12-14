@@ -239,8 +239,9 @@ source would end up under itself. The picker leaves out what it can see beneath 
 accounts read leaves out a category under an inactive one), and the server refuses the request
 (`category-cycle`, `422`) before it counts anything and again inside the merge's transaction. A
 request that does not use the picker cannot make the cycle in one request. Two edits of the
-tree racing each other are not serialised: the reparent takes no lock either, so a move that
-lands between the merge's last read and its write is not caught. The row menu offers Merge
+tree take turns: a reparent, merge, delete and create under a parent take the ledger write lock
+before they read, so a move cannot land between the merge's last read and its write
+(ADR-0126, FU-108). The row menu offers Merge
 exactly when the dialog has a destination, by one shared rule (`canMergeAway`): an active
 category that is neither the source nor beneath it, of any kind.
 

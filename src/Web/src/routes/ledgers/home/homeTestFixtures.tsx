@@ -94,7 +94,7 @@ export const TODAY = '2026-03-12';
 const accountBase = {
     ledgerId: LEDGER, parentId: null, categoryKind: null, currencyCode: 'USD',
     isActive: true, isSystem: false, feedConnectionId: null, needsReviewCount: 0,
-    holdingsAccountId: null, isTradeCommission: false,
+    holdingsAccountId: null, version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 export const account = (over: Partial<AccountSummary> & Pick<AccountSummary, 'id' | 'name' | 'accountType'>): AccountSummary =>
@@ -112,7 +112,7 @@ export const occurrence = (over: Partial<UpcomingOccurrence>): UpcomingOccurrenc
 });
 
 export const series = (over: Partial<ReminderSummary>): ReminderSummary => ({
-    id: 'series-a', payee: 'Payee A', memo: null, amount: -45, rrule: 'FREQ=MONTHLY', startDate: '2026-01-01',
+    id: 'series-a', version: 1, payee: 'Payee A', memo: null, amount: -45, rrule: 'FREQ=MONTHLY', startDate: '2026-01-01',
     endDate: null, nextDueDate: null, autoCommitDaysBefore: null, isActive: true, isLoanReminder: false,
     origin: 'manual', currencyCode: 'USD', ...over,
 });
@@ -129,6 +129,7 @@ export const bankRow = (over: Partial<BankRow> = {}): BankRow => ({
     counterpartyAccountType: 'category', clearedAt: null, clearedByUserId: null, createdAt: `${TODAY}T00:00:00Z`,
     onlineMatchFitid: null, onlineMatchFiId: null, needsReview: false, providerRawPayload: null,
     headerAccountNetAmount: null, providerKey: null, isMergeWinner: false, importSource: null, derivedAction: null,
+    version: 1,
     accountPostingsOnHeader: 1, headerTotalPostings: 2,
     ...over,
 });
@@ -144,6 +145,7 @@ export const investmentRow = (over: Partial<InvestmentRow> = {}): InvestmentRow 
     counterpartyAccountType: null, clearedAt: null, clearedByUserId: null, createdAt: `${TODAY}T00:00:00Z`,
     onlineMatchFitid: null, onlineMatchFiId: null, needsReview: false, providerRawPayload: null,
     headerAccountNetAmount: null, providerKey: null, isMergeWinner: false, importSource: null, derivedAction: 'buy',
+    version: 1,
     accountPostingsOnHeader: 2, headerTotalPostings: 2,
     investmentAction: 'buy', securityId: 'sec-a', securityTicker: 'SECA', securityName: 'Security A',
     quantity: 1, unitPrice: 100, postingRole: 'security', ingestActionHint: null, ingestSecurityId: null,
@@ -186,7 +188,7 @@ export const returns = (over: Partial<ReturnsResult> = {}): ReturnsResult => ({
     scope: 'ledger', startDate: '2026-01-01T00:00:00Z', endDate: '2026-03-12T23:59:59.999999Z',
     startValue: 1_000, endValue: 1_100, netContributions: 50, gain: 50,
     moneyWeightedReturn: 0.05, moneyWeightedUnavailableReason: null,
-    timeWeightedReturn: 0.04, timeWeightedUnavailableReason: null,
+    timeWeightedReturn: 0.04, timeWeightedCumulative: 0.0076, timeWeightedUnavailableReason: null,
     timeWeightedCoveredYears: 0.2, timeWeightedCoveredDays: 71,
     contributionsIn: 50, contributionsOut: 0, currencyCode: 'USD', rateUnavailable: [],
     ...over,

@@ -42,7 +42,7 @@ function account(over: Partial<AccountSummary> & { id: string; name: string }): 
         feedConnectionId: null,
         needsReviewCount: 0,
         holdingsAccountId: null,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
         ...over,
     };
 }
@@ -84,6 +84,7 @@ function row(over: Partial<BankRow> & { id: string; headerId: string }): BankRow
         needsReview: false,
         providerRawPayload: null,
         headerAccountNetAmount: null,
+        version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,

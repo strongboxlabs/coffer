@@ -29,6 +29,7 @@ export function AddSecurityDialog({
     onCreated,
     initialTicker,
     initialName,
+    initialCusip,
 }: {
     ledgerId: string;
     onClose: () => void;
@@ -39,8 +40,11 @@ export function AddSecurityDialog({
     /** Pre-fill the name field. Defaults to the initialTicker if
      *  the caller doesn't have a better starting point. */
     initialName?: string;
+    /** Pre-fill the CUSIP field. Used by the import dialog's securities
+     *  step, where the file names the CUSIP. */
+    initialCusip?: string;
 }) {
-    const form = useSecurityForm({ ticker: initialTicker, name: initialName });
+    const form = useSecurityForm({ ticker: initialTicker, name: initialName, cusip: initialCusip });
 
     const createMutation = useMutation({
         mutationFn: (body: CreateSecurityRequest) => createSecurity(ledgerId, body),

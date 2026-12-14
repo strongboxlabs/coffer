@@ -327,6 +327,8 @@ public static class BusinessError
         public const string AccountLoanTermsRequired     = "account-loan-terms-required";
         public const string AccountLoanTermsInvalid      = "account-loan-terms-invalid";
         public const string AccountLoanTermsNotAllowed   = "account-loan-terms-not-allowed";
+        public const string AccountDefaultsInvalid       = "account-defaults-invalid";
+        public const string AccountDefaultsNotAllowed    = "account-defaults-not-allowed";
         public const string AccountTaxStatusInvalid      = "account-tax-status-invalid";
         // Managed loan-payment reminder (ADR-0050 ext / mig 168).
         public const string PaymentReminderExists         = "payment-reminder-exists";
@@ -568,6 +570,28 @@ public static class BusinessError
         /// (<c>InKindLockedExceptionHandler</c>; over MCP, <c>McpAuditFilter</c>).</summary>
         public const string InKindRowLocked = "in-kind-row-locked";
 
+        /// <summary>A write named the edit version of a transaction another write has since
+        /// moved on (ADR-0125): nothing was written. Answered as a 409, the one status of
+        /// this envelope that is no 422, with the header's current version and entries
+        /// (<c>TransactionVersionConflictExceptionHandler</c>; over MCP, <c>McpAuditFilter</c>).</summary>
+        public const string TransactionVersionConflict = "transaction-version-conflict";
+        /// <summary>A bulk write over an explicit selection named versions at least one of
+        /// which is stale (ADR-0125): the whole batch was refused and nothing was written.
+        /// A 409 with the count and the first stale headers.</summary>
+        public const string BulkVersionConflict = "bulk-version-conflict";
+        /// <summary>The <c>If-Match</c> of a delete or an approve is not a version number
+        /// (ADR-0125): a 422 like any malformed input.</summary>
+        public const string TransactionVersionInvalid = "transaction-version-invalid";
+        /// <summary>An HTTP write to a transaction named no version (ADR-0125): the SPA always
+        /// sends the version it read, so the routes require it. A 422.</summary>
+        public const string TransactionVersionRequired = "transaction-version-required";
+        /// <summary>An explicit bulk selection's <c>headerVersions</c> does not hold exactly one
+        /// entry per selected id (ADR-0125). A 422.</summary>
+        public const string BulkVersionRequired = "bulk-version-required";
+        // ADR-0126: the other entities' codes are built from the entity's wire token,
+        // `<entity>-version-conflict|required|invalid` (VersionedEntityNames); the bulk codes above
+        // are shared, and a budget fill's bulk-version-conflict carries `staleKeys`.
+
         // Reminders / recurring transactions (ADR-0047)
         public const string ReminderNotInLedger     = "reminder-not-in-ledger";
         public const string ReminderNotMaterialized = "reminder-not-materialized";
@@ -705,6 +729,10 @@ public static class BusinessError
         /// <summary>An explicit selection names a transaction the register shows
         /// read-only; the bulk action is refused whole.</summary>
         public const string SelectionIncludesReadOnly  = "selection-includes-read-only";
+        /// <summary>An explicit selection names a transaction that cannot take the bulk edit
+        /// (a split's category, an investment row's payee, a side the register does not
+        /// hold); the edit is refused whole, with the rows and reasons beside the code.</summary>
+        public const string BulkEditRefused            = "bulk-edit-refused";
 
         // Setup ceremony
         public const string SetupUsernameRequired      = "setup-username-required";

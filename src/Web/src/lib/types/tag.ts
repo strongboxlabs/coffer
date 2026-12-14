@@ -15,6 +15,8 @@ export interface TagDto {
     id: string;
     name: string;
     color: string | null;
+    /** The tag's edit version (FU-100, ADR-0126): sent back by an edit, merge or delete. */
+    version: number;
     /** Pairings: a transaction tagged on itself and on a posting counts twice, and zero
      *  means nothing points at the tag (so it is safe to remove). */
     usageCount: number;
@@ -87,11 +89,15 @@ export interface TagTransactionFilter {
 export interface PatchTagRequest {
     name?: string;
     color?: string;
+    /** The version of the tag as the table showed it. */
+    version: number;
 }
 
 /** Body of `POST /api/ledgers/{ledgerId}/tags/{tagId}/merge`. */
 export interface MergeTagRequest {
     intoTagId: string;
+    /** The version of the tag being folded away (the source), as the table showed it. */
+    version: number;
 }
 
 /** Response of the merge endpoint. Mirror of API `IMergeTagResponseNotes`. */

@@ -18,6 +18,7 @@ import type {
 } from '../types/investment';
 import { request } from './_request';
 import { requestSavedEntries } from './savedEntries';
+import { ifMatchHeaders, mergeBody, type MergeVersions } from './transactionVersion';
 
 /**
  * POST /api/ledgers/{ledgerId}/investment-transactions — create
@@ -59,7 +60,7 @@ export function createInvestmentTransaction(
 export function patchInvestmentTransaction(
     ledgerId: string,
     headerId: string,
-    body: PatchInvestmentTransactionRequest,
+    body: PatchInvestmentTransactionRequest & { version: number },
     accountId?: string,
 ): Promise<RegisterEntry[]> {
     const url = accountId
@@ -78,11 +79,12 @@ export function patchInvestmentTransaction(
 export function approveInvestmentTransaction(
     ledgerId: string,
     headerId: string,
-    accountId?: string,
+    accountId: string | undefined,
+    version: number,
 ): Promise<RegisterEntry[]> {
     const base = `/api/ledgers/${encodeURIComponent(ledgerId)}/investment-transactions/${encodeURIComponent(headerId)}/approve`;
     const url = accountId ? `${base}?account_id=${encodeURIComponent(accountId)}` : base;
-    return requestSavedEntries(url, { method: 'POST' });
+    return requestSavedEntries(url, { method: 'POST', headers: ifMatchHeaders(version) });
 }
 
 /**
@@ -94,11 +96,12 @@ export function mergeInvestmentTransaction(
     ledgerId: string,
     headerId: string,
     fromHeaderId: string,
-    accountId?: string,
+    accountId: string | undefined,
+    versions: MergeVersions,
 ): Promise<RegisterEntry[]> {
     const base = `/api/ledgers/${encodeURIComponent(ledgerId)}/investment-transactions/${encodeURIComponent(headerId)}/merge`;
     const url = accountId ? `${base}?account_id=${encodeURIComponent(accountId)}` : base;
-    return requestSavedEntries(url, { method: 'POST', body: { fromHeaderId } });
+    return requestSavedEntries(url, { method: 'POST', body: mergeBody(fromHeaderId, versions) });
 }
 
 /**
@@ -113,10 +116,11 @@ export function mergeInvestmentTransaction(
 export function deleteInvestmentTransaction(
     ledgerId: string,
     headerId: string,
+    version: number,
 ): Promise<DeleteTransactionResponse> {
     return request<DeleteTransactionResponse>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/investment-transactions/${encodeURIComponent(headerId)}`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: ifMatchHeaders(version) },
     );
 }
 

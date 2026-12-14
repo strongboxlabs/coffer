@@ -1275,6 +1275,49 @@ public sealed class OfxIngestTests : DatabaseTest
         }
     }
 
+    /// <summary>
+    /// A hint an editor pre-fills from, arriving on an existing row through a re-import, is a change
+    /// to what that editor loads (ADR-0125 D6, background bump): the row's version moves once, and
+    /// a re-import that finds every hint already stored changes nothing.
+    /// </summary>
+    [Fact]
+    public async Task Reimport_that_backfills_a_hint_bumps_the_row_once_and_a_further_reimport_bumps_none()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var brokerage = await ledger.AddInvestmentAccountAsync("brokerage");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        async Task ImportAsync()
+        {
+            var r = await client.PostAsync(
+                $"/api/ledgers/{ledger.LedgerId}/ingest/ofx/import",
+                FileUpload(OfxReinvestRoundingStatement, accountId: brokerage.Id,
+                    providerAccountId: "inv:brokerX:INV-0001"));
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+        async Task<long> VersionAsync()
+        {
+            await using var db = Db.NewDbContext();
+            return await db.TxnHeaders.AsNoTracking()
+                .Where(h => h.LedgerId == ledger.LedgerId && h.ExternalId == "INV-FITID-REINV-ROUND")
+                .Select(h => h.Version).SingleAsync();
+        }
+
+        await ImportAsync();
+        await using (var db = Db.NewDbContext())
+            await db.TxnHeaders
+                .Where(h => h.LedgerId == ledger.LedgerId && h.ExternalId == "INV-FITID-REINV-ROUND")
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.IngestAmount, (decimal?)null));
+        var opened = await VersionAsync();
+
+        await ImportAsync();
+        Assert.Equal(opened + 1, await VersionAsync());
+
+        await ImportAsync();
+        Assert.Equal(opened + 1, await VersionAsync());
+    }
+
     /// <summary>A re-import never overwrites a carrier that already holds a
     /// value — once captured it is an archive, and a person may have a reason
     /// for what is stored.</summary>

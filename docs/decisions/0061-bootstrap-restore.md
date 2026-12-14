@@ -44,14 +44,14 @@ restart → apply at boot**:
   lands on `/login` — sign in with the restored credentials (key / recovery
   code).
 
-`coffer-api restore` **stays** for headless DR and very large backups (the UI
+*(Superseded by ADR-0094: the CLI was removed; restore is UI-only.)* `coffer-api restore` **stays** for headless DR and very large backups (the UI
 upload's practical ceiling is the ~128 MB multipart limit; Kestrel's per-request
 cap is lifted for the endpoint).
 
 ## Consequences
 
 - Restore is no longer CLI-only (amends ADR-0060) — it's a first-class bootstrap
-  flow *and* the CLI.
+  flow *and* the CLI. *(Superseded by ADR-0094: the CLI was removed; restore is UI-only.)*
 - The passphrase sits briefly in `data/restore-staging/` between upload and the
   applying boot, then is shredded — acceptable on the Layer-1-encrypted volume
   (operations.md), where the encrypted artifact already lives.

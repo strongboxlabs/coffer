@@ -10,7 +10,7 @@
 > (Slice A4 BuyXfr fan-out) produces intermediate balance values that
 > aren't real cash states. ADR-0034 swaps the trigger family to walk
 > headers, stores per-(header, account) balance in a dedicated table,
-> and adopts `(posted_at, created_at, id)` as the canonical ordering
+> and adopts `(posted_at, seq)` as the canonical ordering
 > for every transaction-time running-window computation.
 
 ## Context

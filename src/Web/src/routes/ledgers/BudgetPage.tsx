@@ -4,6 +4,7 @@ import { useMutation } from '@/lib/mutation';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 
 import {
+    ApiError,
     deleteBudgetTarget,
     fetchAccounts,
     fetchBudgetProgress,
@@ -13,10 +14,13 @@ import {
     type FillBudgetTargetsResponse,
 } from '@/lib/api';
 import type { BudgetCategoryRow } from '@/lib/types';
+import { budgetCellKey, bulkCellConflictWords, isBulkCellConflict } from '@/lib/api/entityVersion';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import { pushDiff, sameNumber, type ConflictLine } from '@/components/conflict/conflictLines';
 import { errorMessage } from '@/lib/errorMessage';
 import { systemCategoryIds } from '@/lib/categoryChip';
 import { todayInputValue } from '@/lib/dates';
-import { roundToMinorUnits } from '@/lib/money';
+import { formatCurrency, roundToMinorUnits } from '@/lib/money';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { usePendingButtonProps } from '@/components/ui/pending';
 import { addMonths, monthLabel, todayParts } from '@/lib/calendar';
@@ -49,6 +53,22 @@ import { Money } from './home/Money';
 /** The trailing window this page averages over: the server's default, sent
  *  explicitly so the cache key names it. */
 const BUDGET_WINDOW_MONTHS = 3;
+
+/** What a budget cell's version conflict carries as `current` (BudgetTargetCellDto, lane-b's
+ *  BudgetTargetConflictReader): read here as far as the dialog's lines need. */
+interface BudgetCellCurrent {
+    /** Null when the cell holds no target (it reads so while it has no row). */
+    amount: number | null;
+    currencyCode?: string;
+}
+
+/** A fill, as the page held the month when it was asked for. */
+interface FillRequest {
+    kind: 'copy' | 'average';
+    rows: readonly BudgetCategoryRow[];
+    /** The month's reporting currency, which the average is in and the fill stores. */
+    currency: string;
+}
 
 /** What a fill did: posted the targets, or found none to post. */
 type FillOutcome =
@@ -205,7 +225,9 @@ export function BudgetPage() {
     // hero's ceiling stale until something else refetched.
     const queryClient = useQueryClient();
     const [notice, setNotice] = useState<string | null>(null);
-    const [pendingFill, setPendingFill] = useState<null | 'copy' | 'average'>(null);
+    // A fill waiting on its Replace confirm keeps the rows the person decided on, so the
+    // versions it sends are those of the cells the confirm was about (ADR-0126).
+    const [pendingFill, setPendingFill] = useState<FillRequest | null>(null);
 
     // Every window and date of the month, so the home screen's This month, which
     // reads the same month under its own window, is refreshed by the same call.
@@ -215,11 +237,43 @@ export function BudgetPage() {
         });
     };
 
+    const conflict = useEntityConflict();
+
+    // A cell edit names the version of the cell as the editor OPENED on it (the row's
+    // `targetVersion`, 0 when it showed no stored cell), not the row as a later refetch
+    // holds it: the typed figure was decided against the old target, and another writer's
+    // change in between must conflict, not be overwritten (ADR-0126).
     const targetMut = useMutation({
-        mutationFn: ({ categoryId, amount }: { categoryId: string; amount: number | null }) =>
-            amount === null
-                ? deleteBudgetTarget(ledgerId, categoryId, monthKey)
-                : setBudgetTarget(ledgerId, { categoryId, month: monthKey, amount }),
+        mutationFn: ({ categoryId, amount, version: openedAt }: {
+            categoryId: string; amount: number | null; version: number;
+        }) =>
+            conflict.guard<void, BudgetCellCurrent>({
+                noun: 'budget target',
+                action: amount === null ? 'delete' : 'save',
+                version: openedAt,
+                // A cell with no row is a normal state, not a deletion: a set at version 0
+                // creates it, so a first set that lost a race can still be kept.
+                absent: amount === null ? undefined : { amount: null },
+                send: (version) => amount === null
+                    ? deleteBudgetTarget(ledgerId, categoryId, monthKey, version)
+                    : setBudgetTarget(ledgerId, { categoryId, month: monthKey, amount, version }),
+                lines: amount === null ? undefined : (current) => {
+                    const out: ConflictLine[] = [];
+                    // A typed target is stored in the reporting currency; the cell it meets
+                    // may be in another (a copied one), so each figure is printed in its own
+                    // currency and compared only with one of the same.
+                    const mineCode = data?.currencyCode ?? 'USD';
+                    const currentCode = current.currencyCode ?? mineCode;
+                    const mine = formatCurrency(amount, mineCode);
+                    if (current.amount === null) {
+                        pushDiff(out, 'Target amount', mine, '');
+                    } else if (currentCode !== mineCode || !sameNumber(amount, current.amount)) {
+                        pushDiff(out, 'Target amount', mine, formatCurrency(current.amount, currentCode));
+                    }
+                    return out;
+                },
+            }),
+        // Use current abandons the edit: the month is read again, so the row shows the cell as it is.
         onSuccess: () => { setNotice(null); refreshMonth(); },
         // The cell disables the conflicts it can SEE, but the server walks the
         // whole tree and can refuse one the client could not: a conflicting
@@ -237,20 +291,23 @@ export function BudgetPage() {
     // conflict the user never made. Copy last month proposes nothing: the server
     // copies what that month stores.
     const fillMut = useMutation({
-        mutationFn: async ({ kind, rows, currency }: {
-            kind: 'copy' | 'average';
-            rows: readonly BudgetCategoryRow[];
-            /** The month's reporting currency, which the average is in and the fill stores. */
-            currency: string;
-        }): Promise<FillOutcome> => {
+        mutationFn: async ({ kind, rows, currency }: FillRequest): Promise<FillOutcome> => {
+            // The target month's rows at the moment of the press, not at render.
+            const targetRows = rows;
+            const versionOf = (categoryId: string): number =>
+                targetRows.find((r) => r.categoryId === categoryId)?.targetVersion ?? 0;
             if (kind === 'average') {
                 // The average is built from converted transactions, so it is in the
                 // reporting currency; each is a figure the app computes, rounded once at
                 // that currency's places, half away from zero (ADR-0114 D12, D15).
-                const entries = rootRows(rows)
+                const entries = rootRows(targetRows)
                     .filter((r) => r.typical !== null)
                     .map((r) => ({ categoryId: r.categoryId, amount: roundToMinorUnits(r.typical!, currency) }));
-                return { posted: true, res: await fillBudgetTargets(ledgerId, { month: monthKey, entries }) };
+                // Exactly the cells this fill writes, each at the version the row shows.
+                const versions = Object.fromEntries(
+                    entries.map((e) => [budgetCellKey(e.categoryId, monthKey), versionOf(e.categoryId)]),
+                );
+                return { posted: true, res: await fillBudgetTargets(ledgerId, { month: monthKey, entries, versions }) };
             }
             // The server copies last month's stored targets, each in the amount and
             // currency it was typed in (ADR-0114 D12): copying is not typing, so no
@@ -258,7 +315,20 @@ export function BudgetPage() {
             // applies none and skips none.
             const prev = addMonths(year, month, -1);
             const prevKey = `${prev.year.toString().padStart(4, '0')}-${prev.month.toString().padStart(2, '0')}`;
-            const res = await fillBudgetTargets(ledgerId, { month: monthKey, copyFromMonth: prevKey });
+            // The server writes one cell per category that has a stored target in the SOURCE
+            // month, so the fill names those cells of THIS month and no others. The source
+            // month is read now, not taken from a cache that may be a screen old.
+            const source = await queryClient.fetchQuery({
+                queryKey: ['budget-progress', ledgerId, prevKey, BUDGET_WINDOW_MONTHS, localToday],
+                queryFn: () => fetchBudgetProgress(ledgerId, prevKey, BUDGET_WINDOW_MONTHS),
+                staleTime: 0,
+            });
+            const versions = Object.fromEntries(
+                source.rows
+                    .filter(hasStoredTarget)
+                    .map((r) => [budgetCellKey(r.categoryId, monthKey), versionOf(r.categoryId)]),
+            );
+            const res = await fillBudgetTargets(ledgerId, { month: monthKey, copyFromMonth: prevKey, versions });
             if (res.applied === 0 && res.skipped.length === 0) {
                 return { posted: false, notice: `${monthLabel(prev.year, prev.month)} has no targets to copy.` };
             }
@@ -284,15 +354,27 @@ export function BudgetPage() {
                   + (res.skipped.length > 3 ? ' and more' : '')
                   + ' — a target covers everything beneath it.');
         },
-        onError: (e) => setNotice(errorMessage(e, 'Could not fill the targets.')),
+        onError: (e) => {
+            // Cells moved on since the page read them: the fill wrote nothing. Say so, and read the
+            // month again so the next press names the cells as they are.
+            if (isBulkCellConflict(e)) {
+                setNotice(bulkCellConflictWords(e as ApiError));
+                refreshMonth();
+                return;
+            }
+            setNotice(errorMessage(e, 'Could not fill the targets.'));
+        },
     });
 
-    const runFill = (kind: 'copy' | 'average') => {
-        if (!data) return;
-        fillMut.mutate({ kind, rows: data.rows, currency: data.currencyCode });
-    };
-
     const monthHasTargets = (data?.rows ?? []).some(hasStoredTarget);
+
+    // A month that already holds targets asks first, and keeps the rows it asked about.
+    const startFill = (kind: 'copy' | 'average') => {
+        if (!data) return;
+        const request: FillRequest = { kind, rows: data.rows, currency: data.currencyCode };
+        if (monthHasTargets) setPendingFill(request);
+        else fillMut.mutate(request);
+    };
 
     const step = (delta: number) => {
         setMonth(addMonths(year, month, delta));
@@ -471,18 +553,14 @@ export function BudgetPage() {
                                             <>
                                                 <button
                                                     type="button"
-                                                    {...pendingProps(fillMut.isPending, () => (monthHasTargets
-                                                        ? setPendingFill('copy')
-                                                        : runFill('copy')))}
+                                                    {...pendingProps(fillMut.isPending, () => startFill('copy'))}
                                                     className="h-control-28px rounded border border-border px-2 text-xs hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 aria-disabled:opacity-40"
                                                 >
                                                     Copy last month
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    {...pendingProps(fillMut.isPending, () => (monthHasTargets
-                                                        ? setPendingFill('average')
-                                                        : runFill('average')))}
+                                                    {...pendingProps(fillMut.isPending, () => startFill('average'))}
                                                     className="h-control-28px rounded border border-border px-2 text-xs hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 aria-disabled:opacity-40"
                                                 >
                                                     {fillLabel(span)}
@@ -522,8 +600,8 @@ export function BudgetPage() {
                                         onToggle={toggleExpanded}
                                         detailId={detailId}
                                         onToggleDetail={toggleDetail}
-                                        onSetTarget={(categoryId, amount) =>
-                                            targetMut.mutate({ categoryId, amount })}
+                                        onSetTarget={(categoryId, amount, version) =>
+                                            targetMut.mutate({ categoryId, amount, version })}
                                         saving={targetMut.isPending}
                                         canEdit={canEdit}
                                     />
@@ -552,6 +630,8 @@ export function BudgetPage() {
                 </div>
             </MainPane>
 
+            {conflict.dialog}
+
             {/* Confirmed only when the month ALREADY holds targets. ADR-0023
                 section E reserves confirmation for destructive content, and one
                 click replacing numbers a person typed qualifies; asking on an
@@ -563,13 +643,13 @@ export function BudgetPage() {
                 body={
                     <>
                         This month already has targets. Filling replaces every one it
-                        can with {pendingFill === 'copy' ? "last month's numbers" : 'the average'},
+                        can with {pendingFill?.kind === 'copy' ? "last month's numbers" : 'the average'},
                         and there is no undo.
                     </>
                 }
                 confirmLabel="Replace"
                 isConfirming={fillMut.isPending}
-                onConfirm={() => { const k = pendingFill; setPendingFill(null); if (k) runFill(k); }}
+                onConfirm={() => { const request = pendingFill; setPendingFill(null); if (request) fillMut.mutate(request); }}
                 onCancel={() => setPendingFill(null)}
             />
         </MainArea>

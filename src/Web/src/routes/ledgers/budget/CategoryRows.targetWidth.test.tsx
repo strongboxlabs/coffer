@@ -31,6 +31,7 @@ const ROW: BudgetCategoryRow = {
     typical: 20,
     target: null,
     targetCurrencyCode: null,
+    targetVersion: 0,
     mark: 20,
 };
 

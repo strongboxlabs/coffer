@@ -19,6 +19,7 @@ import type {
     EditInvestmentReminderRequest,
 } from '../types/reminder';
 import { request } from './_request';
+import { ifMatchHeaders } from './entityVersion';
 
 const base = (ledgerId: string) =>
     `/api/ledgers/${encodeURIComponent(ledgerId)}/reminders`;
@@ -75,12 +76,12 @@ export function skipReminder(
  * Idempotent — un-skipping a slot that is not skipped answers 200.
  */
 export function unskipReminder(
-    ledgerId: string, reminderId: string, occurrenceDate: string,
+    ledgerId: string, reminderId: string, occurrenceDate: string, version: number,
 ): Promise<UnskipReminderResponse> {
     return request<UnskipReminderResponse>(
         `${base(ledgerId)}/${encodeURIComponent(reminderId)}/skip`
         + `?occurrenceDate=${encodeURIComponent(occurrenceDate)}`,
-        { method: 'DELETE' });
+        { method: 'DELETE', headers: ifMatchHeaders(version) });
 }
 
 /** POST /reminders/{id}/fire/bank — adjust-at-post for a BANK series: commit

@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 
 using Coffer.Api.Contracts;
+using Coffer.Api.Db.Repositories;
 using Coffer.Api.Tests.Integration.Infra;
 
 namespace Coffer.Api.Tests.Integration.Accounts;
@@ -130,7 +131,7 @@ public sealed class AccountsEndpointsTests : DatabaseTest
     }
 
     [Fact]
-    public async Task PatchTradeCommission_flips_flag_and_recomputes_existing_lot_cost_basis()
+    public async Task SetIsTradeCommission_flips_flag_and_recomputes_existing_lot_cost_basis()
     {
         // End-to-end regression coverage for migration 088 (ADR-0032):
         // the commission-flip recompute trigger was removed in favor
@@ -182,10 +183,8 @@ public sealed class AccountsEndpointsTests : DatabaseTest
         // the repository. The recompute reads flag=FALSE → strips
         // fee from basis → unit_cost drops from the placeholder's
         // fee-inclusive cost down to the bare trade price.
-        var patchOff = await client.PatchAsJsonAsync(
-            $"/api/ledgers/{ledger.LedgerId}/accounts/{brokerage.Id}/trade-commission",
-            new PatchAccountTradeCommissionRequest { Enabled = false });
-        Assert.Equal(HttpStatusCode.NoContent, patchOff.StatusCode);
+        Assert.Equal(AccountsRepository.SetIsTradeCommissionResult.Ok,
+            await TradeCommission.SetAsync(factory, ledger.LedgerId, brokerage.Id, enabled: false));
 
         await using (var db = Db.NewDbContext())
         {
@@ -202,10 +201,8 @@ public sealed class AccountsEndpointsTests : DatabaseTest
 
         // Step 3: PATCH enabled=true. Recompute reads flag=TRUE,
         // folds the fee back into basis → (shares × price + fee) / shares.
-        var patchOn = await client.PatchAsJsonAsync(
-            $"/api/ledgers/{ledger.LedgerId}/accounts/{brokerage.Id}/trade-commission",
-            new PatchAccountTradeCommissionRequest { Enabled = true });
-        Assert.Equal(HttpStatusCode.NoContent, patchOn.StatusCode);
+        Assert.Equal(AccountsRepository.SetIsTradeCommissionResult.Ok,
+            await TradeCommission.SetAsync(factory, ledger.LedgerId, brokerage.Id, enabled: true));
 
         await using (var db = Db.NewDbContext())
         {
@@ -222,7 +219,7 @@ public sealed class AccountsEndpointsTests : DatabaseTest
     }
 
     [Fact]
-    public async Task PatchTradeCommission_returns_422_on_non_investment_account()
+    public async Task SetIsTradeCommission_refuses_a_non_investment_account()
     {
         // Regression guard: the recompute path now reads HoldingsAccountId
         // alongside the type check (in one query). A non-investment
@@ -234,10 +231,8 @@ public sealed class AccountsEndpointsTests : DatabaseTest
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await AuthedClientAsync(factory, ledger);
 
-        var resp = await client.PatchAsJsonAsync(
-            $"/api/ledgers/{ledger.LedgerId}/accounts/{bank.Id}/trade-commission",
-            new PatchAccountTradeCommissionRequest { Enabled = true });
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, resp.StatusCode);
+        Assert.Equal(AccountsRepository.SetIsTradeCommissionResult.AccountNotInvestment,
+            await TradeCommission.SetAsync(factory, ledger.LedgerId, bank.Id, enabled: true));
     }
 
     [Fact]

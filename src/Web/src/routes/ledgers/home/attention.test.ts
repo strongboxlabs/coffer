@@ -35,6 +35,7 @@ function occ(over: Partial<UpcomingOccurrence>): UpcomingOccurrence {
 function series(over: Partial<ReminderSummary>): ReminderSummary {
     return {
         id: 'series-a',
+        version: 1,
         payee: 'Payee A',
         memo: null,
         amount: -10,

@@ -35,9 +35,12 @@ and Vite keeps serving the SPA.
 `docker-compose.yml` gains an `api` service: builds from the Dockerfile,
 `depends_on` Postgres healthy (the API runs DbUp migrations itself at startup),
 and reads config from env — `COFFER_API__ConnectionString` (coffer_app),
-`COFFER_API__ServiceConnectionString` (coffer_service), `COFFER_MASTER_KEK_BASE64`,
-and `COFFER_API__Fido2__RpId` / `…__Origins__0`. `.env.example` documents the new
-knobs (`API_PORT`, `ASPNETCORE_ENVIRONMENT`, `COFFER_RP_ID`, `COFFER_WEB_ORIGIN_0`).
+`COFFER_API__ServiceConnectionString` (coffer_service), `COFFER_MASTER_KEK_BASE64`
+(since replaced: the master key is a file at `COFFER_API__MasterKey__Path`,
+ADR-0092, ADR-0094), and `COFFER_API__Fido2__RpId` / `…__Origins__0`.
+`.env.example` documents the new knobs (`API_PORT`, `ASPNETCORE_ENVIRONMENT`,
+`COFFER_RP_ID`, `COFFER_WEB_ORIGIN_0`; the passkey origins now come from
+`COFFER_WEB_URL` and `COFFER_MCP_URL`, with `COFFER_WEB_ORIGIN_0` / `_1` as fallbacks).
 
 ## Consequences
 
@@ -49,8 +52,9 @@ knobs (`API_PORT`, `ASPNETCORE_ENVIRONMENT`, `COFFER_RP_ID`, `COFFER_WEB_ORIGIN_
 - Dev is unchanged: `dotnet run` + Vite; the static-file middleware no-ops
   without a `wwwroot`.
 - Secrets are env-injected by the operator (Docker secrets / K8s later); the
-  API still fails fast when `COFFER_MASTER_KEK_BASE64` or the connection strings
-  are absent.
+  API still fails fast when the connection strings are absent (the master key is
+  a file, minted on a fresh install and refused at boot if it is malformed or
+  mismatched with the database: ADR-0092, ADR-0094).
 - Unblocks the `ledger-api bootstrap-token` CLI subcommand (the `docker compose
   exec api` surface now exists).
 

@@ -37,6 +37,10 @@ export interface ReturnsResult {
     moneyWeightedReturn: number | null;
     moneyWeightedUnavailableReason: string | null;
     timeWeightedReturn: number | null;
+    /** The time-weighted growth over the whole range: cumulative, not annualized, as a
+     *  fraction (a tenth is +10%). Null exactly when `timeWeightedReturn` is. Its
+     *  annualized form is `(1 + cumulative) ^ (1 / timeWeightedCoveredYears) − 1`. */
+    timeWeightedCumulative: number | null;
     timeWeightedUnavailableReason: string | null;
     timeWeightedCoveredYears: number | null;
     timeWeightedCoveredDays: number | null;

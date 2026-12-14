@@ -28,7 +28,7 @@ const SECURITY = '00000000-0000-0000-0000-0000000000f1';
 const PRICE = '00000000-0000-0000-0000-0000000000f2';
 
 const DETAIL: SecurityDetail = {
-    id: SECURITY, ticker: 'SECA', cusip: null, name: 'Security A', assetClass: 'equity',
+    id: SECURITY, version: 3, ticker: 'SECA', cusip: null, name: 'Security A', assetClass: 'equity',
     exchange: null, isActive: true, totalQuantity: 10, totalCostBasis: 100, latestPrice: 12,
     latestPriceAsOf: '2026-10-01', recentPrices: [], quoteSymbol: null, autoPrice: true,
     quoteSymbolPublic: true, vehicleType: null, region: null, equitySize: null, equityStyle: null,
@@ -372,8 +372,10 @@ describe('SecurityDetailPage: a look-through sleeve removed', () => {
         await user.click(within(dialog).getByRole('button', { name: 'Add sleeve' }));
         await user.click(within(dialog).getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(stub.callsTo('PUT', COMPONENTS)).toHaveLength(1));
+        // The PATCH went at the read version (3) and answered the next; the PUT sends that.
         expect(stub.callsTo('PUT', COMPONENTS)[0]!.body).toEqual({
             components: [{ assetClass: 'equity', region: null, weight: 0 }],
+            version: 4,
         });
         // An edited security can value its holdings differently, which the
         // accounts and the home screen's figures include.
@@ -580,6 +582,36 @@ describe('SecurityDetailPage: prices and money at their own places', () => {
         expect(stat('Market value')).toHaveTextContent(/^\$120\.57$/);
         expect(stat('Unrealized')).toHaveTextContent(/^\$20\.44$/);
         expect(screen.getByText('avg $10.01234/sh')).toBeInTheDocument();
+        expect(stub.unrouted).toEqual([]);
+    });
+
+    // The shared matrix (engineering standards 5.2.1): a position's cost basis over its
+    // share count is its per-share cost. The large-fractional basis is the position's
+    // product at two places, over its fractional count, which comes back to the buy price.
+    it.each([
+        { name: 'typical', quantity: 10, basis: 1800, avg: 'avg $180.00/sh' },
+        { name: 'large-fractional', quantity: 123456.789012, basis: 999999.99, avg: 'avg $8.10/sh' },
+    ])('prints the $name position\'s average cost', async ({ quantity, basis, avg }) => {
+        serve({ trades: [TRADE], detail: { totalQuantity: quantity, totalCostBasis: basis } });
+        renderPage('transactions');
+
+        await tradeCells();
+        expect(screen.getByText(avg)).toBeInTheDocument();
+        expect(stub.unrouted).toEqual([]);
+    });
+
+    it('works the average cost out exactly: a quotient the doubles land just under prints as the decimals give it', async () => {
+        // This basis over this count is a midpoint at the price's last place, exactly.
+        // Divided as doubles it lands just under the midpoint and prints one place low; as
+        // decimals it rounds half away from zero, the figure the stored cost per share gives.
+        serve({
+            trades: [TRADE],
+            detail: { totalQuantity: 96, totalCostBasis: 0.15 },
+        });
+        renderPage('transactions');
+
+        await tradeCells();
+        expect(screen.getByText('avg $0.001563/sh')).toBeInTheDocument();
         expect(stub.unrouted).toEqual([]);
     });
 

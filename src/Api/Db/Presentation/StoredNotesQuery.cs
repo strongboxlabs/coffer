@@ -192,6 +192,7 @@ internal static class StoredNotesQuery
             CounterpartyCurrencyCode = r.CounterpartyCurrencyCode,
             ReviewClearedAmount = r.ReviewClearedAmount,
             ReviewClearedByMatch = r.ReviewClearedByMatch,
+            HeaderVersion = r.HeaderVersion,
         };
 
     /// <summary>The stored tags of a leg's presentation that play the role.</summary>

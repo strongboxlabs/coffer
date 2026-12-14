@@ -156,6 +156,13 @@ export interface PatchTransactionRequest {
      *  refuses an invalid candidate (another ledger, not settled, already
      *  folded away, the row itself) with 422 `merge-source-invalid`. */
     mergeFromHeaderId?: string | null;
+    /** The header's version the editor opened on (FU-100). The server refuses the
+     *  save with 409 `transaction-version-conflict` when the header has changed since.
+     *  The SPA always sends it; `saveBankEdit` fills it in from the window's row. */
+    version?: number;
+    /** The armed merge candidate's version (FU-100), from its chip. Never sent on the
+     *  PATCH; the merge sends it as `fromVersion`. */
+    mergeFromVersion?: number;
 }
 
 /**
@@ -201,6 +208,8 @@ export interface SimilarPayeeDto {
  */
 export interface MergeCandidateDto {
     headerId: string;
+    /** The candidate header's version (FU-100): the merge names it as `fromVersion`. */
+    version: number;
     payee: string | null;
     /** ISO-8601 UTC. */
     postedAt: string;

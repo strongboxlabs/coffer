@@ -36,7 +36,7 @@ const LEDGER: LedgerSummary = { id: LEDGER_ID, name: 'Ledger A', role: 'owner', 
 const base = {
     ledgerId: LEDGER_ID, parentId: null, categoryKind: null, currencyCode: 'USD', isActive: true,
     isSystem: false, feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -47,7 +47,7 @@ const ACCOUNTS: AccountSummary[] = [
 
 const bankRow = (over: Partial<BankRow>): BankRow => ({
     ...NO_NOTES,
-    kind: 'bank', id: 'leg-1', accountId: BANK, payee: 'Payee One', amount: -10,
+    kind: 'bank', version: 1, id: 'leg-1', accountId: BANK, payee: 'Payee One', amount: -10,
     postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 90, currencyCode: 'USD', balanceCurrencyCode: 'USD', origin: 'manual', isPending: false,
     externalId: null, checkNumber: null, counterpartyId: 'cp-1', txnGroupId: null, legIndex: 0,
@@ -61,7 +61,7 @@ const bankRow = (over: Partial<BankRow>): BankRow => ({
 
 const investmentRow = (over: Partial<InvestmentRow>): InvestmentRow => ({
     ...NO_NOTES,
-    kind: 'investment', id: 'leg-1', accountId: BROKERAGE, payee: 'Payee One', amount: -10,
+    kind: 'investment', version: 1, id: 'leg-1', accountId: BROKERAGE, payee: 'Payee One', amount: -10,
     postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 90, origin: 'manual', isPending: false, investmentAction: 'deposit',
     currencyCode: 'USD', balanceCurrencyCode: 'USD',

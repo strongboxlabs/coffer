@@ -1,9 +1,11 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
-import type { RateUnavailable, ReconStatus } from '@/lib/types';
+import type { BulkEditField, RateUnavailable, ReconStatus } from '@/lib/types';
 
 import { Button } from '@/components/ui/Button';
+import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { BulkActionFooter } from '@/components/ui/BulkActionFooter';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { formatSignedAmount } from '@/lib/money';
 import { selectionErrorMessage } from '@/lib/useSelection';
 
@@ -47,6 +49,17 @@ interface RegisterBulkActionBarProps {
      *  are no Categorize / Tag buttons here: bulk categorise and tag are
      *  blocked on write endpoints that do not exist.) */
     statusFilter: StatusFilter;
+    /** FU-030 — approve the selection: every selected row that still needs review
+     *  leaves the queue. */
+    onBulkApprove: () => void;
+    bulkApprovePending: boolean;
+    /** Approve is disabled for a selection with a read-only row, as Delete, Move and
+     *  Unhide are (the server refuses it too). */
+    approveDisabled: boolean;
+    approveDisabledTitle: string;
+    /** The selection is "every row of this view" (select-all): its rows are not all on
+     *  screen, so Approve asks first. A hand-picked selection approves at once. */
+    allMode: boolean;
     /** ADR-0072 D2 — Unhide the selection (Hidden view only). */
     onBulkUnhide: () => void;
     bulkUnhidePending: boolean;
@@ -67,6 +80,18 @@ interface RegisterBulkActionBarProps {
      *  operation that, without the server guard, silently destroys the
      *  category leg. */
     moveIsCategory?: boolean;
+    /** FU-027 — the Edit menu: Payee, Memo, Date, Category and Tags set on the selection.
+     *  Absent on a bar that offers none. */
+    bulkEdit?: {
+        /** Open the dialog for one field. */
+        onOpen: (field: BulkEditField) => void;
+        /** Category is for banking registers: an investment register's rows take their
+         *  categories from the legs their action derives. */
+        includeCategory: boolean;
+        /** A selection with a read-only row refuses every edit, as Approve does. */
+        disabled: boolean;
+        disabledTitle: string;
+    };
     /** Any further domain-specific actions rendered after the shared set. */
     extraActions?: ReactNode;
     /** The ledger is read-only to this user (a viewer): the selection's count
@@ -97,6 +122,11 @@ export function RegisterBulkActionBar({
     onRequestBulkDelete,
     onClearSelection,
     statusFilter,
+    onBulkApprove,
+    bulkApprovePending,
+    approveDisabled,
+    approveDisabledTitle,
+    allMode,
     onBulkUnhide,
     bulkUnhidePending,
     unhideDisabled,
@@ -105,9 +135,26 @@ export function RegisterBulkActionBar({
     moveDisabled,
     moveDisabledTitle,
     moveIsCategory = false,
+    bulkEdit,
     extraActions,
     readOnly = false,
 }: RegisterBulkActionBarProps) {
+    // The select-all confirm (FU-030): approving rows you cannot all see asks once.
+    const [confirmApprove, setConfirmApprove] = useState(false);
+    // The Edit menu (FU-027), anchored under the button that opened it.
+    const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
+    const editEntries: { field: BulkEditField; label: string }[] = [
+        { field: 'payee', label: 'Payee…' },
+        { field: 'memo', label: 'Memo…' },
+        { field: 'date', label: 'Date…' },
+        ...(bulkEdit?.includeCategory ? [{ field: 'category' as const, label: 'Category…' }] : []),
+        { field: 'tags', label: 'Tags…' },
+    ];
+    const editItems: ContextMenuItem[] = editEntries.map((entry) => ({
+        id: entry.field,
+        label: entry.label,
+        onSelect: () => bulkEdit?.onOpen(entry.field),
+    }));
     const failed = summaryError !== null && summaryError !== undefined;
     // A failed summary draws no Σ: its figure would be the previous selection's,
     // or 0. The failure is named in the trailing slot instead, which shows even
@@ -145,6 +192,19 @@ export function RegisterBulkActionBar({
         );
     }
     return (
+        <>
+        <ConfirmDialog
+            open={confirmApprove}
+            title={`Approve ${selectedCount} transaction${selectedCount === 1 ? '' : 's'}?`}
+            body="They leave the review queue."
+            confirmLabel="Approve"
+            isConfirming={bulkApprovePending}
+            onConfirm={() => {
+                setConfirmApprove(false);
+                onBulkApprove();
+            }}
+            onCancel={() => setConfirmApprove(false)}
+        />
         <BulkActionFooter
             selectedCount={selectedCount}
             readOnlyCount={readOnlyCount}
@@ -157,6 +217,19 @@ export function RegisterBulkActionBar({
             actions={
                 <>
                     {sum}
+                    {/* FU-030: approve what is selected. First, ahead of the
+                        status buttons: it is the action a review queue exists
+                        for. A select-all confirms; a picked selection does not. */}
+                    <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => (allMode ? setConfirmApprove(true) : onBulkApprove())}
+                        disabled={approveDisabled}
+                        pending={bulkApprovePending}
+                        title={approveDisabled ? approveDisabledTitle : 'Approve the selected rows that are waiting for review'}
+                    >
+                        Approve
+                    </Button>
                     {/* Status-change bulk actions preserve the
                         selection: the user may want to mark the
                         same batch reconciling then cleared, or
@@ -231,10 +304,36 @@ export function RegisterBulkActionBar({
                     >
                         {moveIsCategory ? 'Move to category…' : 'Move to account…'}
                     </Button>
+                    {/* FU-027: set one field on the whole selection. */}
+                    {bulkEdit !== undefined ? (
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-haspopup="menu"
+                            aria-expanded={editMenu !== null}
+                            onClick={(e) => {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setEditMenu({ x: rect.left, y: rect.bottom });
+                            }}
+                            disabled={bulkEdit.disabled}
+                            title={bulkEdit.disabled ? bulkEdit.disabledTitle : 'Set a field on the selected rows'}
+                        >
+                            Edit ▾
+                        </Button>
+                    ) : null}
+                    {editMenu !== null ? (
+                        <ContextMenu
+                            anchor={editMenu}
+                            items={editItems}
+                            onClose={() => setEditMenu(null)}
+                            label="Edit the selection"
+                        />
+                    ) : null}
                     {extraActions}
                 </>
             }
             trailing={trailing}
         />
+        </>
     );
 }

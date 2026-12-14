@@ -625,6 +625,42 @@ public sealed class McpWriteSurfaceTests : DatabaseTest
     }
 
     [Fact]
+    public async Task CreateTag_makes_an_unattached_tag_and_refuses_what_the_endpoint_refuses()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await ledger.AddBareTagAsync("work");
+
+        await using var db = Writer();
+        var repo = new TagsRepository(db);
+
+        // A preview validates and writes nothing.
+        var preview = await McpWriteTools.CreateTag(Guard, repo, ledger.LedgerId, "  trip  ", "#3B82F6", dryRun: true);
+        Assert.True(preview.Ok);
+        await using (var before = Db.NewDbContext())
+            Assert.False(await before.Tags.AnyAsync(t => t.LedgerId == ledger.LedgerId && t.Name == "trip"));
+
+        // The name is trimmed and the colour lower-cased, as the endpoint does.
+        var made = await McpWriteTools.CreateTag(Guard, repo, ledger.LedgerId, "  trip  ", "#3B82F6");
+        Assert.True(made.Ok);
+        Assert.NotEqual(Guid.Empty, made.Id);
+
+        await using (var read = Db.NewDbContext())
+            Assert.True(await read.Tags.AnyAsync(t =>
+                t.Id == made.Id && t.LedgerId == ledger.LedgerId && t.Name == "trip" && t.Color == "#3b82f6"));
+
+        // One name per ledger ignoring case, by the tool and by its preview.
+        Assert.False((await McpWriteTools.CreateTag(Guard, repo, ledger.LedgerId, "WORK")).Ok);
+        Assert.False((await McpWriteTools.CreateTag(Guard, repo, ledger.LedgerId, "work", dryRun: true)).Ok);
+        // Empty, over-long and badly coloured are refused without writing.
+        Assert.False((await McpWriteTools.CreateTag(Guard, repo, ledger.LedgerId, "   ")).Ok);
+        Assert.False((await McpWriteTools.CreateTag(Guard, repo, ledger.LedgerId, new string('x', 65))).Ok);
+        Assert.False((await McpWriteTools.CreateTag(Guard, repo, ledger.LedgerId, "ok", "blue")).Ok);
+
+        await using var after = Db.NewDbContext();
+        Assert.Equal(2, await after.Tags.CountAsync(t => t.LedgerId == ledger.LedgerId));
+    }
+
+    [Fact]
     public async Task MergeTags_repoints_assignments_and_deletes_source()
     {
         var ledger = await SyntheticLedger.CreateAsync(Db);

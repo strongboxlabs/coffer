@@ -72,7 +72,24 @@ import { RegisterDeleteConfirm, type PendingDelete } from '../shell/RegisterDele
 import { RegisterBulkActionBar } from '../shell/RegisterBulkActionBar';
 import { selectionFooterCounts } from '../shell/selectionFooterCounts';
 import { useRegisterBulkRecovery } from '../shell/useRegisterBulkRecovery';
+import {
+    useTransactionConflict,
+    versionedResult,
+    type Guarded,
+    type VersionedEntries,
+} from '../shell/useTransactionConflict';
+import {
+    bulkConflictWords,
+    isBulkVersionConflict,
+    versionConflictOf,
+    versionOfHeader,
+    windowVersionOfHeader,
+    withHeaderVersions,
+} from '@/lib/api/transactionVersion';
+import { useRegisterBulkEdit } from '../shell/useRegisterBulkEdit';
+import { BulkEditDialog } from '../shell/BulkEditDialog';
 import { MoveToAccountDialog } from '../shell/MoveToAccountDialog';
+import { RegisterPositionIndicator } from '../RegisterPositionIndicator';
 import { RegisterScrollTrack } from '../RegisterScrollTrack';
 import { RegisterDateJumpPopover } from '../RegisterDateJumpPopover';
 import { RegisterControlsBar } from '../shell/RegisterControlsBar';
@@ -352,6 +369,7 @@ export function InvestmentRegisterPage() {
     }, [displayRows]);
 
     const [editingHeaderId, setEditingHeaderId] = useState<string | null>(null);
+    const [editOpenedVersion, setEditOpenedVersion] = useState<number | null>(null);
     const [isCreatingNew, setIsCreatingNew] = useState(false);
     // Duplicate prefill (mirrors the bank register's Duplicate action):
     // when set, the new-transaction editor opens pre-seeded with a copy
@@ -513,6 +531,9 @@ export function InvestmentRegisterPage() {
         setIsCreatingNew(true);
     }
     function startEdit(headerId: string) {
+        // The edited header's version as the window shows it now, which is what the editor is
+        // seeded from: the save names it, whatever a later window reload brings in (ADR-0126).
+        setEditOpenedVersion(windowVersionOfHeader(register.entries, headerId) ?? null);
         setIsCreatingNew(false);
         setEditingHeaderId(headerId);
     }
@@ -531,8 +552,22 @@ export function InvestmentRegisterPage() {
     // showing pre-delete balance values — same class of bug as
     // patch-without-refresh on balance-affecting saves.
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    // A bulk delete the server refused whole because selected rows changed (FU-100).
+    const [staleSelection, setStaleSelection] = useState<string | null>(null);
+    // A write refused for a stale header version (FU-100) opens one dialog for every
+    // single-row write: the editor's save and merge, approve and delete.
+    const conflicts = useTransactionConflict();
+    const conflictLabels = useMemo(() => ({
+        accountName: (id: string | null) =>
+            id === null ? '' : (accountsQuery.data ?? []).find((a) => a.id === id)?.name ?? '',
+        securityName: (id: string | null) => {
+            if (id === null) return '';
+            const sec = (securitiesQuery.data ?? []).find((s) => s.id === id);
+            return sec?.ticker ?? sec?.name ?? '';
+        },
+    }), [accountsQuery.data, securitiesQuery.data]);
     const deleteMutation = useMutation<
-        DeleteTransactionResponse,
+        Guarded<DeleteTransactionResponse>,
         ApiError,
         InvestmentRowType
     >({
@@ -543,10 +578,22 @@ export function InvestmentRegisterPage() {
         // universal /transactions DELETE — the investment endpoint
         // 422s on `HeaderNotInvestment` and the user sees nothing.
         mutationFn: (target) =>
-            target.investmentAction !== null
-                ? deleteInvestmentTransaction(ledgerId, target.headerId)
-                : deleteTransaction(ledgerId, target.headerId),
-        onSuccess: (_response, target) => {
+            conflicts.guard({
+                // The row the confirm was opened on, with the version it showed.
+                version: target.version,
+                action: 'delete',
+                send: (v) =>
+                    target.investmentAction !== null
+                        ? deleteInvestmentTransaction(ledgerId, target.headerId, v)
+                        : deleteTransaction(ledgerId, target.headerId, v),
+            }),
+        onSuccess: (guarded, target) => {
+            // Use current: nothing was deleted; the row is re-seated from the transaction
+            // as it is now (or leaves, when it is gone already).
+            if (guarded.discarded) {
+                register.replaceHeaderEntries(target.headerId, guarded.entries);
+                return;
+            }
             // In-place delete: drop the row, then refresh downstream
             // balances in the loaded window. Avoids the full
             // register.refresh data-swap (and the scroll jerk).
@@ -566,6 +613,8 @@ export function InvestmentRegisterPage() {
             });
         },
         onError: (err) => {
+            // Cancel on the conflict dialog already said what happened.
+            if (versionConflictOf(err) !== undefined) return;
             setDeleteError(err.detail || err.message || 'Delete failed.');
         },
     });
@@ -577,10 +626,20 @@ export function InvestmentRegisterPage() {
     // the same reason: a PATCH IS the new state of the row, so accepting via
     // one writes back whatever the client reconstructed, and accepting should
     // change nothing.
-    const approveMutation = useMutation<RegisterEntry[], ApiError, string>({
-        mutationFn: (headerId) =>
-            approveInvestmentTransaction(ledgerId, headerId, accountId),
-        onSuccess: (_entry, headerId) => {
+    const approveMutation = useMutation<VersionedEntries, ApiError, string>({
+        mutationFn: async (headerId) => {
+            return versionedResult(await conflicts.guard({
+                version: versionOfHeader(register.entries, headerId),
+                action: 'approve',
+                send: (v) => approveInvestmentTransaction(ledgerId, headerId, accountId, v),
+            }));
+        },
+        onSuccess: (saved, headerId) => {
+            // Use current: the row is re-seated from the transaction as it is now.
+            if (saved.discarded) {
+                register.replaceHeaderEntries(headerId, saved.entries);
+                return;
+            }
             // Flip the flag on the loaded row rather than refetching the window:
             // the row does not move and a refresh would cost the scroll position.
             register.mutateEntries((entry) => {
@@ -645,7 +704,7 @@ export function InvestmentRegisterPage() {
     // balance, then clear the selection.
     const bulkDeleteMutation = useMutation<BulkDeleteResponse, ApiError, void>({
         mutationFn: () =>
-            bulkDeleteTransactions(ledgerId, selection.selection),
+            bulkDeleteTransactions(ledgerId, withHeaderVersions(selection.selection, register.entries)),
         onSuccess: () => {
             selection.clear();
             register.refresh();
@@ -663,6 +722,14 @@ export function InvestmentRegisterPage() {
             });
         },
         onError: (err) => {
+            // Rows changed since the window loaded: nothing was deleted. Say so and
+            // reload the window, so the reader can select again.
+            if (isBulkVersionConflict(err)) {
+                setStaleSelection(bulkConflictWords(err));
+                selection.clear();
+                register.refresh();
+                return;
+            }
             setDeleteError(err.detail || err.message || 'Bulk delete failed.');
         },
     });
@@ -676,6 +743,17 @@ export function InvestmentRegisterPage() {
         selection,
         onRefresh: () => register.refresh(),
         invalidateHoldings: true,
+        entries: register.entries,
+    });
+    // Bulk edits (FU-027). No Category here: an investment row's categories belong to the
+    // legs its action derives.
+    const bulkEdit = useRegisterBulkEdit({
+        ledgerId,
+        accountId,
+        selection,
+        onRefresh: () => register.refresh(),
+        invalidateHoldings: true,
+        entries: register.entries,
     });
 
     // Header select-all + per-row selection predicates run over the
@@ -1175,6 +1253,9 @@ export function InvestmentRegisterPage() {
                             onSeek={seekToBucket}
                         />
                     ) : null}
+                    positionIndicator={sort.column !== 'date' ? (
+                        <RegisterPositionIndicator position={register.position} />
+                    ) : null}
                 >
                         <RegisterVirtualList
                             virtuosoRef={virtuosoRef}
@@ -1233,8 +1314,24 @@ export function InvestmentRegisterPage() {
                                                 providerSecurityHint: editingContext.providerSecurityHint,
                                                 needsReview: editingContext.needsReview,
                                                 inherited: editingContext.inherited,
-                                                onSaved: (entries, mergedIntoHeaderId) => {
+                                                conflict: {
+                                                    guard: conflicts.guard,
+                                                    versionOf: (id) => (
+                                                        id === editingHeaderId && editOpenedVersion !== null
+                                                            ? editOpenedVersion
+                                                            : versionOfHeader(register.entries, id)),
+                                                    windowVersionOf: (id) => windowVersionOfHeader(register.entries, id),
+                                                    labels: conflictLabels,
+                                                },
+                                                onSaved: (entries, mergedIntoHeaderId, survivorHeaderId) => {
                                                     setEditingHeaderId(null);
+                                                    // Use current on a conflict naming the merge's
+                                                    // survivor: the merge is dropped, the survivor shows
+                                                    // as it is now in its own slot, the edited row stays.
+                                                    if (survivorHeaderId !== undefined) {
+                                                        register.replaceHeaderEntries(survivorHeaderId, entries);
+                                                        return;
+                                                    }
                                                     // MERGE. The edited row is
                                                     // the loser and `entries` are
                                                     // the survivor's, so the
@@ -1425,6 +1522,11 @@ export function InvestmentRegisterPage() {
                     onRequestBulkDelete={() => setPendingDelete({ kind: 'bulk' })}
                     onClearSelection={() => selection.clear()}
                     statusFilter={statusFilter}
+                    onBulkApprove={recovery.onBulkApprove}
+                    bulkApprovePending={recovery.bulkApprovePending}
+                    approveDisabled={selectionHasReadOnly}
+                    approveDisabledTitle="Selection includes rows whose canonical owner is elsewhere (split counter-side). Approve those from the source register."
+                    allMode={selection.selection.kind === 'all'}
                     onBulkUnhide={recovery.onBulkUnhide}
                     bulkUnhidePending={recovery.bulkUnhidePending}
                     unhideDisabled={selectionHasReadOnly}
@@ -1432,6 +1534,12 @@ export function InvestmentRegisterPage() {
                     onOpenMoveDialog={recovery.openMoveDialog}
                     moveDisabled={selectionHasReadOnly}
                     moveDisabledTitle="Selection includes a split counter-side whose canonical owner is elsewhere. Move it from the source register."
+                    bulkEdit={{
+                        onOpen: bulkEdit.open,
+                        includeCategory: false,
+                        disabled: selectionHasReadOnly,
+                        disabledTitle: 'Selection includes a split counter-side whose canonical owner is elsewhere. Edit it from the source register.',
+                    }}
                 />
             </RegisterShell>
             )}
@@ -1465,6 +1573,19 @@ export function InvestmentRegisterPage() {
                 becameTwoAmount={recovery.moveBecameTwoAmount}
                 onConfirm={recovery.onMoveConfirm}
                 onCancel={recovery.closeMoveDialog}
+            />
+
+            <BulkEditDialog
+                ledgerId={ledgerId}
+                field={bulkEdit.field}
+                accounts={accountsQuery.data ?? []}
+                count={selection.summary?.count ?? 0}
+                allMode={selection.selection.kind === 'all'}
+                pending={bulkEdit.pending}
+                error={bulkEdit.error}
+                result={bulkEdit.result}
+                onApply={bulkEdit.apply}
+                onCancel={bulkEdit.close}
             />
 
             {reminderFromInvestment !== null ? (
@@ -1508,6 +1629,18 @@ export function InvestmentRegisterPage() {
                     onCancel={() => setDeleteError(null)}
                 />
             ) : null}
+            {(staleSelection ?? recovery.staleSelection) !== null ? (
+                <ConfirmDialog
+                    open
+                    title="The selection is out of date"
+                    body={staleSelection ?? recovery.staleSelection}
+                    confirmLabel="OK"
+                    variant="neutral"
+                    onConfirm={() => { setStaleSelection(null); recovery.dismissStale(); }}
+                    onCancel={() => { setStaleSelection(null); recovery.dismissStale(); }}
+                />
+            ) : null}
+            {conflicts.dialog}
 
             {/* Diagnostic: raw-data dump for the right-clicked row.
                 Useful when debugging classifier coverage — the user

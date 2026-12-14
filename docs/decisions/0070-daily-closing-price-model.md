@@ -1,6 +1,7 @@
 # 0070 — Daily closing-price model (one price per security per day)
 
-* Status: Accepted (0.12.0)
+* Status: Accepted (0.12.0); amended by ADR-0084 D1 (a `trade` source ranks between
+  simplefin and Yahoo/manual)
 * Date: 2026-06-30
 * Related: ADR-0054 (market-data quotes — the `fetch` provider + scheduled refresh this
   reshapes), ADR-0031/0033 (SimpleFIN ingest — the holdings price pull), ADR-0064 (FIFO
@@ -34,8 +35,10 @@ not a `DateTime` mapped onto a date column (see D7).
 
 ### D2 — Source-priority ladder
 ```
-manual (2)  ==  Yahoo/fetch (2)   >   simplefin (1)   >   import (0)
+manual (3)  ==  Yahoo/fetch (3)   >   trade (2)   >   simplefin (1)   >   import (0)
 ```
+(`trade`, a trade-derived price, was added between Yahoo/manual and simplefin by
+ADR-0084 D1; the `source` CHECK admits it.)
 Rule for **every** writer: insert when the day is empty; on a same-day conflict,
 **overwrite iff `rank(incoming) >= rank(existing)`**. This generalizes ADR-0054's "a
 fetched quote never clobbers a manual/import price."

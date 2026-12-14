@@ -23,7 +23,7 @@ export const sampleAccount = (
     ledgerId: SAMPLE_LEDGER, parentId: null,
     categoryKind: accountType === 'category' ? 'expense' : null,
     currencyCode, isActive: true, isSystem: false, feedConnectionId: null,
-    needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
 });
 
 /** Placeholder ids, unique per row. The samples are static, so a re-render only remounts them. */
@@ -37,7 +37,7 @@ export function sampleBankRow(over: Partial<BankRow> & { accountId: string }): B
     const n = nextId();
     return {
         ...NO_NOTES,
-        kind: 'bank', id: `sg-leg-${n}`, payee: 'Corner Café', amount: -12,
+        kind: 'bank', version: 1, id: `sg-leg-${n}`, payee: 'Corner Café', amount: -12,
         postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared',
         isHidden: false, currencyCode: 'USD', balanceAfter: 1988, balanceCurrencyCode: 'USD', origin: 'manual',
         isPending: false, externalId: null, checkNumber: null, counterpartyId: `sg-cp-${n}`,
@@ -56,7 +56,7 @@ export function sampleInvestmentRow(over: Partial<InvestmentRow> & { accountId: 
     const b = sampleBankRow({ accountId: over.accountId });
     return {
         ...b,
-        kind: 'investment', investmentAction: 'buy', securityId: null, securityTicker: null,
+        kind: 'investment', version: 1, investmentAction: 'buy', securityId: null, securityTicker: null,
         securityName: null, quantity: null, unitPrice: null, postingRole: 'security',
         ingestActionHint: null, ingestSecurityId: null, ingestShares: null, ingestUnitPrice: null,
         ingestFee: null, ingestAmount: null, ingestSecurityTickerHint: null,

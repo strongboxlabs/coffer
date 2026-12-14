@@ -148,6 +148,15 @@ internal sealed partial class TxnHeaderRow
     /// is a merged loser's cleared figure, so this row is the winner it was folded into.</summary>
     public bool ReviewClearedByMatch { get; private set; }
 
+    /// <summary>Migration 316 (ADR-0125): the header's edit version. 1 when created; the
+    /// transaction repositories add 1, in the same save, to each user-visible write, inside
+    /// the ledger write lock, through <see cref="BumpVersion"/>. System writers leave it.
+    /// Not an EF concurrency token: the check is the repository's, made under the lock.</summary>
+    public long Version { get; private set; } = 1;
+
+    /// <summary>Count one user-visible write to this header (ADR-0125).</summary>
+    internal void BumpVersion() => Version += 1;
+
     /// <summary>Put the row in review because the bank cleared it, or a row merged into it
     /// (<paramref name="byMatch"/>), at <paramref name="bankFigure"/>, which the row does
     /// not hold (ADR-0114 D15).</summary>

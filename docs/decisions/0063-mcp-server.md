@@ -52,7 +52,9 @@ fallback; not the shipped path.)
 ### D3 — Read-only first
 Scope `coffer.read` only. Write tools (categorize, etc.) are deferred behind an
 explicit `coffer.write` scope + consent — an AI agent with write access to a
-ledger is high-stakes, and reporting needs none of it.
+ledger is high-stakes, and reporting needs none of it. (Since reversed: write tools
+shipped in 0.8.0, [ADR-0068](0068-mcp-write-surface.md), controlled by
+[ADR-0081](0081-mcp-write-control-plane.md).)
 
 ### D4 — Financial math in tools, narration in the model
 The model **must not** compute money. Tools return **authoritative, decimal-typed**
@@ -75,8 +77,9 @@ ADR-0067 classification dimensions); an
 activity tool (investment actions over a period, for the model to **narrate**,
 not to do arithmetic on); and `find_in_kind_transfer_candidates` (ADR-0065 D4 —
 read-only detection of sell+buy pairs that are really in-kind transfers; the user
-converts each via the `POST .../in-kind-transfers/convert` write endpoint, which
-is **not** an MCP tool since v1 MCP is read-only).
+converts each via the `convert_in_kind_transfer` write tool, ADR-0068 and
+[ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md); the REST convert route
+has been removed).
 
 ### D6 — Phasing (v1 reporting · v2 returns · v3 FX)
 - **v1** — read-only reporting (D5) over existing data.
@@ -284,6 +287,10 @@ lines at a time; see the amendment of that date.)*
    each instant's rate before the chain runs (amended 2026-11-13, ADR-0114 D7). A day interval is refused, as is a request
    for more than 600 period ends in one series (400). The read runs in one repeatable-read
    snapshot. `returns` and `returns_cost_estimate` are unchanged.
+
+   *(Amended 2026-12-13, ADR-0118 D10.)* `returns` and the `returns_series` summary now also
+   carry `timeWeightedCumulative`, the same chain as `timeWeightedReturn` but not
+   annualised, a fraction; it is null exactly when `timeWeightedReturn` is.
 
    *(Amended 2026-11-24, ADR-0104 D5 and D6.)* `returns_series` reads its window's edges as
    `returns` does (the window's edges, below): `fromUtc` is an inclusive start and `toUtc`

@@ -78,6 +78,7 @@ public sealed class SecuritiesRepository
                 Exchange    = s.Exchange,
                 IsActive    = s.IsActive,
                 ShareDecimals = s.ShareDecimals,
+                Version     = s.Version,
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -120,7 +121,8 @@ public sealed class SecuritiesRepository
                     price?.Price, price?.PriceDate,
                     PriceCurrencyCode: priceCurrency.GetValueOrDefault(r.Id)
                         ?? (holders.TryGetValue(r.Id, out var holding) ? holding.Code : ledgerCurrency),
-                    ShareDecimals: r.ShareDecimals);
+                    ShareDecimals: r.ShareDecimals,
+                    Version: r.Version);
             })
             .ToList();
     }
@@ -235,13 +237,7 @@ public sealed class SecuritiesRepository
             .Where(p => p.SecurityId == securityId)
             .OrderByDescending(p => p.PriceDate)
             .Take(10)
-            .Select(p => new SecurityPricePointDto(
-                // The `security_prices` table doesn't track a free-form
-                // source label today — every row is importer-or-manual
-                // and the importer doesn't stamp a column for it.
-                // Surface NULL for now; a future feed slice can add a
-                // column + populate it.
-                p.PriceDate, p.Price, (string?)null))
+            .Select(p => new SecurityPricePointDto(p.PriceDate, p.Price, p.Source))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -295,7 +291,8 @@ public sealed class SecuritiesRepository
             UnrealizedGainCurrencyCode: reporting,
             UnrealizedGainRateUnavailable: gainUnavailable,
             ShareDecimals: s.ShareDecimals,
-            HasMoneydanceImportedTrades: hasImportedTrades);
+            HasMoneydanceImportedTrades: hasImportedTrades,
+            Version: s.Version);
     }
 
     /// <summary>Cursor-paginated transactions touching this security.
@@ -653,7 +650,8 @@ public sealed class SecuritiesRepository
         Guid ledgerId,
         Guid securityId,
         CreateSecurityPriceRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -666,14 +664,19 @@ public sealed class SecuritiesRepository
         if (!string.IsNullOrWhiteSpace(request.CurrencyCode) && !CurrencyCodes.TryNormalize(request.CurrencyCode, out _))
             return new AddPriceOutcome(AddPriceResult.CurrencyInvalid, null);
 
+        // A user write to the security's children (ADR-0126): the ledger write lock first, the
+        // security's version checked after it, one bump with the price.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+
         // Ledger membership: the price's ledger must match the security's
         // ledger (migration 049 composite FK refuses cross-ledger inserts).
         var sec = await _db.Securities.AsNoTracking()
             .Where(s => s.Id == securityId && s.LedgerId == ledgerId)
-            .Select(s => new { s.Id, s.LedgerId })
+            .Select(s => new { s.Id, s.LedgerId, s.Version })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
         if (sec is null) return new AddPriceOutcome(AddPriceResult.SecurityNotInLedger, null);
+        EntityVersions.RefuseStale(VersionedEntity.Securities, securityId, sec.Version, expectedVersion);
 
         var priceDate = request.PriceDate;
         // ADR-0114 D5: the currency given, else the security's latest price's, else its
@@ -701,7 +704,9 @@ public sealed class SecuritiesRepository
             existing.Low = request.Low;
             existing.Volume = request.Volume;
             existing.Source = PriceSource.Manual;
+            await BumpVersionAsync(ledgerId, securityId, cancellationToken).ConfigureAwait(false);
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             return new AddPriceOutcome(AddPriceResult.Ok, existing.Id, currency);
         }
 
@@ -719,15 +724,23 @@ public sealed class SecuritiesRepository
             Source = PriceSource.Manual,
         };
         _db.SecurityPrices.Add(row);
+        await BumpVersionAsync(ledgerId, securityId, cancellationToken).ConfigureAwait(false);
+        // A savepoint around the insert: an unlocked writer (the price fetcher) can still take
+        // the (security, day) between the read above and the insert, and the failed statement
+        // would otherwise abort the whole transaction, the bump and the lock with it.
+        var tx = _db.Database.CurrentTransaction!;
+        await tx.CreateSavepointAsync("price_insert", cancellationToken).ConfigureAwait(false);
         try
         {
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             return new AddPriceOutcome(AddPriceResult.Ok, row.Id, currency);
         }
         catch (DbUpdateException ex) when (IsUniqueViolation(ex, out _))
         {
             // Lost a race (another writer inserted this (security, day) between
             // the check and the insert). Manual still wins — overwrite it.
+            await tx.RollbackToSavepointAsync("price_insert", cancellationToken).ConfigureAwait(false);
             _db.Entry(row).State = EntityState.Detached;
             var raced = await _db.SecurityPrices.FirstAsync(
                 p => p.LedgerId == sec.LedgerId && p.SecurityId == securityId && p.PriceDate == priceDate,
@@ -739,6 +752,7 @@ public sealed class SecuritiesRepository
             raced.Volume = request.Volume;
             raced.Source = PriceSource.Manual;
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
             return new AddPriceOutcome(AddPriceResult.Ok, raced.Id, currency);
         }
     }
@@ -759,9 +773,11 @@ public sealed class SecuritiesRepository
         Guid securityId,
         Guid priceId,
         PatchSecurityPriceRequest request,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null) =>
         (await PatchPriceDetailedAsync(
-            ledgerId, securityId, priceId, request, PriceClear.None, dryRun: false, cancellationToken)
+            ledgerId, securityId, priceId, request, PriceClear.None, dryRun: false, cancellationToken,
+            expectedVersion)
             .ConfigureAwait(false)).Kind;
 
     /// <summary>Fields a patch can blank. A null in the request means "leave it", so
@@ -805,9 +821,20 @@ public sealed class SecuritiesRepository
         PatchSecurityPriceRequest request,
         PriceClear clear,
         bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // A user write to the security's children (ADR-0126): the ledger write lock first, the
+        // security's version checked after it, one bump with the price. A preview writes
+        // nothing and takes neither.
+        await using var write = dryRun
+            ? null
+            : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        if (write is not null)
+            await EntityVersions.RefuseStaleSecurityAsync(_db, ledgerId, securityId, expectedVersion, cancellationToken)
+                .ConfigureAwait(false);
 
         // Load the price + verify it belongs to (ledger, security).
         var row = await _db.SecurityPrices
@@ -869,6 +896,7 @@ public sealed class SecuritiesRepository
             return new(taken ? PatchPriceResult.DateConflict : PatchPriceResult.Ok, before, taken ? null : after);
         }
 
+        await BumpVersionAsync(ledgerId, securityId, cancellationToken).ConfigureAwait(false);
         try
         {
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -877,6 +905,7 @@ public sealed class SecuritiesRepository
         {
             return Refuse(PatchPriceResult.DateConflict);
         }
+        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(PatchPriceResult.Ok, before, after);
     }
 
@@ -886,15 +915,24 @@ public sealed class SecuritiesRepository
         Guid ledgerId,
         Guid securityId,
         Guid priceId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
+        // A user write to the security's children (ADR-0126): lock first, version after it.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        await EntityVersions.RefuseStaleSecurityAsync(_db, ledgerId, securityId, expectedVersion, cancellationToken)
+            .ConfigureAwait(false);
+
         var deleted = await _db.SecurityPrices
             .Where(p => p.Id == priceId
                 && p.SecurityId == securityId
                 && p.LedgerId == ledgerId)
             .ExecuteDeleteAsync(cancellationToken)
             .ConfigureAwait(false);
-        return deleted > 0 ? DeletePriceResult.Ok : DeletePriceResult.NotInSecurity;
+        if (deleted == 0) return DeletePriceResult.NotInSecurity;
+        await BumpVersionAsync(ledgerId, securityId, cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return DeletePriceResult.Ok;
     }
 
     /// <summary>The price point as a delete would find it, or null when it is not this
@@ -935,7 +973,8 @@ public sealed class SecuritiesRepository
         DateOnly? toExclusive,
         string? source,
         bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         static DeletePricesOutcome Fail(string error) => new(error, [], 0);
 
@@ -944,6 +983,15 @@ public sealed class SecuritiesRepository
         if (source is not null && source is not (PriceSource.Import or PriceSource.Fetch
                 or PriceSource.Manual or PriceSource.Simplefin or PriceSource.Trade))
             return Fail("price-source-invalid");
+
+        // A user write to the security's children (ADR-0126): the ledger write lock first, the
+        // security's version after it, one bump with the delete. A preview takes neither.
+        await using var write = dryRun
+            ? null
+            : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+        if (write is not null)
+            await EntityVersions.RefuseStaleSecurityAsync(_db, ledgerId, securityId, expectedVersion, cancellationToken)
+                .ConfigureAwait(false);
 
         if (!await _db.Securities.AnyAsync(
                 s => s.Id == securityId && s.LedgerId == ledgerId, cancellationToken).ConfigureAwait(false))
@@ -979,6 +1027,8 @@ public sealed class SecuritiesRepository
             .Where(p => p.LedgerId == ledgerId && p.SecurityId == securityId && ids.Contains(p.Id))
             .ExecuteDeleteAsync(cancellationToken)
             .ConfigureAwait(false);
+        if (deleted > 0) await BumpVersionAsync(ledgerId, securityId, cancellationToken).ConfigureAwait(false);
+        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(null, rows, deleted);
     }
 
@@ -1024,6 +1074,10 @@ public sealed class SecuritiesRepository
 
         if (!ValidShareDecimals(request.ShareDecimals))
             return new CreateOutcome(CreateResult.ShareDecimalsInvalid, null);
+
+        // A create takes the ledger write lock first and checks no version (ADR-0126): the row
+        // it adds starts at version 1.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
         // Soft check inside the same transaction the INSERT runs in.
         // The DB partial-unique indexes (migration 048) are the final
@@ -1082,6 +1136,7 @@ public sealed class SecuritiesRepository
                 _ => new CreateOutcome(CreateResult.DuplicateCusip, null),
             };
         }
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new CreateOutcome(CreateResult.Ok, row.Id);
     }
 
@@ -1095,15 +1150,22 @@ public sealed class SecuritiesRepository
         Guid ledgerId,
         Guid securityId,
         PatchSecurityRequest request,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // A user write (ADR-0126): the ledger write lock first, the version checked after it
+        // against the row read under it, one bump in the save. A refusal below leaves the
+        // transaction to roll back, so a refused patch writes nothing.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
         var row = await _db.Securities
             .FirstOrDefaultAsync(s => s.LedgerId == ledgerId && s.Id == securityId,
                 cancellationToken)
             .ConfigureAwait(false);
         if (row is null) return PatchResult.NotInLedger;
+        EntityVersions.RefuseStale(row, expectedVersion);
 
         if (request.Name is not null)
         {
@@ -1211,6 +1273,7 @@ public sealed class SecuritiesRepository
             row.ClassificationConfidence = "known";
         }
 
+        row.BumpVersion();
         try
         {
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -1224,6 +1287,7 @@ public sealed class SecuritiesRepository
                 _ => PatchResult.DuplicateCusip,
             };
         }
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return PatchResult.Ok;
     }
 
@@ -1256,16 +1320,10 @@ public sealed class SecuritiesRepository
     /// in one transaction). Validates each sleeve's class/region/weight.</summary>
     public async Task<ComponentsResult> ReplaceComponentsAsync(
         Guid ledgerId, Guid securityId, IReadOnlyList<SecurityComponentDto> components,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         ArgumentNullException.ThrowIfNull(components);
-
-        var sec = await _db.Securities.AsNoTracking()
-            .Where(s => s.Id == securityId && s.LedgerId == ledgerId)
-            .Select(s => new { s.Id, s.LedgerId })
-            .FirstOrDefaultAsync(cancellationToken)
-            .ConfigureAwait(false);
-        if (sec is null) return ComponentsResult.NotInLedger;
 
         foreach (var c in components)
         {
@@ -1274,7 +1332,18 @@ public sealed class SecuritiesRepository
             if (c.Weight < 0m) return ComponentsResult.Invalid;
         }
 
-        await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        // The ledger write lock first (ADR-0126, ADR-0112); the version is checked after it,
+        // against the row read under it. A stale set is refused with the old components intact.
+        await using var tx = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+
+        var sec = await _db.Securities.AsNoTracking()
+            .Where(s => s.Id == securityId && s.LedgerId == ledgerId)
+            .Select(s => new { s.Id, s.LedgerId, s.Version })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (sec is null) return ComponentsResult.NotInLedger;
+        EntityVersions.RefuseStale(VersionedEntity.Securities, securityId, sec.Version, expectedVersion);
+
         await _db.SecurityComponents.Where(c => c.SecurityId == securityId)
             .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         foreach (var c in components)
@@ -1290,6 +1359,7 @@ public sealed class SecuritiesRepository
                 CreatedAt = _clock.GetUtcNow().UtcDateTime,
             });
         }
+        await BumpVersionAsync(ledgerId, securityId, cancellationToken).ConfigureAwait(false);
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return ComponentsResult.Ok;
@@ -1324,7 +1394,8 @@ public sealed class SecuritiesRepository
     /// </summary>
     public async Task<MergeSecuritiesOutcome> MergeSecuritiesAsync(
         Guid ledgerId, Guid sourceId, Guid targetId, bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? sourceVersion = null, long? targetVersion = null)
     {
         if (sourceId == targetId) return new(MergeSecuritiesResult.SameSecurity, 0, 0);
 
@@ -1350,6 +1421,13 @@ public sealed class SecuritiesRepository
                 .ConfigureAwait(false);
             return new(MergeSecuritiesResult.Ok, dryLegs, dryAccounts.Count);
         }
+
+        // The versions the caller read (MCP: optional, parallel to the two ids), checked under
+        // the lock like every user write (ADR-0126). A stale one refuses the merge, nothing moved.
+        await EntityVersions.RefuseStaleSecurityAsync(_db, ledgerId, sourceId, sourceVersion, cancellationToken)
+            .ConfigureAwait(false);
+        await EntityVersions.RefuseStaleSecurityAsync(_db, ledgerId, targetId, targetVersion, cancellationToken)
+            .ConfigureAwait(false);
 
         // The source is locked before its lines are read (fn_lock_securities, step 0 of
         // the trade-price lock order, migration 274). A line another request adds to it
@@ -1394,6 +1472,12 @@ public sealed class SecuritiesRepository
                 BalanceEffect.RepointSecurity(sourceId, targetId) + later.Effect, cancellationToken)
             .ConfigureAwait(false);
 
+        // Every transaction with a line on the source now shows the keeper (ADR-0125 D6): read
+        // before the repoint, bumped once after the re-plan, which has already bumped the
+        // transfers it rewrote.
+        var bumpIds = await TransactionBackgroundBumps.HeadersOnSecurityAsync(_db, ledgerId, sourceId, cancellationToken)
+            .ConfigureAwait(false);
+
         await _db.TxnLegs.Where(l => l.LedgerId == ledgerId && l.SecurityId == sourceId)
             .ExecuteUpdateAsync(s => s.SetProperty(l => l.SecurityId, (Guid?)targetId), cancellationToken)
             .ConfigureAwait(false);
@@ -1435,12 +1519,19 @@ public sealed class SecuritiesRepository
             .ConfigureAwait(false);
 
         // Deactivate the merged-away source (reversible; not deleted).
+        // The deactivation is a change the security editor loads (the active flag), and the
+        // keeper absorbs the source's lines: both bump (ADR-0126 D2), once.
         await _db.Securities.Where(s => s.LedgerId == ledgerId && s.Id == sourceId)
-            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, false), cancellationToken)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.IsActive, false)
+                .SetProperty(x => x.Version, x => x.Version + 1), cancellationToken)
             .ConfigureAwait(false);
+        await BumpVersionAsync(ledgerId, targetId, cancellationToken).ConfigureAwait(false);
 
         if (await later.ReplanAsync(cancellationToken).ConfigureAwait(false) is { } refused)
             throw LaterTransfers.Refused(refused);
+        await TransactionBackgroundBumps.BumpAsync(_db, ledgerId, bumpIds, cancellationToken, except: later.Replanned)
+            .ConfigureAwait(false);
 
         await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -1481,6 +1572,19 @@ public sealed class SecuritiesRepository
         return (legCount, accounts);
     }
 
+    /// <summary>Adds one to a security's edit version (ADR-0126), by a set-based write: the
+    /// price and component writes change the security's children, not its tracked row. Called
+    /// under the ledger write lock, once per user write.</summary>
+    private Task<int> BumpVersionAsync(Guid ledgerId, Guid securityId, CancellationToken cancellationToken) =>
+        _db.Securities.Where(s => s.LedgerId == ledgerId && s.Id == securityId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Version, x => x.Version + 1), cancellationToken);
+
+    /// <summary>A security as its editor loads it, for the <c>current</c> of a conflict (the
+    /// detail read at the register's fallback date), or null when it is gone.</summary>
+    public Task<SecurityDetailDto?> ReadCurrentAsync(
+        Guid ledgerId, Guid securityId, CancellationToken cancellationToken = default) =>
+        GetByIdAsync(ledgerId, securityId, today: null, cancellationToken);
+
     private static bool IsUniqueViolation(DbUpdateException ex, out string constraint)
     {
         if (ex.InnerException is PostgresException pg
@@ -1506,5 +1610,6 @@ public sealed class SecuritiesRepository
         public string? Exchange { get; init; }
         public bool IsActive { get; init; }
         public int ShareDecimals { get; init; }
+        public long Version { get; init; }
     }
 }

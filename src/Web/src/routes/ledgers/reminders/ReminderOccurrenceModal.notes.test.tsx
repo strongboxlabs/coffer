@@ -20,7 +20,7 @@ const RENT = 'cat-rent';
 const base = {
     ledgerId: LEDGER, parentId: null, categoryKind: null, currencyCode: 'USD',
     isActive: true, isSystem: false, feedConnectionId: null, needsReviewCount: 0,
-    holdingsAccountId: null, isTradeCommission: false,
+    holdingsAccountId: null, isTradeCommission: false, version: 1,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const UTILITIES = 'cat-utilities';
@@ -45,7 +45,7 @@ const leg = (
 // A two-line split template: the transaction memo on the header, each line's
 // own on its Checking leg, where the write primitive places them.
 const DETAIL: ReminderDetail = {
-    id: 'r1', kind: 'bank', payee: 'Landlord', memo: 'Flat 2', tags: [], checkNumber: null, action: null,
+    id: 'r1', version: 4, kind: 'bank', payee: 'Landlord', memo: 'Flat 2', tags: [], checkNumber: null, action: null,
     rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', startDate: '2026-01-01', endDate: null,
     nextDueDate: '2026-11-01', autoCommitDaysBefore: null, isActive: true,
     isLoanReminder: false, origin: 'manual', sourceAccountId: CHECKING,

@@ -90,6 +90,9 @@ public sealed class LaterTransfersCatalogTests
         ["Db/Repositories/AccountsRepository.cs:MergeCategoryAsync"] = Exempt(
             "repoints category legs: a fee leg keeps its role and amount, and the walk finds it by its header, never its account",
             Exempts + "A_category_merge_of_a_fee_folded_into_basis_leaves_a_later_transfer_as_it_is"),
+        ["Snapshots/LedgerSnapshotsRepository.cs:RestoreAsync"] = Exempt(
+            "a restore puts every walk field back as captured and sets only the restored headers' edit version, which no walk reads",
+            Exempts + "A_snapshot_restore_raises_the_versions_and_leaves_a_later_transfer_as_it_is"),
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkMoveAccountAsync"] = Exempt(
             "a selection holding an actioned row is refused (read-only on a category's register, refused on a brokerage's), so it "
             + "moves no leg of shares and no trade's fee; a cash-only transfer it converts has no leg of shares",
@@ -97,6 +100,9 @@ public sealed class LaterTransfersCatalogTests
         ["Db/Repositories/HoldingsAccountCurrency.cs:AlignAsync"] = HelperOf(
             "Db/Repositories/AccountsRepository.cs:UpdateAsync",
             "Db/Repositories/LedgerConsistencyRepository.cs:RepairHoldingsCurrencyAsync"),
+        ["Db/Repositories/BulkTransactionsRepository.cs:BulkApproveAsync"] = Exempt(
+            "a header's review flag only, which no walk reads",
+            Exempts + "A_bulk_approve_of_a_buy_before_a_transfer_leaves_its_lots_as_they_are"),
         [Bank + "CreateAsync"] = Exempt(BankShape, Exempts + "Bank_shaped_rows_on_a_brokerage_before_a_transfer_leave_its_lots_as_they_are"),
         [Reminders + "FireAsync"] = Exempt(BankShape + " (an investment reminder fires through FireInvestmentAsync)",
             Exempts + "The_plain_reminder_fire_refuses_an_investment_template_and_leaves_a_later_transfer_as_it_is"),
@@ -123,6 +129,8 @@ public sealed class LaterTransfersCatalogTests
         // ---- Not a walk input -----------------------------------------------------------
         [Bank + "RecategorizeAsync"] = NotAnInput("a bank row's category, through the bank edit, never a merge"),
         [Bank + "RecategorizeSplitPostingsAsync"] = NotAnInput("a bank split's categories, through the bank edit, never a merge"),
+        [Bank + "RefuseStaleBatchAsync"] = NotAnInput("reads edit versions and writes nothing"),
+        [Inv + "ApproveAsync"] = NotAnInput("a header's review flag and edit version only"),
         [Bank + "SetReconStatusAsync"] = NotAnInput("reconciliation rows only"),
         [Bank + "SetTransactionTagsAsync"] = NotAnInput("tags and their notes only"),
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkSetReconStatusAsync"] = NotAnInput("reconciliation rows only"),
@@ -136,6 +144,9 @@ public sealed class LaterTransfersCatalogTests
         ["Db/Repositories/LedgerConsistencyRepository.cs:RewriteCoreAsync"] = NotAnInput(
             "dispatches the repairs and writes only derived rows itself (the auto-post schedule, stored notes, trade prices, "
             + "posting counts); a repair that writes a walk input is a member of its own, held here on its own"),
+        ["Db/Repositories/LedgerConsistencyRepository.cs:RepairStoredNotesAsync"] = NotAnInput(
+            "the stored notes columns and the headers' edit version: no walk input"),
+        ["Db/TransactionBackgroundBumps.cs:BumpAsync"] = OtherRows("the headers' edit version only, which no walk or the Transfer lots rule reads"),
         ["Db/Repositories/MarketSeriesRepository.cs:AddBenchmarkAsync"] = NotAnInput("market series only"),
         ["Db/Repositories/MarketSeriesRepository.cs:AddManualRateAsync"] = NotAnInput(
             "market series only: a rate prices a transfer across currencies when it is planned, and a stored plan is not re-priced"),
@@ -143,6 +154,9 @@ public sealed class LaterTransfersCatalogTests
         ["Quotes/MarketSeries/MarketSeriesFetcher.cs:StoreAsync"] = NotAnInput("market series only"),
         ["Db/Repositories/TagsRepository.cs:CleanupUnusedAsync"] = NotAnInput("tags and their links only"),
         ["Db/Repositories/TagsRepository.cs:DeleteAsync"] = NotAnInput("tags and their links only"),
+        ["Db/Repositories/TagsRepository.cs:CreateAsync"] = NotAnInput("tags only"),
+        ["Db/Repositories/TagsRepository.cs:PatchAsync"] = NotAnInput("tags only"),
+        ["Db/Repositories/AccountsRepository.cs:CreateAsync"] = OtherRows(AccountRow),
         ["Db/Repositories/TagsRepository.cs:MergeAsync"] = NotAnInput("tags and their links only"),
         ["Db/Repositories/TradePriceRecomputeService.cs:ReseedAsync"] = NotAnInput("trade-derived security prices"),
 
@@ -157,9 +171,19 @@ public sealed class LaterTransfersCatalogTests
         ["Db/Repositories/AccountsRepository.cs:MergeBudgetTargetsAsync"] = OtherRows("budget targets' amounts"),
         ["Db/Repositories/BudgetTargetsRepository.cs:ApplyManyAsync"] = OtherRows("budget targets' amounts and currencies"),
         ["Db/Repositories/BudgetTargetsRepository.cs:SetAsync"] = OtherRows("budget targets' amounts and currencies"),
+        ["Db/Repositories/BudgetTargetsRepository.cs:DeleteAsync"] = OtherRows("budget targets' amounts and currencies"),
+        ["Db/Repositories/RemindersRepository.cs:SetActiveAsync"] = OtherRows("a series' active flag and edit version"),
+        ["Db/Repositories/RemindersRepository.cs:SkipAsync"] = OtherRows("a series' skip rows, cursor and edit version: no leg, no lot"),
+        ["Db/Repositories/RemindersRepository.cs:UnskipAsync"] = OtherRows("a series' skip rows, cursor and edit version: no leg, no lot"),
+        ["Db/Repositories/SecuritiesRepository.cs:CreateAsync"] = OtherRows("a new security row, which no leg references yet"),
+        ["Db/Repositories/SecuritiesRepository.cs:PatchAsync"] = OtherRows("a security's descriptive fields and edit version"),
+        ["Db/Repositories/SecuritiesRepository.cs:ReplaceComponentsAsync"] = OtherRows("a security's classification components and edit version"),
+        ["Db/Repositories/SecuritiesRepository.cs:DeletePriceAsync"] = OtherRows("price rows and the security's edit version"),
+        ["Db/Repositories/SecuritiesRepository.cs:DeletePricesAsync"] = OtherRows("price rows and the security's edit version"),
         ["Db/Repositories/LedgersRepository.cs:SetReportingCurrencyAsync"] = OtherRows(
             "the ledger's reporting currency, which categories' rows take; the Transfer lots rule reads holdings accounts' only"),
         ["Db/Repositories/ProviderSecurityMappingsRepository.cs:UpsertAsync"] = OtherRows("provider security mappings"),
+        ["Db/Repositories/ProviderSecurityMappingsRepository.cs:UpsertManyAsync"] = OtherRows("provider security mappings"),
         ["Db/Repositories/SecuritiesRepository.cs:AddPriceAsync"] = OtherRows("security prices"),
         ["Db/Repositories/SecuritiesRepository.cs:PatchPriceDetailedAsync"] = OtherRows("security prices"),
         ["Quotes/QuoteCurrencyConfirmation.cs:ConfirmAsync"] = OtherRows("security prices' quote currency"),
@@ -178,6 +202,8 @@ public sealed class LaterTransfersCatalogTests
             Health + "The_trade_commission_switch_re_plans_both_moves_onto_the_fee_it_counts"),
         ["Db/Repositories/AccountsRepository.cs:UpdateAsync"] = Steps(["AccountCurrency"],
             Health + "A_currency_edit_that_puts_a_move_in_one_currency_re_plans_both_moves"),
+        ["Db/Repositories/BulkTransactionsRepository.BulkEdit.cs:BulkEditAsync"] = Steps(["BulkEdit"],
+            Health + "A_bulk_date_edit_of_a_bank_row_on_a_brokerage_before_a_chain_leaves_both_moves_healthy"),
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkDeleteAsync"] = Steps(["BulkDelete"],
             Health + "A_bulk_delete_of_the_lot_a_chain_takes_re_plans_both_moves"),
         ["Db/Repositories/BulkTransactionsRepository.cs:BulkUnhideAsync"] = Steps(["BulkUnhide"],

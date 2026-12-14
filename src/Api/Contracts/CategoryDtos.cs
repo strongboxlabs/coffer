@@ -25,7 +25,10 @@ public sealed record CategoryNode(
     /// <summary>Every missing rate <see cref="Total"/> needed, which is then null
     /// (ADR-0114 D9); absent from the JSON when none is.</summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<RateUnavailable>? RateUnavailable = null);
+    IReadOnlyList<RateUnavailable>? RateUnavailable = null,
+    /// <summary>The category's edit version (ADR-0126): sent back as the body's
+    /// <c>version</c> on a reparent or a merge, and as <c>If-Match</c> on a delete.</summary>
+    long Version = 1);
 
 /// <summary>
 /// The management tree's read: every category, with the currency their figures are
@@ -40,13 +43,16 @@ public sealed record CategoryListDto(
 
 /// <summary>Reparent a category under a new parent; <c>null</c> moves it to the
 /// top level. The parent must be a category of the same kind in the ledger; the
-/// server rejects cycles.</summary>
-public sealed record ReparentCategoryRequest(Guid? ParentId);
+/// server rejects cycles. <paramref name="Version"/> is the moved category's edit version as read
+/// (ADR-0126); required (<c>categories-version-required</c>).</summary>
+public sealed record ReparentCategoryRequest(Guid? ParentId, long? Version = null);
 
 /// <summary>Merge one category into another, of any kind: the target must not sit beneath
 /// the source. <see cref="DryRun"/> returns the counts that would move without writing
-/// (preview).</summary>
-public sealed record MergeCategoryRequest(Guid TargetId, bool DryRun = false);
+/// (preview). <see cref="Version"/> is the source's (the folded category's) edit version as
+/// read (ADR-0126), required (<c>categories-version-required</c>); the target is not checked, only
+/// bumped.</summary>
+public sealed record MergeCategoryRequest(Guid TargetId, bool DryRun = false, long? Version = null);
 
 /// <summary>Echo of a category merge — counts moved (or that would move, when
 /// <see cref="DryRun"/>).</summary>

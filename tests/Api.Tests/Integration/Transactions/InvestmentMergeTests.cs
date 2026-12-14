@@ -385,6 +385,8 @@ public sealed class InvestmentMergeTests : DatabaseTest
         Assert.Equal(winner, only.HeaderId);
         // The person's own entry: the tooltip says the merge keeps it as entered.
         Assert.Equal("manual", only.Origin);
+        // The version the merge's fromVersion names (ADR-0125).
+        Assert.Equal(1, only.Version);
         // The buy's register row: cash going out of the brokerage.
         Assert.Equal(-108.47m, only.Amount);
         // Matched on principal, not shares: the statement's UNITS differ.

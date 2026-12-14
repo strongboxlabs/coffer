@@ -216,6 +216,32 @@ public sealed class SecuritiesEndpointsTests : DatabaseTest
     }
 
     [Fact]
+    public async Task GetById_recent_prices_carry_each_rows_source()
+    {
+        // A manual, a fetched and an imported close, so a source stamped on every
+        // row alike (or left null) cannot pass: each must come back as it was stored.
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var idxa = await ledger.AddSecurityAsync(
+            name: "IDXA Fund", ticker: "IDXA", assetClass: "equity");
+        await ledger.AddSecurityPriceAsync(idxa, 100m, new DateTime(2026, 4, 1), PriceSource.Import);
+        await ledger.AddSecurityPriceAsync(idxa, 101m, new DateTime(2026, 4, 2), PriceSource.Fetch);
+        await ledger.AddSecurityPriceAsync(idxa, 102m, new DateTime(2026, 4, 3), PriceSource.Manual);
+
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        var response = await client.GetAsync(
+            $"/api/ledgers/{ledger.LedgerId}/securities/{idxa}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var detail = await response.Content.ReadFromJsonAsync<SecurityDetailDto>();
+        Assert.NotNull(detail);
+        Assert.Equal(
+            [(102m, PriceSource.Manual), (101m, PriceSource.Fetch), (100m, PriceSource.Import)],
+            detail!.RecentPrices.Select(p => (p.Price, p.Source)).ToArray());
+    }
+
+    [Fact]
     public async Task GetById_rejects_security_in_a_different_ledger()
     {
         // Two independent ledgers. A security exists in ledger B; ledger

@@ -7,6 +7,11 @@ brokerage rows route here; bank-shape rows continue to use
 
 ## Folder layout
 
+Principal files (not exhaustive; the folder also holds `accountDefaults.ts`,
+`editContext.ts`, `hintToDraft.ts`, `inheritedAfterSave.ts`, `legsToDraft.ts`
+and, under `fields/`, `FifoPreviewPopover.tsx`, `TransferAmountField.tsx`,
+`moneyText.ts` and `useIdBackedTypeahead.ts`):
+
 ```
 investment-edit/
 ├── README.md                     this file
@@ -33,7 +38,7 @@ domain-pure split). Re-exported from `@/lib/api`.
 
 ### 1. The ADR-0029 matrix is data, not switch statements
 
-`actionLayout.ts` exports `ACTION_LAYOUTS: Record<LedgerAction, FieldKey[]>`
+`actionLayout.ts` exports `ACTION_LAYOUTS: Record<LedgerInvestmentAction, readonly FieldKey[]>`
 — one row per action listing the field keys that show. The orchestrator
 iterates the array and renders the corresponding field component for
 each key.
@@ -51,7 +56,7 @@ controlled inputs. There are NO `<BuyEditor>` / `<SellEditor>` /
 the same field widgets, composed by the orchestrator's data-driven
 render loop.
 
-**Why:** 9 per-action shells would be 9 copies of the same input
+**Why:** 10 per-action shells would be 10 copies of the same input
 boilerplate. Per-field components mean one input, one validation
 rule, one place to fix a bug.
 
@@ -67,7 +72,7 @@ component, not in the picker).
 **Why:** the primitive already exists and is well-tested. A wrapping
 `<AccountPicker>` would be ceremony without value — three lines of
 `<Typeahead items={filtered} … />` is clearer than a wrapper that
-hides a one-line filter. Per `feedback_use_project_stack_for_tooling`:
+hides a one-line filter. Per [engineering-standards §4.3.1](../../../../../../docs/engineering-standards.md):
 extend what's there rather than add a new abstraction.
 
 ### 4. `useState` over `react-hook-form`
@@ -87,13 +92,13 @@ with explicit `value` + `onChange` props. No form library.
 
 **Decision:** the form is small (≤7 fields per action). Re-render
 perf is invisible at this scale; consistency with the bank editor +
-explicit-over-magic posture (per `feedback_frontend_engineering_posture`)
+explicit-over-magic posture (per [engineering-standards §4.3.1](../../../../../../docs/engineering-standards.md))
 matter more. If a much larger form ships later, that's the time to
 introduce `react-hook-form`.
 
 ### 5. Validation is a pure function
 
-`validation.ts` exports `validate(action, draft): Record<FieldKey, string | null>`
+`validation.ts` exports `validate(draft): ValidationErrors` (`Partial<Record<ValidationKey, string>>`)
 — a pure function. No React deps. Drives both the per-field error
 display AND the save-button disable check.
 
@@ -153,8 +158,6 @@ own on the investment side.
 
 ## Out of scope here
 
-- **FIFO consumption preview popover** — ships in A4.c.4 (`GET .../lots`
-  endpoint is already in main).
 - **Lot-edit affordance** — A5 (per ADR-0029's parked list).
 - **Manual security inline add** — reuses the existing A3 securities
   modal; the editor's security picker just opens it.

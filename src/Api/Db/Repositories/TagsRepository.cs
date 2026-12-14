@@ -92,14 +92,15 @@ public sealed class TagsRepository
 
         var tags = await _db.Tags.AsNoTracking()
             .Where(t => t.LedgerId == ledgerId)
-            .Select(t => new { t.Id, t.Name, t.Color })
+            .Select(t => new { t.Id, t.Name, t.Color, t.Version })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
         return tags
             .Select(t => new TagDto(
                 t.Id, t.Name, t.Color,
                 headerUsage.GetValueOrDefault(t.Id) + legUsage.GetValueOrDefault(t.Id),
-                transactionUsage.GetValueOrDefault(t.Id)))
+                transactionUsage.GetValueOrDefault(t.Id),
+                t.Version))
             .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
@@ -124,6 +125,10 @@ public sealed class TagsRepository
     public async Task<CreateTagOutcome> CreateAsync(
         Guid ledgerId, string name, string? color, CancellationToken cancellationToken = default)
     {
+        // The ledger write lock first (ADR-0126), so the name check below reads what a rename
+        // or a create that ran first committed. A create starts at version 1 and checks none.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
         var clash = await _db.Tags
             .Where(t => t.LedgerId == ledgerId
                         && AppDbContext.TagNameKey(t.Name) == AppDbContext.TagNameKey(name))
@@ -148,7 +153,8 @@ public sealed class TagsRepository
         if (_db.Entry(row).State == EntityState.Detached)
             return new CreateTagOutcome(CreateTagResult.NameExists, null);
 
-        return new CreateTagOutcome(CreateTagResult.Ok, new TagDto(row.Id, row.Name, row.Color, 0, 0));
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new CreateTagOutcome(CreateTagResult.Ok, new TagDto(row.Id, row.Name, row.Color, 0, 0, row.Version));
     }
 
     /// <summary>Outcome of <see cref="PatchAsync"/>.</summary>
@@ -166,13 +172,20 @@ public sealed class TagsRepository
     /// </summary>
     public async Task<PatchTagResult> PatchAsync(
         Guid ledgerId, Guid tagId, string? newName, string? newColor,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
+        // The ledger write lock first, then the version check (ADR-0126): the name clash below
+        // is read after any rename or merge that ran first has committed.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
         var tag = await _db.Tags
             .Where(t => t.LedgerId == ledgerId && t.Id == tagId)
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (tag is null)
             return PatchTagResult.NotFound;
+        EntityVersions.RefuseStale(tag, stamp.Expected);
+        if (stamp.Bumps) tag.BumpVersion();
 
         if (newName is not null)
         {
@@ -200,6 +213,7 @@ public sealed class TagsRepository
             // answer the check gives, never a 500.
             return PatchTagResult.NameExists;
         }
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return PatchTagResult.Ok;
     }
 
@@ -234,7 +248,8 @@ public sealed class TagsRepository
     /// </remarks>
     public async Task<MergeTagOutcome> MergeAsync(
         Guid ledgerId, Guid sourceTagId, Guid intoTagId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
         if (sourceTagId == intoTagId)
             return new MergeTagOutcome(MergeTagResult.MergeSelf, 0);
@@ -247,11 +262,16 @@ public sealed class TagsRepository
         await using var tx = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
 
-        var sourceExists = await _db.Tags.AsNoTracking()
-            .AnyAsync(t => t.LedgerId == ledgerId && t.Id == sourceTagId, cancellationToken)
+        var sourceVersion = await _db.Tags.AsNoTracking()
+            .Where(t => t.LedgerId == ledgerId && t.Id == sourceTagId)
+            .Select(t => (long?)t.Version)
+            .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (!sourceExists)
+        if (sourceVersion is not { } sourceCurrent)
             return new MergeTagOutcome(MergeTagResult.SourceNotFound, 0);
+        // The version the client read of the folded tag (ADR-0126), checked after the lock; the
+        // survivor is not checked, only bumped below.
+        EntityVersions.RefuseStale(VersionedEntity.Tags, sourceTagId, sourceCurrent, stamp.Expected);
 
         var targetExists = await _db.Tags.AsNoTracking()
             .AnyAsync(t => t.LedgerId == ledgerId && t.Id == intoTagId, cancellationToken)
@@ -304,12 +324,22 @@ public sealed class TagsRepository
             "Tag merge repointed {SavedReports} saved report(s) in ledger {LedgerId}",
             reports.Repointed, ledgerId);
 
-        // 3) Delete the now-unreferenced source tag.
+        // 3) Delete the now-unreferenced source tag, and bump the survivor, which carries the
+        //    source's assignments now (ADR-0126).
         await _db.Tags
             .Where(t => t.LedgerId == ledgerId && t.Id == sourceTagId)
             .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        var bump = stamp.Bumps ? 1L : 0L;
+        await _db.Tags
+            .Where(t => t.LedgerId == ledgerId && t.Id == intoTagId)
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Version, t => t.Version + bump), cancellationToken)
+            .ConfigureAwait(false);
 
         await LegNotes.RecomputeAsync(_db, touched, cancellationToken).ConfigureAwait(false);
+        // Each transaction that showed the source now shows the survivor: raise its version once
+        // (ADR-0125 D6), so an editor open on it is refused when it saves.
+        if (stamp.Bumps)
+            await TransactionBackgroundBumps.BumpAsync(_db, ledgerId, touched, cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new MergeTagOutcome(MergeTagResult.Ok, repointed, reports.RepointedVisible);
     }
@@ -344,11 +374,17 @@ public sealed class TagsRepository
     /// <see cref="ListWithUsageAsync"/> spans both levels.
     /// </remarks>
     public async Task<DeleteTagResult> DeleteAsync(
-        Guid ledgerId, Guid tagId, CancellationToken cancellationToken = default)
+        Guid ledgerId, Guid tagId, CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
         // The ledger write lock first, as the merge takes it: the delete locks the tag, then
         // the headers it recomputes.
         await using var tx = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+        // The version the client read (ADR-0126), checked after the lock. A tag that is gone is
+        // not refused here: the delete below answers not-found, as it always has. The delete
+        // changes no row that survives and that an editor loads, so nothing is bumped.
+        await EntityVersions.RefuseStaleTagAsync(_db, ledgerId, tagId, stamp.Expected, cancellationToken)
             .ConfigureAwait(false);
         // Its assignments go with it, which can change where a remaining leg's shown tags
         // come from (an own set emptied inherits); read who carried it before they go,
@@ -359,6 +395,9 @@ public sealed class TagsRepository
             .Where(t => t.LedgerId == ledgerId && t.Id == tagId)
             .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
         await LegNotes.RecomputeAsync(_db, touched, cancellationToken).ConfigureAwait(false);
+        // The tag left each transaction that carried it: raise its version once (ADR-0125 D6).
+        if (stamp.Bumps)
+            await TransactionBackgroundBumps.BumpAsync(_db, ledgerId, touched, cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
         return deleted > 0 ? DeleteTagResult.Ok : DeleteTagResult.NotFound;
     }

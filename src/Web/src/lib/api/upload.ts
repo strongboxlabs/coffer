@@ -12,6 +12,8 @@ export function buildFormData(fields: {
     file: Blob;
     accountId?: string;
     providerAccountId?: string;
+    /** OFX only (FU-023): a JSON list of { providerSecurityId, securityId }. */
+    securityMappings?: string;
 }, filename: string): FormData {
     const form = new FormData();
     form.append('file', fields.file, filename);
@@ -20,6 +22,9 @@ export function buildFormData(fields: {
     }
     if (fields.providerAccountId !== undefined) {
         form.append('providerAccountId', fields.providerAccountId);
+    }
+    if (fields.securityMappings !== undefined) {
+        form.append('securityMappings', fields.securityMappings);
     }
     return form;
 }

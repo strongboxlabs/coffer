@@ -50,7 +50,6 @@ export {
     mapAccountToFeed,
     unbindAccountFromFeed,
     setAccountSyncFromDate,
-    setAccountTradeCommission,
     setAccountActive,
     fetchFrequentCounterparties,
     setupPaymentReminder,
@@ -171,6 +170,8 @@ export {
     bulkSetReconStatus,
     bulkDeleteTransactions,
     bulkUnhideTransactions,
+    bulkApproveTransactions,
+    bulkEditTransactions,
     bulkMoveToAccount,
 } from './api/selection';
 export { refreshQuotes } from './api/quote';

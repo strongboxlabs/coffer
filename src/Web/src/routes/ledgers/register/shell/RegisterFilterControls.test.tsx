@@ -33,7 +33,7 @@ const account = (id: string, name: string, over: Partial<AccountSummary> = {}): 
 const category = (id: string, name: string, over: Partial<AccountSummary> = {}): AccountSummary =>
     account(id, name, { accountType: 'category', categoryKind: 'expense', ...over });
 
-const tag = (name: string): TagDto => ({ id: `tag-${name}`, name, color: null, usageCount: 1, transactionCount: 1 });
+const tag = (name: string): TagDto => ({ id: `tag-${name}`, name, color: null, version: 1, usageCount: 1, transactionCount: 1 });
 
 const security = (id: string, name: string, ticker: string | null): SecuritySummary => ({
     id, ticker, cusip: null, name, assetClass: null, exchange: null, isActive: true, totalQuantity: 0,

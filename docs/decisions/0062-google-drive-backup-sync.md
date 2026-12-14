@@ -89,7 +89,7 @@ upload — a hard requirement, not a nicety.)
 ### D4 — A Drive seam now; push folded into the backup flow in ④b+c
 
 Two seams isolate the network so the connect/push flows are testable with
-fakes: `IDriveOAuthClient` (the device-code dance) and `IDriveClient`
+fakes: `IDriveOAuthClient` (the authorization-code redirect flow) and `IDriveClient`
 (`EnsureBackupFolder` / `Upload` / `List` / `Delete`), each with a real
 `Google.Apis`-backed impl. `DriveSyncService` orchestrates connect → seal →
 provision-folder, and exposes a manual `PushLatestAsync` (the **Sync now**
@@ -104,6 +104,9 @@ until a second destination exists we do **not** introduce a generic
 `backup_destinations` schema (YAGNI).
 
 ### D5 — Separate Drive retention (hassio-style), folder-isolated, safe-delete
+
+(The separate Drive-side GFS retention was replaced by ADR-0074's mirror model:
+the Drive folder now equals the local set; migration 160 dropped its columns.)
 
 Drive is the long-term home; local stays the rolling working set (ops.md). So
 Drive keeps its **own** GFS retention (default = the same daily/weekly/monthly
@@ -140,8 +143,10 @@ SDK for Drive calls.
 A deployment-wide single-row **`drive_sync`** table (mig 142): `enabled`,
 `oauth_ciphertext` (D3), `folder_id` / `folder_name`, `install_id` (mig 143, the
 per-install folder namespace — D5), `connected_email`,
-`retention_daily/weekly/monthly`, `last_sync_at`, `last_sync_status` /
-`last_sync_error`, `configured_by_user_id`, timestamps. Service-role only (no
+`last_sync_at`, `last_sync_status` / `last_sync_error`,
+`configured_by_user_id`, timestamps. (The `retention_daily/weekly/monthly`
+columns were dropped by migration 160; retention is the `backup_settings`
+singleton, migration 161, ADR-0074.) Service-role only (no
 ledger to scope it to; like `global_scheduled_jobs`).
 
 ## UI (System → Backups, admin)
@@ -154,7 +159,8 @@ card surfaces), then status (connected account, folder, last upload) with
 **Disconnect**.
 
 **④b+c adds (shipped):** an **"Automatically upload each new backup to Google
-Drive"** toggle, the **Drive-retention** editor (daily/weekly/monthly), a single
+Drive"** toggle, the **Drive-retention** editor (daily/weekly/monthly; replaced by the
+local-retention mirror model, ADR-0074), a single
 **"Upload all backups now"** button (uploads every local backup not yet on
 Drive), a **"Not uploaded recently"** staleness badge, and a per-row **Pin /
 Unpin** ("never delete") control in the backups list. (The feature is one-way
@@ -163,7 +169,7 @@ Unpin** ("never delete") control in the backups list. (The feature is one-way
 ## Consequences
 
 - Off-host DR: a host loss no longer loses backups. Restore still flows through
-  the existing CLI / bootstrap-restore once an artifact is back on a host.
+  the UI restore (setup screen or admin panel; ADR-0061, ADR-0094) once an artifact is back on a host.
 - New outbound egress to `googleapis.com` (opt-in, documented). Ciphertext only.
 - A real external dependency + a one-time GCP-project setup by the operator
   (documented in operations.md). Degrades gracefully — disabled = no-op; a sync

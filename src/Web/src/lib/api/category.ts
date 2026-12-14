@@ -11,6 +11,7 @@ import type {
     ReparentCategoryRequest,
 } from '../types/category';
 import { request } from './_request';
+import { ifMatchHeaders } from './entityVersion';
 
 /**
  * GET /api/ledgers/{ledgerId}/categories — every category in the ledger
@@ -85,9 +86,10 @@ export function mergeCategory(
 export function deleteCategory(
     ledgerId: string,
     categoryId: string,
+    version: number,
 ): Promise<void> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/categories/${encodeURIComponent(categoryId)}`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: ifMatchHeaders(version) },
     );
 }

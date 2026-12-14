@@ -1,7 +1,7 @@
 # 0031 — Data ingest provider pattern
 
-* Status: Accepted (direction locked; D1–D5 in §"Open decisions" remain
-  TBD and will resolve in subsequent slices); Phase 4 amended 2026-11-14 and §2, §4
+* Status: Accepted (direction locked; in §"Open decisions", D1, D2 and D4 are
+  resolved in the body, D3 was settled by amendment, D5 is deferred); Phase 4 amended 2026-11-14 and §2, §4
   amended 2026-11-16 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (an OFX import whose statement currency differs from the
   target account's is refused before the run opens, as is a feed bound to an account in
   another currency; an ingested amount finer than its account's currency is rounded to
@@ -146,7 +146,7 @@ The existing `SimpleFinSyncService` splits into:
 - The orchestrator absorbs everything else.
 
 The wire endpoint signature stays unchanged:
-`POST /api/ledgers/{lid}/sync/feed-connections/{cid}/sync` now
+`POST /api/ledgers/{lid}/feed-connections/{cid}/sync` now
 calls `IngestOrchestrator.RunPullAsync(conn)` instead of the bespoke
 service. No external behavior change.
 
@@ -154,7 +154,7 @@ service. No external behavior change.
 
 CSV is the most format-variant source. We support two tiers:
 
-- **`GenericCsvProvider : IFileProvider`** (provider key
+- **`CsvGenericFileProvider : IFileProvider`** (provider key
   `"csv-generic"`) — driven by a saved `feed_csv_mappings` row
   containing: column-name → field map (date, amount, description,
   fitid?, security?, shares?, price?), date format string, header
@@ -195,6 +195,9 @@ dispatches purely on `providerKey` lookup; CSV-generic-vs-per-institution
 is no different from OFX-vs-SimpleFIN at the orchestrator layer.
 
 ### §5. `feed_connections.provider_key` replaces the SimpleFIN assumption
+
+*(Never built: `feed_connections` keeps its `provider` column, and file
+providers dispatch on `providerKey` with no connection row, per D4 below.)*
 
 The current schema implicitly assumes every connection is
 SimpleFIN. Add `feed_connections.provider_key TEXT NOT NULL`
@@ -247,7 +250,9 @@ agreed; unresolved decisions are surfaced, not papered over).
   create a synthetic `feed_connection` row per upload (uniform
   `sync_runs.feed_connection_id` lineage), or `sync_runs` gains a
   nullable connection FK so file ingest skips the connection layer
-  entirely.
+  entirely. **Resolved in Phase 4:** the nullable-FK option;
+  `ledger_operations.feed_connection_id` is nullable and file ingest has no
+  connection row.
 - **D5. Holdings projection.** SimpleFIN's `/accounts` response
   carries an undocumented `holdings[]` array (verified by external
   consumers; not in the [official protocol page](https://www.simplefin.org/protocol.html)).
@@ -404,8 +409,8 @@ here.
   implementations as siblings: `SimpleFin/`, `Ofx/`, `Qfx/`,
   `Csv/`.
 - New DB migration: add `feed_connections.provider_key` (NOT NULL,
-  default `'simplefin'` for existing rows) + new `feed_csv_mappings`
-  table (columns TBD with the CSV slice).
+  default `'simplefin'` for existing rows; never built, see §5) + new
+  `feed_csv_mappings` table (columns TBD with the CSV slice).
 - `SimpleFinSyncService` is deleted (PR \#123); the logic splits
   across `SimpleFinPullProvider` and `IngestOrchestrator`. The
   retrofit is a behavior-zero refactor — the existing sync
@@ -452,11 +457,9 @@ Each slice is an independent PR:
    slice 3 (SPA upload wizard on both bank and investment
    registers). Multi-account files are previewed in one call; the
    user imports one mapping at a time. Cross-source dedup
-   against MD-imported rows whose preserved `online_match_fitid`
-   matches an incoming OFX FITID is NOT yet implemented — the
-   orchestrator's file dedup is origin-scoped on `external_id`
-   per mig 105; the OR-branch on `(online_match_fi_id,
-   online_match_fitid)` is captured in `docs/maintainer/follow-ups.md`.
+   against MD-imported rows whose preserved `(online_match_fi_id,
+   online_match_fitid)` matches an incoming OFX row is implemented in
+   `IngestOrchestrator` (OFX only).
    *(Amended 2026-11-14, [ADR-0114](0114-benchmarks-and-currency-conversion.md) D13: an OFX import whose statement currency
    differs from the target account's is refused before the run opens
    (`IngestOrchestrator.RunFileAsync`). Binding a SimpleFIN account whose currency

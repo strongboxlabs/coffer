@@ -19,9 +19,9 @@ The in-kind convert (ADR-0065 D4) deleted a sale and its buy and wrote a transfe
 in their place. When the sale's cash had left by another row, a cash transfer to the other
 brokerage, that row stayed and the sale's cash went, so both brokerages' cash balances moved
 on a write that should have moved none. No check in the write path compared what a writer
-stored with what it meant to store, so nothing refused it. The same review found that a
-transfer's lots were planned from the lots open when it was entered, not on its own date;
-that a moved lot was dated by its arrival; and that the editor opened a transfer of shares
+stored with what it meant to store, so nothing refused it. Three further defects sat beside
+it: a transfer's lots were planned from the lots open when it was entered, not on its own
+date; a moved lot was dated by its arrival; and the editor opened a transfer of shares
 blank.
 
 ## Decision
@@ -322,7 +322,7 @@ A register row of a transfer of shares, and its MCP `activity` event, show every
 moves on that brokerage, at the moved lots' weighted average cost, not the first lot's slice:
 each slice is a leg of its own, and the projection sums the quantity legs of one security
 (ADR-0080). The average is rounded half away from zero to the 12 places of the `unit_price`
-column (`NUMERIC(25,12)`, migration 180), the most a slice's price carries: a slice is priced at
+column (`NUMERIC(25,12)`, migration 043), the most a slice's price carries: a slice is priced at
 its lot's unrounded unit cost, not at the 6 places a trade's derived price is rounded to. The
 register prints at most 6 of them, as it prints every price. A single leg is shown as stored;
 legs that name different securities keep the first leg's figures.

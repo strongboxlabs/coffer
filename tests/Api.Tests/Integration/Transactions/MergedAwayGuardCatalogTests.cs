@@ -45,6 +45,18 @@ public sealed class MergedAwayGuardCatalogTests : DatabaseTest
         [$"GET {Investment}/{{headerId:guid}}/merge-candidates"] =
             "InvestmentTransactionsRepository.GetMergeCandidatesAsync's anchor (a live review row)",
         [$"POST {Bank}/bulk-recon-status"] = "BulkTransactionsRepository.BuildSelectionQueryAsync: an unknown id is ignored",
+        [$"POST {Bank}/bulk-approve"] =
+            "BulkTransactionsRepository.BuildSelectionQueryAsync and HasReadOnlyRowAsync: an unknown id is ignored",
+        [$"POST {Bank}/bulk-set-payee"] =
+            "BulkTransactionsRepository.BuildSelectionQueryAsync and HasReadOnlyRowAsync: an unknown id is ignored",
+        [$"POST {Bank}/bulk-set-memo"] =
+            "BulkTransactionsRepository.BuildSelectionQueryAsync and HasReadOnlyRowAsync: an unknown id is ignored",
+        [$"POST {Bank}/bulk-set-date"] =
+            "BulkTransactionsRepository.BuildSelectionQueryAsync and HasReadOnlyRowAsync: an unknown id is ignored",
+        [$"POST {Bank}/bulk-set-tags"] =
+            "BulkTransactionsRepository.BuildSelectionQueryAsync and HasReadOnlyRowAsync: an unknown id is ignored",
+        [$"POST {Bank}/bulk-set-category"] =
+            "BulkTransactionsRepository.BuildSelectionQueryAsync and HasReadOnlyRowAsync: an unknown id is ignored",
         [$"POST {Bank}/bulk-delete"] =
             "BulkTransactionsRepository.BuildSelectionQueryAsync and HasReadOnlyRowAsync: an unknown id is ignored",
         [$"POST {Bank}/bulk-unhide"] =

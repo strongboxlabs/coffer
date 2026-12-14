@@ -53,6 +53,7 @@ function Harness({ body, filename, onChoose }: {
             onDraftChange={setDraft}
             previewing={false}
             previewError={null}
+            previewProblems={[]}
             onChoose={onChoose}
             onContinue={vi.fn()}
             onBack={vi.fn()}
@@ -475,6 +476,31 @@ describe('CsvMappingStep', () => {
         expect(validate).toHaveBeenCalledTimes(1);
     });
 
+    it('lists the problems a refused save names, beside the document, once and not as a sentence', async () => {
+        // Check passed, then the server refused the save anyway (the document it read
+        // differs from the one Check read, or its own rules moved on). The refusal carries
+        // the whole list, and the step shows it where Check's list would be.
+        vi.spyOn(apiModule, 'validateCsvMapping').mockResolvedValue({
+            valid: true, errors: [], mapping: SAMPLE_SHAPE,
+        });
+        vi.spyOn(apiModule, 'createCsvMapping').mockRejectedValue(new apiModule.ApiError(
+            422, 'The mapping has 2 problems.', 'csv_mapping_invalid', undefined, [], [], undefined,
+            [
+                { path: 'delimiter', line: 2, message: "'tabs' is not a delimiter." },
+                { path: 'amount', line: null, message: 'amount is required.' },
+            ]));
+        const { user, onChoose } = renderStep();
+        await latestYaml(onChoose);
+
+        await nameItAndSave(user, 'Mine');
+
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toContain('2 problems:');
+        expect(alert.textContent).toContain("line 2: delimiter — 'tabs' is not a delimiter.");
+        expect(alert.textContent).toContain('amount — amount is required.');
+        expect(screen.queryByText('The mapping has 2 problems.')).toBeNull();
+    });
+
     it('names every problem at once, with its key and line', async () => {
         vi.spyOn(apiModule, 'validateCsvMapping').mockResolvedValue({
             valid: false,
@@ -668,6 +694,22 @@ describe('CsvMappingStep', () => {
 
         // An empty file yields no document at all; say so, and leave the button dead.
         expect(await screen.findByText(/this file is empty/i)).toBeTruthy();
+        expect((screen.getByRole('button', { name: /continue/i }) as HTMLButtonElement).disabled)
+            .toBe(true);
+        expect(onChoose).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { name: 'an error with a message', reason: new Error('the file went away'), shown: /the file went away/i },
+        { name: 'a rejection with none', reason: undefined, shown: /this file could not be read/i },
+    ])('says so when reading the file rejects: $name', async ({ reason, shown }) => {
+        // A file can become unreadable between being chosen and being read (moved,
+        // renamed, overwritten). The rejection is reported, not swallowed into an empty
+        // grid with option-less dropdowns, and nothing is handed up to import.
+        vi.spyOn(Blob.prototype, 'text').mockRejectedValue(reason);
+        const { onChoose } = renderStep();
+
+        expect((await screen.findByText(shown))).toBeTruthy();
         expect((screen.getByRole('button', { name: /continue/i }) as HTMLButtonElement).disabled)
             .toBe(true);
         expect(onChoose).not.toHaveBeenCalled();

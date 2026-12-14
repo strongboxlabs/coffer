@@ -26,6 +26,7 @@ function node(over: Partial<CategoryNode> & { id: string; name: string }): Categ
         isSystem: false,
         isActive: true,
         categoryKind: 'expense',
+        version: 1,
         transactionCount: 0,
         childCount: 0,
         total: 0,
@@ -46,7 +47,7 @@ function accountsOf(categories: CategoryNode[]): AccountSummary[] {
             id: c.id, ledgerId: LEDGER_ID, parentId: c.parentId, name: c.name, accountType: 'category',
             categoryKind: c.categoryKind, currencyCode: 'USD', isActive: c.isActive, isSystem: c.isSystem,
             feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
-            institutionName: null,
+            institutionName: null, version: c.version,
         }));
 }
 
@@ -262,7 +263,7 @@ describe('the merge dialog', () => {
         await userEvent.click(await screen.findByRole('option', { name: 'Dining' }));
         await userEvent.click(within(dialog).getByRole('button', { name: 'Merge' }));
 
-        await waitFor(() => expect(merge).toHaveBeenCalledWith(LEDGER_ID, 'c1', { targetId: 'c2' }));
+        await waitFor(() => expect(merge).toHaveBeenCalledWith(LEDGER_ID, 'c1', { targetId: 'c2', version: 1 }));
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
         // Every category dialog's save goes through one onSaved: the home screen's
         // reads name categories, so they are refreshed with the tree (ADR-0079).
@@ -327,7 +328,7 @@ describe('deactivating and reactivating a category', () => {
         expect(setActive).not.toHaveBeenCalled();
         await userEvent.click(within(dialog).getByRole('button', { name: 'Deactivate' }));
 
-        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'c1', false));
+        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'c1', false, 1));
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     });
 
@@ -377,7 +378,7 @@ describe('deactivating and reactivating a category', () => {
         expect(screen.queryByRole('menuitem', { name: 'Deactivate' })).not.toBeInTheDocument();
         await userEvent.click(await screen.findByRole('menuitem', { name: 'Reactivate' }));
 
-        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'c2', true));
+        await waitFor(() => expect(setActive).toHaveBeenCalledWith(LEDGER_ID, 'c2', true, 1));
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 });
@@ -485,7 +486,7 @@ describe('a category write sends no currency', () => {
         await user.click(within(dialog).getByRole('button', { name: 'Save' }));
 
         await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-        expect(update.mock.calls[0]![2]).toEqual({ name: 'Food' });
+        expect(update.mock.calls[0]![2]).toEqual({ name: 'Food', version: 1 });
     });
 });
 
@@ -798,7 +799,7 @@ describe('a category\'s figures are in the ledger\'s currency (ADR-0109 D9)', ()
     const category = (id: string, currencyCode: string): AccountSummary => ({
         id, ledgerId: LEDGER_ID, parentId: null, name: id, accountType: 'category', categoryKind: 'expense',
         currencyCode, isActive: true, isSystem: false, feedConnectionId: null, needsReviewCount: 0,
-        holdingsAccountId: null, isTradeCommission: false,
+        holdingsAccountId: null, isTradeCommission: false, version: 1,
     });
     const section = (label: string) =>
         screen.getByRole('heading', { name: new RegExp(label, 'i') }).closest('section')!;

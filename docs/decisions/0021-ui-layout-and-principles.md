@@ -58,10 +58,13 @@ Sidebar structure, top-to-bottom:
 1. Brand wordmark + collapse button (white block, hairline bottom border)
 2. Active-ledger picker (single row, ledger swatch + name + chevron)
 3. Section nav: Dashboard, All transactions, Needs review, Reconcile
+   (since replaced: the rail's destinations are Overview, Budget,
+   Structure (ADR-0111), Reports, Securities, Reminders, Settings)
 4. Accounts grouped by type — `Banking`, `Credit`, `Investments` —
    each account a one-click target with its balance in monospace at
    the right edge
-5. Tools section: Budget, Reports, Recurring, Rules, Tags
+5. Tools section: Budget, Reports, Recurring, Rules, Tags (since
+   replaced; see item 3)
 6. User card at the bottom (avatar + name + chevron → settings /
    switch user / sign out)
 
@@ -332,13 +335,13 @@ looking like a tool, not like a marketing site.
 
 ### Rule 6 — Register is the work surface; treat it as first-class
 
-Columns (left to right): selection checkbox, flag indicator, date,
-status badge, check #, payee + memo, category chip, tags, outflow,
-inflow, balance. Toolbar at the top with status filters (All /
+Columns (left to right): selection checkbox, status, date, check #,
+payee + memo, category + tags, amount, balance (one signed amount, not
+separate outflow and inflow columns; see ADR-0023). Toolbar at the top
+with status filters (All /
 Cleared / Pending / Uncategorized) and a "+ Filter" affordance.
-Bulk-action footer when ≥1 row is selected (Categorize / Tag / Flag /
-Hide). Keyboard-first: arrow keys move row focus, space toggles
-selection, `c` opens the category combobox on the focused row.
+Bulk-action footer when ≥1 row is selected. Keyboard-first: arrow keys
+move row focus, Enter edits, N creates (ADR-0023 B.2).
 *(Amended 2026-11-14, [ADR-0114](0114-benchmarks-and-currency-conversion.md) D14: on a transfer between currencies the category
 cell, which shows the counterparty, shows the other leg's amount after the account chip,
 muted, in the app's format (the symbol, no plus). A long name truncates and the amount
@@ -354,24 +357,23 @@ is a separate surface with its own column layout, multi-posting
 aggregation, and three-chip slot-6 treatment; see
 [ADR-0028](0028-investment-register-surface.md).
 
-### Rule 7 — Iconography: lucide, hand-rolled inline SVG until D.3
+### Rule 7 — Iconography: lucide
 
-Mockups use hand-rolled `<svg>` with lucide-style paths. The
-design-system cluster's D.3 PR introduces the `lucide-react` package
-and replaces the inline SVGs with named icon components, but the
-visual silhouette is already locked in.
+The mockups used hand-rolled `<svg>` with lucide-style paths. The
+app uses the `lucide-react` package (D.3 shipped), with named icon
+components.
 
 ### Rule 8 — Tailwind v4 with semantic tokens
 
 - Tailwind v4 (the `@theme` block in CSS, not `tailwind.config.js`).
 - Define semantic tokens (`--color-surface`, `--color-surface-muted`,
   `--color-border`, `--color-accent`, `--color-accent-soft`,
-  `--color-text`, `--color-text-muted`, `--color-success`,
-  `--color-warning`, `--color-danger`, plus the category palette as
+  `--color-text`, `--color-text-muted`, `--color-state-success`,
+  `--color-state-warning`, `--color-state-danger`, plus the category palette as
   `--color-cat-groc` etc.) — components consume these, not raw
   palette names.
-- Dark mode (future) is a single `[data-theme="dark"]` override that
-  remaps every semantic token.
+- Each non-default theme is a single override block that remaps
+  every semantic token (four themes ship; see Rule 4).
 
 ### Rule 9 — Action affordances: one shape for "commit or back out"
 
@@ -642,7 +644,7 @@ inside the system, not around it.
 * Add Tailwind v4 `@theme` with the semantic + category tokens above.
 * Add JetBrains Mono to the Google Fonts loader; add `font-mono`
   utility variants.
-* Add `src/Web/src/routes/styleguide/StyleGuidePage.tsx` (dev-only
+* Add `src/Web/src/routes/__styleguide/StyleGuidePage.tsx` (dev-only
   route, gated behind `import.meta.env.DEV` so it never ships in
   prod) showing every token, every primitive, every chip color,
   every status badge, the layout grid, and a sample register row.
@@ -688,10 +690,10 @@ inside the system, not around it.
 **Positive**
 - Every subsequent UI PR slots into an existing system. No
   per-surface visual debate.
-- The mockups become a permanent reference: when ambiguity arises
-  about "what does X look like" the answer is in `mockups/c/` (the
-  decision artifact for the chosen direction).
-- Dark mode is a future token swap, not a redesign.
+- The style guide route (`/__styleguide`) is the permanent reference:
+  when ambiguity arises about "what does X look like" the answer is
+  there. The mockups were not kept in the repository.
+- Dark mode was a token swap, not a redesign (four themes ship; see Rule 4).
 - The semantic-token discipline means a palette tweak (e.g. "the
   teal feels too cool, try teal-700") is one CSS change, not a
   codebase-wide find-and-replace.

@@ -78,6 +78,7 @@ const SUMMARY: ReturnsResult = {
     moneyWeightedReturn: 0.053,
     moneyWeightedUnavailableReason: null,
     timeWeightedReturn: 0.056,
+    timeWeightedCumulative: 0.1777,
     timeWeightedUnavailableReason: null,
     timeWeightedCoveredYears: 3,
     timeWeightedCoveredDays: 1096,
@@ -198,11 +199,14 @@ describe('Returns for several brokerages: the combined line', () => {
 });
 
 describe('Returns for several brokerages: the summary of the range', () => {
-    it('states the six figures of the range, each with its note', async () => {
+    it('states the seven figures of the range, each with its note', async () => {
         open();
         const group = await strip();
         const captions = within(group).getAllByRole('term').map((t) => t.textContent);
-        expect(captions).toEqual(['Start value', 'Net contributions', 'Gain', 'End value', 'Money-weighted', 'Time-weighted']);
+        expect(captions).toEqual([
+            'Start value', 'Net contributions', 'Gain', 'End value', 'Money-weighted', 'Total return', 'Time-weighted',
+        ]);
+        expect(cell(group, 'Total return')).toBe('+17.8%over 1096 days invested');
         expect(cell(group, 'Start value')).toBe('$108,450.20on 2023-11-28');
         // The app's signed figure (the formatter's own minus, not a typed one).
         expect(cell(group, 'Net contributions')).toBe(`+$24,000.00in +$27,500.00 · out ${formatSignedChange(-3500, 'USD')}`);
@@ -224,8 +228,9 @@ describe('Returns for several brokerages: the summary of the range', () => {
         open();
         await strip();
         expect(screen.getByText(/Not benchmarked\.$/)).toBeInTheDocument();
-        expect(screen.getByText('The summary covers the whole range. Its two returns are a year\'s rate: '
-            + 'money-weighted counts when money went in and out, time-weighted leaves it out.')).toBeInTheDocument();
+        expect(screen.getByText('The summary covers the whole range. Money-weighted and time-weighted are a year\'s rate: '
+            + 'money-weighted counts when money went in and out, time-weighted leaves it out. '
+            + 'Total return is the time-weighted growth over the whole range, not a year\'s rate.')).toBeInTheDocument();
     });
 
     it('dates a since-inception start value on its first day, valued at it', async () => {
@@ -249,13 +254,15 @@ describe('Returns for several brokerages: the summary of the range', () => {
         const missing = [{ fromCurrency: 'CAD', toCurrency: 'USD', date: '2026-11-28', reason: 'rate_unavailable' as const }];
         open(TWO_BROKERAGES, () => resultOf([COMBINED], {
             ...SUMMARY,
-            endValue: null, gain: null, timeWeightedReturn: null, timeWeightedUnavailableReason: 'rate_unavailable',
+            endValue: null, gain: null, timeWeightedReturn: null, timeWeightedCumulative: null,
+            timeWeightedUnavailableReason: 'rate_unavailable',
             moneyWeightedReturn: null, moneyWeightedUnavailableReason: 'rate_unavailable', rateUnavailable: missing,
         }));
         const group = await strip();
         expect(cell(group, 'End value')).toBe('no rateon 2026-11-28');
         expect(cell(group, 'Gain')).toBe('no rate');
         expect(cell(group, 'Time-weighted')).toBe('no rate');
+        expect(cell(group, 'Total return')).toBe('no rate');
         expect(cell(group, 'Money-weighted')).toBe('no rate');
         expect(cell(group, 'Start value')).toBe('$108,450.20on 2023-11-28');
     });
@@ -267,6 +274,61 @@ describe('Returns for several brokerages: the summary of the range', () => {
         const group = await strip();
         expect(cell(group, 'Money-weighted')).toBe('—too few dated flows');
         expect(cell(group, 'Time-weighted')).toBe('5.6% a year');
+    });
+
+    it('says why the total return is unavailable, with the time-weighted reason and its hover sentence', async () => {
+        open(TWO_BROKERAGES, () => resultOf([COMBINED], {
+            ...SUMMARY, timeWeightedReturn: null, timeWeightedCumulative: null, timeWeightedUnavailableReason: 'too_few_flows',
+        }));
+        const group = await strip();
+        expect(cell(group, 'Total return')).toBe('—too few dated flows');
+        expect(cell(group, 'Time-weighted')).toBe('—too few dated flows');
+        const dashOf = (caption: string) =>
+            within(within(group).getByText(caption, { selector: 'dt' }).parentElement!).getByText('—');
+        expect(dashOf('Total return').getAttribute('title')).toBe(dashOf('Time-weighted').getAttribute('title'));
+        expect(dashOf('Total return').getAttribute('title')).toBeTruthy();
+        expect(cell(group, 'Money-weighted')).toBe('5.3% a year');
+    });
+
+    describe.each([
+        ['a gain', 0.1777, '+17.8%'],
+        ['a loss', -0.0423, '−4.2%'],
+        ['a total wipeout', -1, '−100.0%'],
+        ['exactly zero', 0, '0.0%'],
+        ['a tiny gain', 0.00004, '0.0%'],
+        ['a tiny loss', -0.00004, '0.0%'],
+        ['a figure past a hundred percent', 2.4567, '+245.7%'],
+    ])('the total return for %s', (_name, fraction, shown) => {
+        it(`reads ${shown}, signed, with no "a year"`, async () => {
+            open(TWO_BROKERAGES, () => resultOf([COMBINED], { ...SUMMARY, timeWeightedCumulative: fraction }));
+            const group = await strip();
+            expect(cell(group, 'Total return')).toBe(`${shown}over 1096 days invested`);
+            expect(cell(group, 'Time-weighted')).toBe('5.6% a year');
+        });
+    });
+
+    it('names a one-day span in the singular, and a short range keeps its real figure', async () => {
+        open(TWO_BROKERAGES, () => resultOf([COMBINED], {
+            ...SUMMARY, timeWeightedCumulative: 0.0031, timeWeightedCoveredDays: 1, timeWeightedCoveredYears: 0.0027,
+        }));
+        const group = await strip();
+        expect(cell(group, 'Total return')).toBe('+0.3%over 1 day invested');
+    });
+
+    it('says "under a day" when the covered days round to zero', async () => {
+        open(TWO_BROKERAGES, () => resultOf([COMBINED], {
+            ...SUMMARY, timeWeightedCumulative: 0.0031, timeWeightedCoveredDays: 0, timeWeightedCoveredYears: 0.001,
+        }));
+        const group = await strip();
+        expect(cell(group, 'Total return')).toBe('+0.3%under a day invested');
+    });
+
+    it('gives the total return no note when the server sent no covered days', async () => {
+        open(TWO_BROKERAGES, () => resultOf([COMBINED], {
+            ...SUMMARY, timeWeightedCumulative: 0.0031, timeWeightedCoveredDays: null, timeWeightedCoveredYears: null,
+        }));
+        const group = await strip();
+        expect(cell(group, 'Total return')).toBe('+0.3%');
     });
 
     it('draws no summary when the series has none', async () => {

@@ -15,6 +15,13 @@ import {
     patchInvestmentTransaction,
 } from '@/lib/api';
 import { AddSecurityDialog } from '../components/AddSecurityDialog';
+import {
+    versionedResult,
+    type EditorConflict,
+    type VersionedEntries,
+} from '../register/shell/useTransactionConflict';
+import { investmentEditLines } from '../register/shell/transactionConflictLines';
+import { draftDefaultsFor } from './accountDefaults';
 import { Button } from '@/components/ui/Button';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { FieldLabel } from '@/components/ui/FieldLabel';
@@ -161,7 +168,13 @@ export type InvestmentTxnRowEditMode =
           onSaved: (
               entries: RegisterEntry[],
               mergedIntoHeaderId?: string | null,
+              /** Use current on a conflict naming the merge's survivor: `entries` are that
+               *  header's, to seat in its own slot; the edited row stays as loaded. */
+              survivorHeaderId?: string,
           ) => void;
+          /** Version checking on the save and merge (FU-100): the page's one conflict
+           *  dialog, and the versions its window shows. */
+          conflict: EditorConflict;
       }
     | {
           // Adjust-at-post (ADR-0049): reuse this editor to commit an EDITED
@@ -314,6 +327,9 @@ export function InvestmentTxnRowEdit({
         // blank). `initialDraft` lives on both arms, so this reads it
         // without narrowing on `kind`.
         initial: mode.initialDraft,
+        // The account's default dividend and fee categories start a NEW transaction
+        // only (FU-055): an edit, and a reminder's occurrence, keep what they hold.
+        defaults: mode.kind === 'new' ? draftDefaultsFor(accounts, brokerageAccountId) : null,
     });
     const {
         draft, errors, isValid: isDraftValid,
@@ -558,6 +574,8 @@ export function InvestmentTxnRowEdit({
     // no merge. The chip is a toggle; the candidate survives as it was
     // entered, so nothing is copied into the form.
     const [mergeFromHeaderId, setMergeFromHeaderId] = useState<string | null>(null);
+    // The armed candidate's version (FU-100): the merge names it beside the edited row's.
+    const [mergeFromVersion, setMergeFromVersion] = useState<number | undefined>(undefined);
 
     const [saveError, setSaveError] = useState<string | null>(null);
     // "+ Create new security" inline flow: state lives here so it
@@ -632,27 +650,54 @@ export function InvestmentTxnRowEdit({
     });
 
     const patchMutation = useMutation({
-        mutationFn: (body: PatchInvestmentTransactionRequest) => {
+        mutationFn: async (body: PatchInvestmentTransactionRequest): Promise<VersionedEntries> => {
             if (mode.kind !== 'edit') {
-                return Promise.reject(new Error('patchMutation in non-edit mode'));
+                throw new Error('patchMutation in non-edit mode');
             }
+            const headerId = mode.headerId;
+            const conflict = mode.conflict;
+            // The version the window shows for the row (FU-100), and for a merge the
+            // survivor's too, when its chip did not carry one.
+            const version = conflict.versionOf(headerId);
+            const { mergeFromVersion: armedVersion, ...patch } = body;
+            const fromVersion = armedVersion
+                ?? (body.mergeFromHeaderId ? conflict.windowVersionOf(body.mergeFromHeaderId) : undefined);
             // A merge is a command with its own route — see bank-edit/save.ts
             // for the same dispatch. handleSave sends a merge-only body, so the field's
             // presence is the signal; the PATCH contract no longer accepts it.
-            return body.mergeFromHeaderId
-                ? mergeInvestmentTransaction(
-                      ledgerId, mode.headerId, body.mergeFromHeaderId, brokerageAccountId)
-                : patchInvestmentTransaction(
-                      ledgerId, mode.headerId, body, brokerageAccountId);
+            if (body.mergeFromHeaderId && fromVersion === undefined) {
+                throw new Error('A merge names the survivor\'s version, and this one has none.');
+            }
+            const send = (v: number, fv?: number) =>
+                body.mergeFromHeaderId
+                    ? mergeInvestmentTransaction(
+                          ledgerId, headerId, body.mergeFromHeaderId, brokerageAccountId,
+                          { version: v, fromVersion: fv ?? fromVersion! })
+                    : patchInvestmentTransaction(
+                          ledgerId, headerId, { ...patch, version: v }, brokerageAccountId);
+            return versionedResult(await conflict.guard({
+                version,
+                action: body.mergeFromHeaderId ? 'merge' : 'save',
+                merge: body.mergeFromHeaderId && fromVersion !== undefined
+                    ? { survivorId: body.mergeFromHeaderId, fromVersion }
+                    : undefined,
+                send,
+                lines: (current) => investmentEditLines(patch, current, conflict.labels),
+            }));
         },
-        onSuccess: (entries, body) => {
+        onSuccess: (saved, body) => {
             setSaveError(null);
             invalidateAfterSave();
             // The merge target rides along: on a merge the edited row is the
             // LOSER and `entries` are the survivor's, which the page cannot
-            // work out from the entries by themselves.
+            // work out from the entries by themselves. Use current (FU-100) answers
+            // the edited header's own entries, so nothing merged and nothing rides along.
             if (mode.kind === 'edit') {
-                mode.onSaved(entries, body.mergeFromHeaderId ?? null);
+                mode.onSaved(
+                    saved.entries,
+                    saved.discarded ? null : body.mergeFromHeaderId ?? null,
+                    saved.discarded && saved.survivor === true ? saved.headerId : undefined,
+                );
             }
         },
         onError: (err) => {
@@ -718,7 +763,10 @@ export function InvestmentTxnRowEdit({
         // A save error stays shown until this save's result replaces or clears
         // it (onSuccess, onError), never at the press (ADR-0023 §L).
         if (mode.kind === 'edit' && mergeFromHeaderId !== null) {
-            patchMutation.mutate({ mergeFromHeaderId });
+            patchMutation.mutate({
+                mergeFromHeaderId,
+                ...(mergeFromVersion === undefined ? {} : { mergeFromVersion }),
+            });
             return;
         }
         if (!isValid || !draft.action) return;
@@ -1087,9 +1135,10 @@ export function InvestmentTxnRowEdit({
                     selectedHeaderId={mergeFromHeaderId}
                     pending={pending}
                     dialog={dialog}
-                    onSelect={(c) =>
-                        setMergeFromHeaderId((cur) => (cur === c.headerId ? null : c.headerId))
-                    }
+                    onSelect={(c) => {
+                        setMergeFromHeaderId((cur) => (cur === c.headerId ? null : c.headerId));
+                        setMergeFromVersion(mergeFromHeaderId === c.headerId ? undefined : c.version);
+                    }}
                 />
             ) : null}
 

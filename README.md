@@ -209,8 +209,8 @@ typed word and a passkey tap. A small updater on the host, run from your crontab
 
 **Undoing it entirely:** `cd ~/coffer && docker compose down -v` removes the
 containers and all four volumes — the database, the backups, the master key and the upgrade
-mailbox with them. It leaves the updater's cron line, which `app-upgrades.sh disable` or
-`crontab -e` removes.
+mailbox with them. It leaves the updater's cron line, which `crontab -e` removes
+(`app-upgrades.sh disable` only stops it acting on requests).
 
 **Restoring an existing Coffer?** Install normally; the installer asks nothing extra
 and takes no key. Then pick **Restore from a backup** on the setup screen and paste
@@ -250,11 +250,10 @@ rm -f "$f"; unset T R
 
 A fresh DB has no users. The first time the API starts against an
 empty `webauthn_credentials` table it mints a one-shot **bootstrap
-token** and logs the plaintext URL exactly once at INFO level:
+token** and logs the plaintext URL exactly once at WARNING level:
 
 ```
-First-run bootstrap: open http://localhost:5173/setup/<token> in your
-browser within 30 minutes to register the first passkey.
+First-run bootstrap. Open this one-shot setup URL (valid for 24h, never logged again): http://localhost:8080/setup/<token>
 ```
 
 Operator copies the URL into a browser. The setup ceremony walks
@@ -277,8 +276,8 @@ through:
    ledger** and **New ledger**. On first run that list is empty, which is
    the expected state.
 
-The token is single-use and time-boxed (30-minute default, configurable
-via `Api.Bootstrap.TokenLifetime`). A consumed or expired token returns
+The token is single-use and time-boxed (24-hour default, configurable
+via `Api:Bootstrap:TokenLifetimeHours`, minimum 1 hour). A consumed or expired token returns
 a `bootstrap-token-invalid` ProblemDetails; restart the API with the
 DB still empty to get a fresh token, or hand-mint one in
 `bootstrap_tokens` if you know what you're doing.
@@ -527,8 +526,9 @@ the WebAuthn ceremony fails with an origin-mismatch error.
 First run is the same ceremony as any install — see [First run](#first-run) —
 except that `dev-up-docker.sh` prints the `/setup/$token` link for you on a fresh DB,
 and the session cookie it leaves is `coffer.session` (HttpOnly, SameSite=Strict).
-Resetting the database during early development is in
-[docs/operations.md](docs/operations.md).
+To reset the database during early development, `docker compose down -v` removes
+the volumes (see "Undoing it entirely" under Install); the restore troubleshooting in
+[docs/operations.md](docs/operations.md) covers the same command.
 
 ## Moneydance import
 
@@ -614,17 +614,22 @@ There is deliberately no general write API here: nothing over MCP can create or 
 a transaction, or change an amount or a date. The write surface is taxonomy and
 metadata cleanup only.
 
-**AI-assisted writes (24 tools, ADR-0081, off by default).** Categories:
+**AI-assisted writes (26 tools, ADR-0081, off by default).** Categories:
 `create_category`, `rename_category`, `reparent_category`, `merge_category`,
 `delete_category`, `set_transaction_category`, `set_split_posting_category`. Tags:
 `set_transaction_tags` (bulk; needs the register `accountId`, because each side of a
-transaction carries its own tags), `rename_tag`, `merge_tags`, `delete_tag`,
+transaction carries its own tags), `create_tag`, `rename_tag`, `merge_tags`, `delete_tag`,
 `cleanup_unused_tags`. CSV import layouts: `save_csv_mapping`, `delete_csv_mapping`. Securities: `update_security`, `merge_securities`,
 `set_security_classification`, `set_security_components`. Prices: `add_price`,
 `update_price`, `delete_price`, `delete_prices` (a date window and/or one source; previews
 by default). Accounts: `set_account_taxstatus`,
 `set_account_counts_in_net_worth`. Investments:
-`convert_in_kind_transfer`. They stay off behind two keys: a deployment-wide **AI-writes**
+`convert_in_kind_transfer`. Every tool that changes an existing transaction, account, category,
+security, price or tag takes an optional `versions` array, parallel to the ids it names,
+holding the version each row was read at (`cleanup_unused_tags` is the one exception: it deletes only tags
+nothing references, so no editor can be stale against it; ADR-0125, ADR-0126; the HTTP routes require it, the tools
+alone leave it optional, and a call without it is unconditional and still raises the version); a stale
+one is refused with `<entity>-version-conflict` and nothing is written. They stay off behind two keys: a deployment-wide **AI-writes**
 switch (a hot kill-switch — turn it off and it takes effect immediately, no restart)
 AND a `coffer.write` grant an admin opts a token/client into. A `coffer.read` token
 can never write. Every write is audited under **System → MCP → AI write activity**

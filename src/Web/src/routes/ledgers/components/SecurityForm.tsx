@@ -76,7 +76,7 @@ export function useSecurityForm(initial?: Partial<SecurityDetail>) {
     /** The subset of the PATCH body that Add + Edit share. Edit spreads this and
      *  adds its classification / isActive fields. Empty string clears (→ null),
      *  matching the override-style PATCH semantics. */
-    function buildPatchShared(): PatchSecurityRequest {
+    function buildPatchShared(): Omit<PatchSecurityRequest, 'version'> {
         return {
             name: name.trim(),
             ticker: ticker.trim(),

@@ -62,6 +62,7 @@ import {
     type ContextMenuAnchor,
 } from '@/components/ui/ContextMenu';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { PinnedReportsGroup, useHasReportPins } from './PinnedReportsGroup';
 import { SidebarAccounts } from './SidebarAccounts';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
@@ -289,9 +290,18 @@ export function AuthedSidebar() {
     // accounts.is_active. The shared prefix ['accounts', ledgerId] refreshes
     // the list and the figures; folder membership is unchanged. The home
     // screen's reads depend on it too, so they refresh beside it (ADR-0079).
+    // The write names the account's version as the list holds it when the action is
+    // taken; a row that has moved on opens the conflict dialog (FU-100, ADR-0126).
+    const conflict = useEntityConflict();
+    const versionNow = (a: AccountSummary): number => accounts.find((x) => x.id === a.id)?.version ?? a.version;
     const setActiveMutation = useMutation({
-        mutationFn: (args: { accountId: string; active: boolean }) =>
-            setAccountActive(ledgerId!, args.accountId, args.active),
+        mutationFn: (args: { accountId: string; active: boolean; version: number }) =>
+            conflict.guard<void>({
+                noun: 'account',
+                action: 'change',
+                version: args.version,
+                send: (version) => setAccountActive(ledgerId!, args.accountId, args.active, version),
+            }),
         onSuccess: () => {
             queryClient.invalidateQueries({
                 queryKey: ['accounts', ledgerId],
@@ -672,7 +682,11 @@ export function AuthedSidebar() {
                             onToggleActive={(account, active) => {
                                 if (active) {
                                     // Reactivation is silent — never loses info.
-                                    setActiveMutation.mutate({ accountId: account.id, active: true });
+                                    setActiveMutation.mutate({
+                                        accountId: account.id,
+                                        active: true,
+                                        version: versionNow(account),
+                                    });
                                 } else {
                                     setDeactivateConfirm(account);
                                 }
@@ -776,6 +790,7 @@ export function AuthedSidebar() {
                         setActiveMutation.mutate({
                             accountId: deactivateConfirm.id,
                             active: false,
+                            version: versionNow(deactivateConfirm),
                         });
                     }
                     setDeactivateConfirm(null);
@@ -783,6 +798,7 @@ export function AuthedSidebar() {
                 onCancel={() => setDeactivateConfirm(null)}
                 isConfirming={setActiveMutation.isPending}
             />
+            {conflict.dialog}
         </Sidebar>
     );
 }

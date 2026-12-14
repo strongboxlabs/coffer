@@ -23,6 +23,10 @@ export interface AccountSummary {
     currencyCode: string;
     isActive: boolean;
     isSystem: boolean;
+    /** The account's edit version (FU-100, ADR-0126). A write that acts on it (the active
+     *  toggle, a feed bind or unbind, a sync-from-date) sends it back; a write against a
+     *  row that has moved on is refused. */
+    version: number;
     /** Slice 2c.2: non-null on accounts already bound to a
      *  SimpleFIN connection. The feed-mapping wizard filters
      *  these out so the user can't double-map. */
@@ -59,6 +63,10 @@ export interface AccountSummary {
      *  The API always sends it; optional here only so existing test fixtures need not
      *  change (as `institutionName`), and a reader takes an absent one as counted. */
     countsInNetWorth?: boolean;
+    /** An investment account's default dividend and fee categories (FU-055, ADR-0123); null
+     *  when neither is set. The API always sends the key; optional here only so existing
+     *  test fixtures need not change. */
+    defaults?: AccountDefaults | null;
 }
 
 /** Editable amortization terms (ADR-0050 slice 3), mirror of API
@@ -77,6 +85,16 @@ export interface LoanTermsInput {
     escrowAccountId: string | null;
     paymentIsComputed: boolean;
     fixedPayment: number | null;
+}
+
+/** An investment account's default categories (FU-055, ADR-0123), mirror of API
+ *  `AccountDefaultsDto`. The investment editor prefills an empty Category on a new dividend
+ *  and an empty fee category once a fee amount is typed; the server still refuses a
+ *  dividend with no category. On a write the object REPLACES both: an id left null clears
+ *  that default. */
+export interface AccountDefaults {
+    dividendCategoryId: string | null;
+    feeCategoryId: string | null;
 }
 
 /** Body of `POST /api/ledgers/{ledgerId}/accounts` (ADR-0050). Create an
@@ -104,12 +122,16 @@ export interface CreateAccountRequest {
     openedOn?: string | null;
     /** REQUIRED when `accountType === 'loan'`; must be omitted otherwise. */
     loanTerms?: LoanTermsInput | null;
+    /** Default dividend and fee categories; investment accounts only (FU-055). */
+    defaults?: AccountDefaults | null;
 }
 
 /** Body of `PATCH /api/ledgers/{ledgerId}/accounts/{accountId}` (ADR-0050).
  *  Partial — omit a field to leave it unchanged. Text fields: an empty string
  *  clears (→ null). `accountType` is immutable, so it is intentionally absent. */
 export interface UpdateAccountRequest {
+    /** The version of the account as the editor loaded it (`AccountDetail.version`). */
+    version: number;
     name?: string;
     /** A new currency relabels (ADR-0114 D13): every stored figure is kept and reads in
      *  it. Refused when a two-amount pair would land in one currency with magnitudes that
@@ -144,6 +166,9 @@ export interface UpdateAccountRequest {
     taxStatus?: string;
     /** Count the account in net worth (ADR-0118). Omit = unchanged. */
     countsInNetWorth?: boolean;
+    /** Default dividend and fee categories (FU-055): omit = unchanged; an object
+     *  replaces both, an id left null clears that default. Investment accounts only. */
+    defaults?: AccountDefaults | null;
 }
 
 /** Response of `PATCH /api/ledgers/{ledgerId}/accounts/{accountId}`. Mirror of API
@@ -188,6 +213,8 @@ export interface AccountDetail {
     currencyCode: string;
     isActive: boolean;
     isSystem: boolean;
+    /** The account's edit version (FU-100, ADR-0126): the editor's save sends it back. */
+    version: number;
     institutionName: string | null;
     accountNumber: string | null;
     routingNumber: string | null;
@@ -204,6 +231,9 @@ export interface AccountDetail {
     /** Present only on loan accounts with a managed payment reminder set up
      *  (the scheduled auto-payment); null otherwise. */
     managedReminder: ManagedReminder | null;
+    /** An investment account's default dividend and fee categories (FU-055); null, or
+     *  absent, when neither is set. */
+    defaults?: AccountDefaults | null;
 }
 
 /** A loan account's managed payment reminder (ADR-0050 ext) — the scheduled
@@ -408,6 +438,8 @@ export interface PatchAccountSyncFromDateRequest {
      *  the future — server returns 422 `sync-from-date-in-future`
      *  otherwise. */
     syncFromDate: string | null;
+    /** The version of the account as its list or editor showed it. */
+    version: number;
 }
 
 /** Body of
@@ -415,6 +447,8 @@ export interface PatchAccountSyncFromDateRequest {
 export interface PatchAccountFeedMappingRequest {
     feedConnectionId: string;
     simpleFinAccountId: string;
+    /** The version of the account being bound, as the list showed it. */
+    version: number;
 }
 
 /** One ranked counterparty (ADR-0043). `useCount` = how many of the

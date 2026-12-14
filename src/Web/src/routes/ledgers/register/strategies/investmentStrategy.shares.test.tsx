@@ -15,7 +15,7 @@ import { investmentStrategy } from './investmentStrategy';
 
 const row = (quantity: number, unitPrice: number): InvestmentRow => ({
     ...NO_NOTES,
-    kind: 'investment', id: 'leg-1', accountId: 'brokerage', payee: null, amount: 0,
+    kind: 'investment', version: 1, id: 'leg-1', accountId: 'brokerage', payee: null, amount: 0,
     postedAt: '2026-05-15T00:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 0, origin: 'manual', isPending: false, investmentAction: 'transfer_shares', externalId: null,
     currencyCode: 'USD',

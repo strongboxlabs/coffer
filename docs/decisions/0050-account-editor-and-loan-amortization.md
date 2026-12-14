@@ -253,7 +253,7 @@ Categories are treated exactly like accounts (Coffer will manage them too, later
   only). *(The schedule's balance after each row is that projection for the loan itself;
   a reminder's future occurrences still show the total only.)*
 - Variable-rate / ARM, extra-principal, and balloon handling.
-- Loan auto-commit worker.
+- Loan auto-commit worker. *(Shipped: the reminder auto-post job posts managed loan payments, ADR-0097 / ADR-0078.)*
 - Investment-account creation specifics in the new editor.
 - **Credit-card terms** (APR / promo / credit limit / payment plan / expiry) —
   its own feature, not folded into `loan_terms` (D9).

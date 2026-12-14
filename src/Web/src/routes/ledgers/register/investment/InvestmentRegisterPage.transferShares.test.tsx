@@ -37,7 +37,7 @@ const ledger: LedgerSummary = { id: LEDGER_ID, name: 'Ledger A', role: 'owner', 
 
 const base = {
     ledgerId: LEDGER_ID, parentId: null, categoryKind: null, currencyCode: 'USD', isActive: true,
-    isSystem: false, feedConnectionId: null, needsReviewCount: 0, isTradeCommission: false,
+    isSystem: false, feedConnectionId: null, needsReviewCount: 0, version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType' | 'holdingsAccountId'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -47,7 +47,7 @@ const ACCOUNTS: AccountSummary[] = [
 
 const leg = (over: Partial<InvestmentRow>): InvestmentRow => ({
     ...NO_NOTES,
-    kind: 'investment', id: 'leg', accountId: DEST_ID, payee: 'Payee One', amount: 0,
+    kind: 'investment', version: 1, id: 'leg', accountId: DEST_ID, payee: 'Payee One', amount: 0,
     postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 0, origin: 'manual', isPending: false, investmentAction: 'transfer_shares',
     currencyCode: 'USD', balanceCurrencyCode: 'USD',

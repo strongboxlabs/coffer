@@ -139,8 +139,7 @@ public sealed class LaterTransfersCostTests : DatabaseTest
         {
             BrokerageAccountId = a.Id, Action = "buy", SecurityId = security, Shares = 3m, Price = 1m, PostedAt = Start.AddDays(-1),
         }));
-        await TimeAsync("trade-commission switch", () => client.PatchAsJsonAsync(
-            $"/api/ledgers/{id}/accounts/{a.Id}/trade-commission", new PatchAccountTradeCommissionRequest { Enabled = true }));
+        await TimeAsync("trade-commission switch", () => TradeCommission.PatchAsync(factory, id, a.Id, enabled: true));
         await TimeAsync("security merge", async () =>
         {
             // Through the repository, as the merge tool calls it; answered as the route would.

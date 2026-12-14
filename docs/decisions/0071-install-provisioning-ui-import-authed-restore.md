@@ -14,7 +14,10 @@ Relates: [ADR-0013](0013-webauthn-passkey-auth.md), [ADR-0015](0015-importer-hos
 > checkbox on the setup form — see
 > [ADR-0088](0088-setup-asks-one-question.md). D2 (UI-driven import), D3/D4
 > (authenticated restore) and D5 (starter categories, now scoped to ledgers
-> created empty) stand.
+> created empty) stand; D5's catalogue is narrowed by
+> [ADR-0091](0091-one-category-taxonomy.md) (generated from the demo export by
+> `data/samples/starter-categories.gen.mjs`), while the opt-in toggle and
+> empty-ledger scoping stand.
 >
 > **Moved (2026-11-18).** Setup no longer offers the Demo: it is added from the
 > hub, generated for the day it is added — see

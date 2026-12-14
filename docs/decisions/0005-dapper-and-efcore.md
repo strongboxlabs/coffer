@@ -1,4 +1,4 @@
-# 0005 — Dapper for register hot path, EF Core for CRUD
+# 0005 — EF Core for the API, Dapper for the importer
 
 * Status: Accepted (refined in PR 3.6.5 — see below)
 * Date: 2026-05-08; refined 2026-05-10
@@ -15,7 +15,7 @@ EF Core can do both, but: tuple-cursor expressions translate awkwardly, raw SQL 
 ## Decision
 
 - **EF Core** is the default for the API. All CRUD repositories, transactional inserts, view-backed reads, and `ExecuteUpdate`/`ExecuteDelete` set-based mutations go through `AppDbContext`.
-- **EF Core via [`MR.EntityFrameworkCore.KeysetPagination`](https://github.com/mrahhal/MR.EntityFrameworkCore.KeysetPagination)** for the register query (PR 3.7+). The library generates a correct keyset-WHERE shape over EF, so the cursor-paginated path stays on the same ORM.
+- **Plain EF Core LINQ over the resolved view (`RegisterQuery`)** for the register query (PR 3.7+). The keyset predicate is hand-written; no pagination library is used, so the cursor-paginated path stays on the same ORM.
 - **Dapper** for the importer (`src/Importer.Moneydance/`). Bulk-insert patterns (every row of a full import in a single transaction), `unnest(@arr1, @arr2)` array parameters, and deferred-constraint timing are the genuine Dapper sweet spots; the importer never adopted EF and won't until there's a concrete reason to.
 - Schema is owned by the SQL migration files in `db/migrations/`, not by EF Core fluent config. EF Core is **not** authoritative for the schema.
 
@@ -25,19 +25,19 @@ The original wording carved out "Dapper for the register query, merge candidate 
 
 - All API CRUD migrated to EF Core (`UsersRepository`, `LedgersRepository`, `CredentialsRepository`, `SessionsRepository`, `BootstrapTokenService`, `ChallengeStore`, `SetupEndpoints` inline transaction).
 - `IDbConnectionFactory` and `Dapper` package removed from the API project entirely.
-- The remaining "register query needs Dapper" carve-out is **superseded** by adopting `MR.EntityFrameworkCore.KeysetPagination` in PR 3.7. The library expresses the composite-cursor predicate cleanly in EF.
+- The remaining "register query needs Dapper" carve-out is **superseded** by hand-written keyset LINQ over the view in PR 3.7, which expresses the composite-cursor predicate cleanly in EF.
 
 The importer stays on Dapper for its bulk patterns; that's the only Dapper user in the codebase going forward.
 
 ## Consequences
 
 **Positive**
-- Hot path stays fast and inspectable. Dapper queries are essentially `EXPLAIN`-able as written.
+- The register keyset query stays inspectable as LINQ over the view.
 - CRUD endpoints stay short and conventional.
 - Schema authority lives in one place (SQL files), so EF Core drift can't corrupt the schema.
 
 **Negative**
-- Two libraries to keep in mind. Acceptable; the boundary is clear: register/reports/merge/sync use Dapper, everything else uses EF Core.
+- Two libraries to keep in mind. Acceptable; the boundary is clear: the API uses EF Core; only the Moneydance importer uses Dapper.
 - EF Core's change tracking is slightly redundant with our explicit save patterns. Negligible cost.
 
 ## Alternatives considered

@@ -250,6 +250,14 @@ export interface RegisterRowBase extends RegisterRowNotes {
     /** Mig 108 (ADR-0036): total distinct posting_index values across
      *  the whole header (all accounts). */
     headerTotalPostings: number;
+    /**
+     * The header's edit version (FU-100). Every row of one header, a split's lines
+     * included, carries the same number. A write that edits, approves, deletes or
+     * merges the header sends the version the user was looking at, so the server can
+     * refuse it when the header changed since (409 `transaction-version-conflict`).
+     * The API always sends it, and every write names it.
+     */
+    version: number;
 }
 
 /**
@@ -424,6 +432,30 @@ export interface SavedHeaderEntries {
 }
 
 /**
+ * The extensions of a 409 `transaction-version-conflict` (FU-100): a single-header write
+ * (save, merge, approve, delete) named a version the header has moved past. `currentEntries`
+ * are the header's register entries as they are now, in the shape a save answers with; an
+ * empty list means the header no longer exists or was merged away.
+ */
+export interface TransactionVersionConflict {
+    headerId: string;
+    currentVersion: number;
+    currentEntries: RegisterEntry[];
+}
+
+/**
+ * The extensions of a 409 `bulk-version-conflict` (FU-100): an explicit selection named
+ * headers that changed since the window loaded. Nothing was written.
+ */
+export interface BulkVersionConflict {
+    staleCount: number;
+    staleHeaderIds: string[];
+    /** A bulk write keyed by something else (a budget fill's `<categoryId>:<yyyy-MM>`
+     *  cells): the stale keys; empty for a selection of headers. */
+    staleKeys: string[];
+}
+
+/**
  * Mirror of API `Coffer.Api.Contracts.RegisterPage`. One page of
  * register entries plus two opaque cursors — one for each scroll
  * direction (migration 031). Page boundaries always fall between
@@ -441,6 +473,16 @@ export interface RegisterPage {
     entries: RegisterEntry[];
     cursorForOlder: string | null;
     cursorForNewer: string | null;
+    /**
+     * How many entries, under this page's filter and sort, come strictly before the
+     * page's first entry: its 0-based position. Entries, not rendered rows. 0 on an
+     * empty page. Read in the same state as the page, so exact. The API always sends
+     * it; optional here so a page without it (an older server) shows no position
+     * rather than a wrong one.
+     */
+    firstEntryRank?: number;
+    /** How many entries the filter keeps in all, read with the page. 0 on an empty page. */
+    totalEntries?: number;
 }
 
 /**

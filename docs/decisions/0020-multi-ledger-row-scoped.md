@@ -7,9 +7,9 @@
 > are subqueries against the anchor". That is no longer how it works, and copying it
 > will produce a policy that is both wrong in shape and drastically slower.
 >
-> Migration 071 denormalised `ledger_id` onto the five hot-path tables because the
-> anchor-subquery policies multiplied recompute cost; migration 072
-> flattened the rest. Every ledger-scoped table now carries its own `ledger_id`, kept
+> Migration 049 denormalised `ledger_id` onto the five hot-path tables because the
+> anchor-subquery policies multiplied recompute cost; migration 071 flattened
+> their RLS policies to read it directly, and migration 072 did the same for the rest. Every ledger-scoped table now carries its own `ledger_id`, kept
 > coherent by a composite FK to its parent rather than by the subquery, and its policy
 > reads `ledger_id` directly. The "two copies of the same fact" this ADR's rationale
 > set out to avoid was accepted deliberately, with the FK as the guard.

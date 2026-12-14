@@ -8,6 +8,9 @@ import type { CreateInvestmentTransactionRequest } from './investment';
 /** One recurring-reminder series for the management list / agenda. */
 export interface ReminderSummary {
     id: string;
+    /** The series' edit version (FU-100, ADR-0126): the active toggle, skip, unskip and
+     *  fire send it back, and a write against a series that has moved on is refused. */
+    version: number;
     payee: string | null;
     memo: string | null;
     /** Source-side net (cash impact on the originating account; negative =
@@ -138,6 +141,9 @@ export interface ReminderLegDto {
 /** Per-series detail: recurrence metadata + the template's legs. */
 export interface ReminderDetail {
     id: string;
+    /** The series' edit version (FU-100, ADR-0126): the editor's save and every action
+     *  taken from it send it back. */
+    version: number;
     kind: ReminderKind;
     payee: string | null;
     memo: string | null;
@@ -167,10 +173,14 @@ export interface ReminderDetail {
 
 export interface SetReminderActiveRequest {
     active: boolean;
+    /** The series' version as its list or editor showed it. */
+    version: number;
 }
 
 export interface SkipReminderRequest {
     occurrenceDate: string;
+    /** The series' version as its list, agenda or editor showed it. */
+    version: number;
 }
 
 export interface SkipReminderResponse {
@@ -208,6 +218,8 @@ export interface FireReminderResponse {
  * the EDITED transaction (one source + N postings, incl. splits). Mirrors C#
  * FireBankReminderRequest. */
 export interface FireBankReminderRequest {
+    /** The series' version as the modal's detail read it. */
+    version: number;
     occurrenceDate: string;
     sourceAccountId: string;
     postings: readonly TransactionPosting[];
@@ -225,6 +237,8 @@ export interface FireBankReminderRequest {
 /** Body for POST /reminders/{id}/fire/investment — adjust-at-post for an
  * INVESTMENT series. Mirrors C# FireInvestmentReminderRequest. */
 export interface FireInvestmentReminderRequest {
+    /** The series' version as the modal's detail read it. */
+    version: number;
     occurrenceDate: string;
     transaction: CreateInvestmentTransactionRequest;
 }
@@ -280,6 +294,8 @@ export interface PatchReminderPostings {
  * to leave it unchanged; use clearEndDate / clearAutoCommit to null those.
  * `postings`, when present, replaces the template legs wholesale. */
 export interface EditReminderRequest {
+    /** The series' version as the editor loaded it. */
+    version: number;
     rrule?: string | null;
     startDate?: string | null;
     clearEndDate?: boolean;
@@ -301,6 +317,8 @@ export interface EditReminderRequest {
  * PARTIAL on the recurrence scalars; `transaction`, when present, replaces the
  * template shape wholesale. */
 export interface EditInvestmentReminderRequest {
+    /** The series' version as the editor loaded it. */
+    version: number;
     rrule?: string | null;
     startDate?: string | null;
     clearEndDate?: boolean;

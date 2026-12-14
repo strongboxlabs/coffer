@@ -18,6 +18,8 @@ import type { AccountSummary } from '@/lib/types';
 // invalidateAfterSave must DROP that cache; otherwise reopening a just-edited
 // misc txn re-seeds from the pre-save legs and shows the OLD amount.
 
+import { editorConflictFixture } from '@/routes/ledgers/register/shell/editorConflictFixture';
+
 const LEDGER_ID = '00000000-0000-0000-0000-000000000010';
 const ACCOUNT_ID = '00000000-0000-0000-0000-000000000200';
 const HOLDINGS_SIBLING_ID = '00000000-0000-0000-0000-000000000201';
@@ -37,7 +39,7 @@ const BROKERAGE: AccountSummary = {
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: HOLDINGS_SIBLING_ID,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 };
 
 const RECALLED_CATEGORY_ID = '00000000-0000-0000-0000-000000000301';
@@ -55,7 +57,7 @@ const CATEGORY: AccountSummary = {
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 };
 
 // A valid `misc` draft: non-zero amount + a category (misc layout is
@@ -141,7 +143,7 @@ describe('InvestmentTxnRowEdit — post-save seed cache', () => {
                     cols="1fr"
                     onCancel={() => {}}
                     mode={{
-                        kind: 'edit',
+                        kind: 'edit', conflict: editorConflictFixture,
                         headerId: HEADER_ID,
                         initialDraft: miscDraft(-75),
                         onSaved,
@@ -195,7 +197,7 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
                     cols="1fr"
                     onCancel={onCancel}
                     mode={{
-                        kind: 'edit',
+                        kind: 'edit', conflict: editorConflictFixture,
                         headerId: HEADER_ID,
                         initialDraft: miscDraft(-75),
                         onSaved: vi.fn(),
@@ -421,7 +423,7 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
                             isTradeCommission={false}
                             layout="dialog"
                             onCancel={vi.fn()}
-                            mode={{ kind: 'edit', headerId: HEADER_ID, initialDraft: miscDraft(-75), onSaved: vi.fn() }}
+                            mode={{ kind: 'edit', conflict: editorConflictFixture, headerId: HEADER_ID, initialDraft: miscDraft(-75), onSaved: vi.fn() }}
                         />
                     </div>
                 </QueryClientProvider>,
@@ -475,7 +477,7 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
                 .mockResolvedValue([]);
             renderEditor({
                 mode: {
-                    kind: 'edit',
+                    kind: 'edit', conflict: editorConflictFixture,
                     headerId: HEADER_ID,
                     initialDraft: { ...miscDraft(-75), tags: ['roth'] },
                     onSaved: vi.fn(),
@@ -506,14 +508,14 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
             // always IN the ledger's tag list. Leaving fetchTags unmocked made
             // this fixture a state the database cannot produce.
             vi.spyOn(apiModule, 'fetchTags').mockResolvedValue([
-                { id: 'tag-roth', name: 'roth', color: null, usageCount: 1, transactionCount: 1 },
+                { id: 'tag-roth', name: 'roth', color: null, version: 1, usageCount: 1, transactionCount: 1 },
             ]);
             const patchSpy = vi
                 .spyOn(apiModule, 'patchInvestmentTransaction')
                 .mockResolvedValue([]);
             renderEditor({
                 mode: {
-                    kind: 'edit',
+                    kind: 'edit', conflict: editorConflictFixture,
                     headerId: HEADER_ID,
                     initialDraft: { ...miscDraft(-75), tags: ['roth'] },
                     onSaved: vi.fn(),
@@ -584,7 +586,7 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
                 .mockResolvedValue([]);
             renderEditor({
                 mode: {
-                    kind: 'edit',
+                    kind: 'edit', conflict: editorConflictFixture,
                     headerId: HEADER_ID,
                     // A VALID buy — the matrix requires security/shares/price,
                     // and Enter refuses to save an invalid draft, so a bare
@@ -728,7 +730,7 @@ describe('InvestmentTxnRowEdit — parity with the bank editor', () => {
             return { ...miscDraft(-75), transactedAt: seedTransactedAt(header) };
         }
         function editMode(draft: InvestmentTxnDraft) {
-            return { kind: 'edit' as const, headerId: HEADER_ID, initialDraft: draft, onSaved: vi.fn() };
+            return { kind: 'edit' as const, conflict: editorConflictFixture, headerId: HEADER_ID, initialDraft: draft, onSaved: vi.fn() };
         }
 
         it('keeps an entered same-day tax date through an untouched save', async () => {
@@ -812,7 +814,7 @@ describe('InvestmentTxnRowEdit — a brokerage that inherits the other side\'s m
         vi.spyOn(apiModule, 'fetchFrequentCounterparties').mockResolvedValue({ accounts: [], categories: [] });
         vi.spyOn(apiModule, 'fetchInvestmentMergeCandidates').mockResolvedValue([]);
         vi.spyOn(apiModule, 'fetchTags').mockResolvedValue([
-            { id: 't1', name: 'Retirement', color: null, usageCount: 1, transactionCount: 1 },
+            { id: 't1', name: 'Retirement', color: null, version: 1, usageCount: 1, transactionCount: 1 },
         ]);
     });
 
@@ -838,7 +840,7 @@ describe('InvestmentTxnRowEdit — a brokerage that inherits the other side\'s m
                     cols="1fr"
                     onCancel={() => {}}
                     mode={{
-                        kind: 'edit',
+                        kind: 'edit', conflict: editorConflictFixture,
                         headerId: HEADER_ID,
                         initialDraft,
                         inherited: {

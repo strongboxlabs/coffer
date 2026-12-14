@@ -8,7 +8,7 @@ import { rowsToDuplicatePrefill } from './duplicatePrefill';
 // ED-3): the copy's second amount is the stored one, which the editor never refills.
 
 const row = (over: Partial<BankRow>): BankRow => ({
-    kind: 'bank',
+    kind: 'bank', version: 1,
     id: 'leg-1', accountId: 'usd-bank', payee: 'Payee One', amount: -100,
     postedAt: '2026-01-02T00:00:00.000Z', transactedAt: null,
     status: 'uncleared', isHidden: false, balanceAfter: 100, origin: 'manual',

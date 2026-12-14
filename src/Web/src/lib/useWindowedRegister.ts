@@ -85,13 +85,27 @@ interface PageMeta {
      *  starting just-below this page. `null` only when this page
      *  is at the timeline tail. */
     bottom: string | null;
+    /** The server's 0-based rank of this page's first entry in the whole
+     *  filtered, sorted list, as the response that brought the page said. */
+    rank: number;
 }
 
 /** Combined window state. Held as a single React state slot so
- *  eviction can update all three fields atomically. */
+ *  eviction can update all its fields atomically. */
 interface WindowState {
     entries: RegisterEntry[];
     pages: PageMeta[];
+    /** How many entries the register holds under the filter, from the latest
+     *  response, less the entries this session has since removed. */
+    total: number;
+}
+
+/** Where the loaded window sits in the whole register, in entries and 1-based:
+ *  `first` to `last` of `total`. */
+export interface RegisterWindowPosition {
+    first: number;
+    last: number;
+    total: number;
 }
 
 /** Does this entry carry the given header? Covers both entry shapes. */
@@ -104,7 +118,24 @@ function entryHasHeader(entry: RegisterEntry, headerId: string): boolean {
 const EMPTY_STATE: WindowState = {
     entries: [],
     pages: [],
+    total: 0,
 };
+
+type WindowEntries = Pick<WindowState, 'entries' | 'pages'>;
+
+/**
+ * Where the window sits, from what the server said at its leading edge: the first
+ * loaded entry's rank, then as many entries as are loaded. Null before anything
+ * is loaded or when the register is empty.
+ */
+export function windowPosition(state: WindowState): RegisterWindowPosition | null {
+    const lead = state.pages[0];
+    // A total of 0 beside loaded entries is a page that carried no position.
+    if (lead === undefined || state.entries.length === 0 || state.total === 0) return null;
+    const first = lead.rank + 1;
+    const last = first + state.entries.length - 1;
+    return { first, last, total: Math.max(state.total, last) };
+}
 
 /** The posted date an entry sorts by. A group's legs share their header's. */
 export function entryPostedAt(entry: RegisterEntry): string {
@@ -131,10 +162,10 @@ function entryIdentity(entry: RegisterEntry): string {
  * the user can see here.
  */
 export function replaceHeaderEntriesInWindow(
-    prev: WindowState,
+    prev: WindowEntries,
     headerId: string,
     replacement: readonly RegisterEntry[],
-): WindowState {
+): WindowEntries {
     if (!prev.entries.some((e) => entryHasHeader(e, headerId))) return prev;
 
     const kept = new Set(
@@ -303,6 +334,9 @@ export interface UseWindowedRegisterResult {
      * against its own rendered rows, so the question cannot be got wrong.
      */
     focusAnchorHeaderId: string | null;
+    /** Where the loaded window sits in the whole register, exact as of the
+     *  server's latest answer at each edge; null until the first page is in. */
+    position: RegisterWindowPosition | null;
     /** In-place mutation hook for optimistic updates. The mapper
      *  runs once per entry; return the same entry to leave it
      *  alone, return a patched copy to apply changes. */
@@ -395,8 +429,10 @@ export function useWindowedRegister(
                             top: page.cursorForNewer,
                             // The oldest page is the tail: nothing older to read.
                             bottom: atStart ? null : page.cursorForOlder,
+                            rank: page.firstEntryRank ?? 0,
                         },
                     ],
+                    total: page.totalEntries ?? 0,
                 });
                 // Report the anchor only when the server actually honoured it.
                 // It declines whenever the row does not match the active filter
@@ -473,8 +509,9 @@ export function useWindowedRegister(
                     length: page.entries.length,
                     top: page.cursorForNewer,
                     bottom: page.cursorForOlder,
+                    rank: page.firstEntryRank ?? 0,
                 };
-                setWindowState((prev) => applyOlderLoad(prev, page.entries, newPage));
+                setWindowState((prev) => applyOlderLoad(prev, page.entries, newPage, page.totalEntries ?? 0));
             } finally {
                 if (generation === generationRef.current) setLoadingOlder(false);
             }
@@ -518,8 +555,9 @@ export function useWindowedRegister(
                     length: page.entries.length,
                     top: page.cursorForNewer,
                     bottom: page.cursorForOlder,
+                    rank: page.firstEntryRank ?? 0,
                 };
-                setWindowState((prev) => applyNewerLoad(prev, page.entries, newPage));
+                setWindowState((prev) => applyNewerLoad(prev, page.entries, newPage, page.totalEntries ?? 0));
             } finally {
                 if (generation === generationRef.current) setLoadingNewer(false);
             }
@@ -550,16 +588,18 @@ export function useWindowedRegister(
                 const nextEntries = prev.entries.filter((e) => !predicate(e));
                 const removed = prev.entries.length - nextEntries.length;
                 if (removed === 0) return prev;
+                const total = Math.max(0, prev.total - removed);
                 if (prev.pages.length === 0) {
-                    return { ...prev, entries: nextEntries };
+                    return { ...prev, entries: nextEntries, total };
                 }
                 const last = prev.pages[prev.pages.length - 1];
                 if (last === undefined) {
-                    return { ...prev, entries: nextEntries };
+                    return { ...prev, entries: nextEntries, total };
                 }
                 return {
                     ...prev,
                     entries: nextEntries,
+                    total,
                     pages: [
                         ...prev.pages.slice(0, -1),
                         { ...last, length: Math.max(0, last.length - removed) },
@@ -572,7 +612,13 @@ export function useWindowedRegister(
 
     const replaceHeaderEntries = useCallback(
         (headerId: string, replacement: readonly RegisterEntry[]) => {
-            setWindowState((prev) => replaceHeaderEntriesInWindow(prev, headerId, replacement));
+            setWindowState((prev) => {
+                const next = replaceHeaderEntriesInWindow(prev, headerId, replacement);
+                if (next === prev) return prev;
+                // Entries the save added or removed are entries of the register too.
+                const total = Math.max(0, prev.total + next.entries.length - prev.entries.length);
+                return { ...prev, ...next, total };
+            });
         },
         [],
     );
@@ -596,6 +642,7 @@ export function useWindowedRegister(
         atTimelineHead,
         atTimelineTail,
         focusAnchorHeaderId,
+        position: initialLoaded ? windowPosition(windowState) : null,
         mutateEntries,
         removeEntries,
         replaceHeaderEntries,
@@ -614,6 +661,7 @@ function applyOlderLoad(
     prev: WindowState,
     newEntries: readonly RegisterEntry[],
     newPage: PageMeta,
+    serverTotal: number,
 ): WindowState {
     const appendedPages = [...prev.pages, newPage];
     const appendedEntries = [...prev.entries, ...newEntries];
@@ -637,6 +685,7 @@ function applyOlderLoad(
         pages: keepFromPage > 0
             ? appendedPages.slice(keepFromPage)
             : appendedPages,
+        total: serverTotal,
     };
 }
 
@@ -648,6 +697,7 @@ function applyNewerLoad(
     prev: WindowState,
     newEntries: readonly RegisterEntry[],
     newPage: PageMeta,
+    serverTotal: number,
 ): WindowState {
     const prependedPages = [newPage, ...prev.pages];
     const prependedEntries = [...newEntries, ...prev.entries];
@@ -672,5 +722,6 @@ function applyNewerLoad(
               )
             : prependedEntries,
         pages: prependedPages.slice(0, keepUpToPage),
+        total: serverTotal,
     };
 }

@@ -15,6 +15,7 @@ import type {
     TagTransactionPage,
 } from '../types/tag';
 import { request } from './_request';
+import { ifMatchHeaders } from './entityVersion';
 
 /**
  * GET /api/ledgers/{ledgerId}/tags — every tag in the ledger with its
@@ -95,10 +96,10 @@ export function mergeTag(
  * untag every transaction that carried it (FK cascade). 204; 422
  * `tag-not-found`.
  */
-export function deleteTag(ledgerId: string, tagId: string): Promise<void> {
+export function deleteTag(ledgerId: string, tagId: string, version: number): Promise<void> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/tags/${encodeURIComponent(tagId)}`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: ifMatchHeaders(version) },
     );
 }
 

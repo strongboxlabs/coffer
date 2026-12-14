@@ -21,8 +21,8 @@ import { TagEditDialog } from './TagDialogs';
 // disabled is asserted beside each focus check.
 
 const LEDGER = 'ledger-1';
-const TAG: TagDto = { id: 'tag-1', name: 'Tag A', color: null, usageCount: 2, transactionCount: 2 };
-const TAKEN: TagDto = { id: 'tag-2', name: 'Tag B', color: null, usageCount: 1, transactionCount: 1 };
+const TAG: TagDto = { id: 'tag-1', name: 'Tag A', color: null, version: 4, usageCount: 2, transactionCount: 2 };
+const TAKEN: TagDto = { id: 'tag-2', name: 'Tag B', color: null, version: 1, usageCount: 1, transactionCount: 1 };
 const PATCH = /^\/api\/ledgers\/ledger-1\/tags\/tag-1$/;
 
 /** Holds every PATCH of the tag until `release`. The call is recorded as it is made. */

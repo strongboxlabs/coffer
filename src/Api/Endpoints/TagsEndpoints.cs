@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 
 using Coffer.Api.Auth;
 using Coffer.Api.Contracts;
+using Coffer.Api.Db;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
 
@@ -200,6 +201,10 @@ public static class TagsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0126: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Tags, request.Version) is { } versionRequired)
+            return versionRequired;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -234,7 +239,8 @@ public static class TagsEndpoints
                 "Supply a new name or colour.");
 
         var result = await tags.PatchAsync(
-            ledgerId, tagId, newName, newColor, cancellationToken).ConfigureAwait(false);
+            ledgerId, tagId, newName, newColor, cancellationToken, EditStamp.User(request.Version))
+            .ConfigureAwait(false);
         return result switch
         {
             TagsRepository.PatchTagResult.Ok => Results.NoContent(),
@@ -264,6 +270,10 @@ public static class TagsEndpoints
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // ADR-0126: the folded tag's version, which the route requires.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Tags, request.Version) is { } versionRequired)
+            return versionRequired;
         if (request.IntoTagId == Guid.Empty)
             return BusinessError.Problem(BusinessError.Codes.TagNotFound,
                 "A target tag is required.");
@@ -275,7 +285,8 @@ public static class TagsEndpoints
                 "Ledger not found or not visible to this user.");
 
         var outcome = await tags.MergeAsync(
-            ledgerId, tagId, request.IntoTagId, cancellationToken).ConfigureAwait(false);
+            ledgerId, tagId, request.IntoTagId, cancellationToken, EditStamp.User(request.Version))
+            .ConfigureAwait(false);
         return outcome.Result switch
         {
             TagsRepository.MergeTagResult.Ok =>
@@ -300,18 +311,24 @@ public static class TagsEndpoints
     private static async Task<IResult> DeleteAsync(
         Guid ledgerId,
         Guid tagId,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         TagsRepository tags,
         CancellationToken cancellationToken)
     {
+        // ADR-0126: the version the client read, in If-Match, which the route requires.
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest, VersionedEntity.Tags);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
                 "Ledger not found or not visible to this user.");
 
-        var result = await tags.DeleteAsync(ledgerId, tagId, cancellationToken).ConfigureAwait(false);
+        var result = await tags.DeleteAsync(ledgerId, tagId, cancellationToken, EditStamp.User(version))
+            .ConfigureAwait(false);
         return result switch
         {
             TagsRepository.DeleteTagResult.Ok => Results.NoContent(),
@@ -345,7 +362,7 @@ public static class TagsEndpoints
 
     /// <summary>Accept a 6-digit hex colour (<c>#rrggbb</c>, case-insensitive) and
     /// return it lower-cased; anything else → <c>null</c> (invalid).</summary>
-    private static string? NormalizeColor(string raw)
+    internal static string? NormalizeColor(string raw)
     {
         var s = raw.Trim();
         if (s.Length != 7 || s[0] != '#')

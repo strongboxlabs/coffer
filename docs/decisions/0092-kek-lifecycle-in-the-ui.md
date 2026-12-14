@@ -2,7 +2,8 @@
 
 * Status: Accepted — D6's one-release `COFFER_MASTER_KEK_BASE64` window closed and the
   variable is gone; see [ADR-0094](0094-restore-is-ui-only-and-the-kek-has-no-env-channel.md), which also
-  carries out D4's stated replacement of the `install.sh` prompt. D2's placement of the
+  carries out D4's stated replacement of the `install.sh` prompt and removes the `restore` CLI
+  subcommand that D4 kept. D2's placement of the
   key inside the setup ceremony is superseded by [ADR-0095](0095-master-key-moves-to-a-welcome-screen.md):
   setup gates on the recovery codes alone and a welcome screen carries the key.
 * Amended by: [ADR-0105](0105-a-cookie-alone-is-not-enough.md) (`FreshAssertionGate` requires user verification and a passkey older than the session, and guards nine more actions); [ADR-0110](0110-upgrade-from-the-app.md) (a private fork's upgrade token is wrapped material)
@@ -201,6 +202,7 @@ since D1 — it exits 2 without doing anything. `COFFER_MASTER_KEK_NEW_BASE64` a
 generates the key server-side, so there is nothing to pre-stage in the environment.
 `restore` stays a CLI command, because that one genuinely cannot be a UI action — it
 skips migrations, so it works on a schema too broken or too old for the app to serve.
+(Superseded by [ADR-0094](0094-restore-is-ui-only-and-the-kek-has-no-env-channel.md) D1: the `restore` CLI subcommand is removed too.)
 
 Two things fall out of implementing it. **The KEK id has to live in the key
 file**, not the environment — rotation mints key and id together, and an id

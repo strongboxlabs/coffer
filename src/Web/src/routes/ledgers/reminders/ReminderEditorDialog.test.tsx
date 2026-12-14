@@ -101,7 +101,7 @@ const LEDGER = 'ledger-1';
 const baseAccount = {
     ledgerId: LEDGER, parentId: null, categoryKind: null, currencyCode: 'USD',
     isActive: true, isSystem: false, feedConnectionId: null, needsReviewCount: 0,
-    holdingsAccountId: null, isTradeCommission: false, institutionName: null,
+    holdingsAccountId: null, isTradeCommission: false, institutionName: null, version: 1,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const accounts: AccountSummary[] = [
@@ -111,7 +111,7 @@ const accounts: AccountSummary[] = [
 ];
 
 const bankDetail: ReminderDetail = {
-    id: 'r1', kind: 'bank', payee: 'Rent', memo: null, tags: [], checkNumber: null, action: null,
+    id: 'r1', version: 4, kind: 'bank', payee: 'Rent', memo: null, tags: [], checkNumber: null, action: null,
     rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', startDate: '2026-01-01', endDate: null,
     nextDueDate: '2026-07-01', autoCommitDaysBefore: null, isActive: true,
     isLoanReminder: false, origin: 'manual', sourceAccountId: 'acct-bank',

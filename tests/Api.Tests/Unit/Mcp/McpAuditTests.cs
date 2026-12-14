@@ -76,6 +76,7 @@ public sealed class McpAuditTests
         Assert.Contains("set_account_taxstatus", McpWriteTools.ToolNames);
         Assert.Contains("set_transaction_tags", McpWriteTools.ToolNames);
         // Slice D additions (tag lifecycle + manual prices) are write tools, so audited.
+        Assert.Contains("create_tag", McpWriteTools.ToolNames);
         Assert.Contains("rename_tag", McpWriteTools.ToolNames);
         Assert.Contains("delete_tag", McpWriteTools.ToolNames);
         Assert.Contains("add_price", McpWriteTools.ToolNames);
@@ -101,6 +102,7 @@ public sealed class McpAuditTests
         Assert.Contains("set_account_counts_in_net_worth", McpWriteTools.ToolNames);
         // + 1 range price delete (delete_prices, ADR-0068 amendment 2026-12-07).
         Assert.Contains("delete_prices", McpWriteTools.ToolNames);
-        Assert.Equal(25, McpWriteTools.ToolNames.Count);
+        // + 1 tag created on its own (create_tag, FU-110).
+        Assert.Equal(26, McpWriteTools.ToolNames.Count);
     }
 }

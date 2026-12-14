@@ -51,7 +51,8 @@ public sealed class SecuritiesRepository
                 name           = EXCLUDED.name,
                 exchange       = EXCLUDED.exchange,
                 is_active      = EXCLUDED.is_active,
-                share_decimals = EXCLUDED.share_decimals
+                share_decimals = EXCLUDED.share_decimals,
+                version        = securities.version + 1
             RETURNING id;
             """;
         var command = new CommandDefinition(sql, row, cancellationToken: cancellationToken);

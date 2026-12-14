@@ -76,7 +76,20 @@ public sealed record BudgetCategoryRow(
     /// JSON when nothing is missing.
     /// </summary>
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    IReadOnlyList<RateUnavailable>? RateUnavailable = null);
+    IReadOnlyList<RateUnavailable>? RateUnavailable = null,
+    /// <summary>
+    /// The edit version of this row's stored target cell (ADR-0126), 0 when none is stored.
+    /// The editor sends it back as <c>version</c> on a set, as <c>If-Match</c> on a clear and
+    /// in the fill's <c>versions</c> map; 0 means "this cell must not have a row yet".
+    /// </summary>
+    long TargetVersion = 0);
+
+/// <summary>
+/// One stored target cell as its editor loads it: the <c>current</c> of a budget-target
+/// conflict (ADR-0126). <c>Month</c> is <c>yyyy-MM</c>.
+/// </summary>
+public sealed record BudgetTargetCellDto(
+    Guid CategoryId, string Month, decimal Amount, string CurrencyCode, long Version);
 
 /// <summary>
 /// One day's spend in one category. Sparse — a day with no spend has no cell.
@@ -183,7 +196,9 @@ public sealed record BudgetProgressDto(
 /// <c>yyyy-MM</c>. A month, not a date, so the wire format cannot smuggle in a day
 /// that would silently land the row in a different bucket than the caller meant.
 /// </param>
-public sealed record SetBudgetTargetRequest(Guid CategoryId, string Month, decimal Amount);
+/// <param name="Version">The cell's edit version as read (ADR-0126): <c>BudgetCategoryRow.TargetVersion</c>,
+/// 0 when the cell has no row. Required.</param>
+public sealed record SetBudgetTargetRequest(Guid CategoryId, string Month, decimal Amount, long? Version = null);
 
 /// <summary>
 /// Set many targets for one month in a single transaction — "copy last month" and
@@ -200,7 +215,8 @@ public sealed record SetBudgetTargetRequest(Guid CategoryId, string Month, decim
 /// with the amount and currency it was typed in. Sending both is refused.</para>
 /// </remarks>
 public sealed record FillBudgetTargetsRequest(
-    string Month, IReadOnlyList<BudgetTargetEntry>? Entries, string? CopyFromMonth = null);
+    string Month, IReadOnlyList<BudgetTargetEntry>? Entries, string? CopyFromMonth = null,
+    IReadOnlyDictionary<string, long>? Versions = null);
 
 /// <param name="Amount">Non-negative. Zero is meaningful: "I intend to spend
 /// nothing here".</param>

@@ -19,7 +19,7 @@ const CATEGORY = '00000000-0000-0000-0000-000000000300';
 const NARROW = '@max-3xl/dialog:';
 
 const CANDIDATE: MergeCandidateDto = {
-    headerId: '00000000-0000-0000-0000-000000000ccc', payee: 'Payee One',
+    headerId: '00000000-0000-0000-0000-000000000ccc', version: 1, payee: 'Payee One',
     postedAt: '2026-01-05T00:00:00.000Z',
     postings: [{ counterpartyAccountId: CATEGORY, counterpartyAccountName: 'Category A' }],
     origin: 'manual',

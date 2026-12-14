@@ -29,7 +29,7 @@ const setReminderActive = vi.mocked(apiModule.setReminderActive);
 const LEDGER = 'ledger-1';
 
 const RENT: ReminderSummary = {
-    id: 'r1', payee: 'Rent', memo: null, amount: -1500,
+    id: 'r1', version: 4, payee: 'Rent', memo: null, amount: -1500,
     rrule: 'FREQ=MONTHLY;BYMONTHDAY=1', startDate: '2026-01-01', endDate: null,
     nextDueDate: '2026-07-01', autoCommitDaysBefore: null, isActive: true,
     isLoanReminder: false, origin: 'manual', currencyCode: 'USD',
@@ -121,7 +121,8 @@ describe('RemindersListPanel', () => {
         await userEvent.click(screen.getByRole('button', { name: 'Disable' }));
 
         await waitFor(() => {
-            expect(setReminderActive).toHaveBeenCalledWith(LEDGER, 'r1', { active: false });
+            // The series' version, as the list holds it, rides along.
+            expect(setReminderActive).toHaveBeenCalledWith(LEDGER, 'r1', { version: 4, active: false });
         });
         // The headline correctness property: a manage action refreshes the
         // list AND the calendar/agenda window (prefix key).

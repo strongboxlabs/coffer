@@ -69,7 +69,7 @@ Single-use, expiring, rate-limited on redeem.
 - **Redeem** (`/invite/{token}`): a new person runs the WebAuthn registration ceremony,
   reusing the ADR-0013 bootstrap machinery (user + credential + 10 recovery codes + the
   invite's grant, one service-role transaction, token consumed); an already-signed-in
-  user hits `POST /api/invites/{token}/accept` to apply the grant. Because the LEK is
+  user hits `POST /api/auth/invite/{token}/accept` to apply the grant. Because the LEK is
   wrapped by the deployment KEK (ADR-0026), a grant row alone gives full ledger access —
   no per-user key exchange.
 - **Manage**: a pending (unconsumed, unexpired) invite is **listable + revocable** by its
@@ -248,10 +248,12 @@ beside D2's policies, so it has to follow any change to the write-role predicate
 PUBLIC, and `SavedReportsRepointTagTests` holds the grant check, including a caller with
 no owner or editor grant on the ledger, who is refused and changes nothing.
 
-*(Amended 2026-11-25, [ADR-0104](0104-reports-are-a-place-you-go.md) D3.)* There are two
+*(Amended 2026-11-25, [ADR-0104](0104-reports-are-a-place-you-go.md) D3.)* There are three
 writing definers now. A category merge repoints saved reports' category filters through
 `saved_reports_repoint_category` (migration 306), the tag repoint's twin with the same grant
-and same-ledger checks, and `RlsCatalogTests` lists both. `CategoryMergeSavedReportsTests`
+and same-ledger checks; a security merge adds `saved_reports_repoint_security` (migration 308,
+[ADR-0118](0118-investment-balance-and-loan-reports.md)), with the same checks; and
+`RlsCatalogTests` lists all three. `CategoryMergeSavedReportsTests`
 holds its checks as the tag repoint's tests hold theirs.
 
 ## Amendment, 2026-11-25 — a removed member's saved reports pass to an owner (ADR-0104)

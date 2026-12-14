@@ -14,8 +14,8 @@ const TAG_ID = '6f1c2a9e-0000-4000-8000-0000000000aa';
 const WORK_ID = '6f1c2a9e-0000-4000-8000-0000000000bb';
 const GONE_ID = '6f1c2a9e-0000-4000-8000-0000000000cc';
 const TAGS: TagDto[] = [
-    { id: TAG_ID, name: 'Trips', color: null, usageCount: 3, transactionCount: 3 },
-    { id: WORK_ID, name: 'Work', color: null, usageCount: 1, transactionCount: 1 },
+    { id: TAG_ID, name: 'Trips', color: null, version: 1, usageCount: 3, transactionCount: 3 },
+    { id: WORK_ID, name: 'Work', color: null, version: 1, usageCount: 1, transactionCount: 1 },
 ];
 
 const account = (id: string, name: string, over: Partial<AccountSummary> = {}): AccountSummary => ({

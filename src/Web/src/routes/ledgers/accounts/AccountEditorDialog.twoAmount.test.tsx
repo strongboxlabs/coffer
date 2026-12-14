@@ -28,12 +28,12 @@ const summary: AccountSummary = {
     id: ACCOUNT, ledgerId: LEDGER, parentId: null, name: 'Account A', accountType: 'bank',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
     feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false, institutionName: null,
+    isTradeCommission: false, institutionName: null, version: 1,
 };
 const detail: AccountDetail = {
     id: ACCOUNT, ledgerId: LEDGER, parentId: null, name: 'Account A', accountType: 'bank',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
-    institutionName: null, accountNumber: null, routingNumber: null,
+    version: 1, institutionName: null, accountNumber: null, routingNumber: null,
     accountUrl: null, notes: null, openingBalance: 0, openedOn: null, taxStatus: null, countsInNetWorth: true,
     loanTerms: null, managedReminder: null,
 };

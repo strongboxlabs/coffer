@@ -29,7 +29,7 @@ issues are prioritized over feature work.
 
 In scope:
 
-- The application code (`/api`, `/web`, `/sync`, `/importer`).
+- The application code (`src/Api`, `src/Web`, `src/Importer.Moneydance`, `src/Coffer.Domain.*`).
 - The database schema, migrations, and triggers.
 - The Docker Compose configuration and any deployment guidance in
   [docs/operations.md](docs/operations.md).

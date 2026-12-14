@@ -28,7 +28,7 @@ afterEach(() => {
 const LEDGER = 'ledger-1';
 
 const series = (id: string, payee: string): ReminderSummary => ({
-    id, payee, memo: null, amount: -10, rrule: 'FREQ=MONTHLY', startDate: '2026-01-01', endDate: null,
+    id, version: 1, payee, memo: null, amount: -10, rrule: 'FREQ=MONTHLY', startDate: '2026-01-01', endDate: null,
     nextDueDate: '2026-03-15', autoCommitDaysBefore: null, isActive: true, isLoanReminder: false,
     origin: 'manual', currencyCode: 'USD',
 });

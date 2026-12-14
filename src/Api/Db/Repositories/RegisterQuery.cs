@@ -10,6 +10,13 @@ using Coffer.Domain.Annotations;
 namespace Coffer.Api.Db.Repositories;
 
 /// <summary>
+/// An entry's place in a register's filtered, sorted list of entries.
+/// </summary>
+/// <param name="Rank">How many entries sort strictly before it.</param>
+/// <param name="Total">How many entries the filter keeps.</param>
+internal readonly record struct RegisterRank(int Rank, int Total);
+
+/// <summary>
 /// The register's filter and its keyset page of entries, in LINQ over
 /// <see cref="StoredNotesQuery.RegisterLegs"/>: every memo and tag a filter reads is the
 /// one <see cref="MemoTagRules"/> presented when it was stored, and every entry is keyed by
@@ -403,8 +410,37 @@ internal static class RegisterQuery
         return RunSortedAsync(db, page, sort, cancellationToken);
     }
 
+    /// <summary>
+    /// Where the entry <paramref name="entryKey"/> (whose header sequence is
+    /// <paramref name="seq"/>) sits among the entries <paramref name="filter"/> keeps in
+    /// <paramref name="sort"/>'s display order: how many sort strictly before it, and how
+    /// many there are in all. One statement over the same grouped entries the page reads, so
+    /// the two figures agree with the page and with each other. The entry's own sort value
+    /// is read over the legs the filter keeps, the legs its value on the page is read over.
+    /// </summary>
+    internal static Task<RegisterRank> RankAsync(
+        AppDbContext db,
+        Guid[] scope,
+        Guid ledgerId,
+        Guid entryKey,
+        long seq,
+        bool hidden,
+        RegisterFilter filter,
+        DateOnly today,
+        RegisterSort sort,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(sort);
+        var request = new RankRequest(Filtered(db, scope, ledgerId, hidden, filter, today), entryKey, seq, sort.Descending);
+        return DispatchAsync(db, request, sort, cancellationToken);
+    }
+
     private static Task<List<RegisterEntryKeyRow>> RunSortedAsync(
-        AppDbContext db, PageRequest page, RegisterSort sort, CancellationToken cancellationToken)
+        AppDbContext db, PageRequest page, RegisterSort sort, CancellationToken cancellationToken) =>
+        DispatchAsync(db, page, sort, cancellationToken);
+
+    private static Task<TResult> DispatchAsync<TResult>(
+        AppDbContext db, ISortRunner<TResult> page, RegisterSort sort, CancellationToken cancellationToken)
     {
         var shown = ShownAmount(db);
         return sort.Column switch
@@ -468,13 +504,66 @@ internal static class RegisterQuery
         public TSort SortValue { get; init; } = default!;
     }
 
+    /// <summary>A read of the grouped entries that needs the entry's sort value in some column's type.</summary>
+    private interface ISortRunner<TResult>
+    {
+        /// <param name="entrySort">An entry's sort value over its legs.</param>
+        /// <param name="cursorSort">The same value over one entry's legs, as a scalar subquery.</param>
+        Task<TResult> RunAsync<TSort>(
+            Expression<Func<IGrouping<Guid, RegisterLeg>, TSort>> entrySort,
+            Expression<Func<IQueryable<RegisterLeg>, TSort>> cursorSort,
+            CancellationToken cancellationToken);
+    }
+
+    private sealed record RankRequest(
+        IQueryable<RegisterLeg> Filtered, Guid Key, long Seq, bool DisplayDescending) : ISortRunner<RegisterRank>
+    {
+        public async Task<RegisterRank> RunAsync<TSort>(
+            Expression<Func<IGrouping<Guid, RegisterLeg>, TSort>> entrySort,
+            Expression<Func<IQueryable<RegisterLeg>, TSort>> cursorSort,
+            CancellationToken cancellationToken)
+        {
+            Expression<Func<IGrouping<Guid, RegisterLeg>, SortedEntry<TSort>>> entry = g => new SortedEntry<TSort>
+            {
+                EntryKey = g.Key,
+                PostedAt = g.Max(l => l.Row.PostedAt),
+                Seq = g.Max(l => l.Row.HeaderSeq),
+                SortValue = entrySort.Inline(g),
+            };
+            var entries = Filtered.GroupBy(l => l.EntryKey).Select(entry.Expand());
+
+            // The entry's legs, found by header or leg id first so the lookup stays on an
+            // index (see PageRequest.RunAsync), then by the entry key itself.
+            var key = Key;
+            var seq = Seq;
+            var named = Filtered.Where(l => l.Row.HeaderId == key)
+                .Concat(Filtered.Where(l => l.Row.Id == key && l.Row.HeaderId != key));
+            var exact = named.Where(l => l.EntryKey == key);
+            Expression<Func<SortedEntry<TSort>, int>> before = DisplayDescending
+                ? e => EF.Functions.GreaterThan(
+                    new ValueTuple<TSort, long, Guid>(e.SortValue, e.Seq, e.EntryKey),
+                    new ValueTuple<TSort, long, Guid>(cursorSort.Inline(exact), seq, key)) ? 1 : 0
+                : e => EF.Functions.LessThan(
+                    new ValueTuple<TSort, long, Guid>(e.SortValue, e.Seq, e.EntryKey),
+                    new ValueTuple<TSort, long, Guid>(cursorSort.Inline(exact), seq, key)) ? 1 : 0;
+
+            var counts = await entries
+                .Select(before.Expand())
+                .GroupBy(_ => 1)
+                .Select(g => new { Total = g.Count(), Rank = g.Sum() })
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            return counts.Count == 0 ? new RegisterRank(0, 0) : new RegisterRank(counts[0].Rank, counts[0].Total);
+        }
+    }
+
     private sealed record PageRequest(
         IQueryable<RegisterLeg> Filtered,
         IQueryable<RegisterLeg> Unfiltered,
         (Guid Key, long Seq)? Cursor,
         bool FetchDescending,
         bool Reverse,
-        int Limit)
+        int Limit) : ISortRunner<List<RegisterEntryKeyRow>>
     {
         /// <param name="entrySort">An entry's sort value over its legs.</param>
         /// <param name="cursorSort">The same value over the cursor entry's legs, as a scalar subquery.</param>

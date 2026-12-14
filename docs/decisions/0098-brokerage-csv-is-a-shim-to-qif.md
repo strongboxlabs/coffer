@@ -132,8 +132,8 @@ scale, never before it.
 
 For money the destination's scale is no longer a column's: it is the account currency's
 own minor units, 0, 2 or 3 places (ADR-0114 D15). `FidelityActivityToQif` emits cash
-amounts exactly. It formats them with `"0.####"` today, which rounds a finer cell before
-ingest; emitted exactly, the one rounding is at the ingest write, and the Review note
+amounts exactly. It formats them at the decimal's full scale, so
+the one rounding is at the ingest write, and the Review note
 shows the CSV cell's figure unrounded, in the row's stored sign (ADR-0114 D15) (settled
 by Claude, 2026-11-16). A cash amount the shim hands on is read by `QifFileProvider`
 under its rules ([ADR-0042](0042-qif-file-importer.md), amendment of this date), and one

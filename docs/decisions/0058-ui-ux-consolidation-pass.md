@@ -1,6 +1,6 @@
 # 0058 — UI/UX consolidation pass: shared overlay/state primitives, sidebar destinations, settings consolidation, register polish
 
-Status: Accepted; amended 2026-10-20 by [ADR-0106](0106-folders-replace-tabs.md) (the account filter tabs are gone)
+Status: Accepted; amended 2026-10-20 by [ADR-0106](0106-folders-replace-tabs.md) (the account filter tabs are gone); the Settings Dashboard tab was later removed by [ADR-0109](0109-overview-is-an-attention-first-home.md) (the Overview is customised in place)
 
 ## Context
 

@@ -190,7 +190,8 @@ public sealed class FeedConnectionsRepository
                    d.LastSeenAt,
                    binding == null ? (Guid?)null : binding.Id,
                    binding == null ? null : binding.Name,
-                   binding == null ? (DateTime?)null : binding.LastSimpleFinSyncAt))
+                   binding == null ? (DateTime?)null : binding.LastSimpleFinSyncAt,
+                   binding == null ? (long?)null : binding.Version))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 }

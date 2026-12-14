@@ -424,6 +424,77 @@ public sealed class BudgetTargetsTests : DatabaseTest
         Assert.True(await db.Accounts.Where(a => a.Id == source.Id).Select(a => a.IsActive).SingleAsync());
     }
 
+    /// <summary>
+    /// A merge whose source and destination cells for one month are in different currencies
+    /// adds nothing across currencies: the source is converted at the month's rate into the
+    /// destination's currency, rounded once at its places, and then added (ADR-0114 D12/D15).
+    /// The destination cell keeps its currency, a month only the source has arrives in the
+    /// source's own currency, and each cell the merge changes is bumped once (ADR-0126).
+    /// When the rate is missing the whole merge is refused and no cell or version changes.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task A_merge_across_currencies_converts_before_it_adds_and_bumps_each_cell_once(
+        Boundary.Position p)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var source = await ledger.AddCategoryAsync("Category A");
+        var dest = await ledger.AddCategoryAsync("Category B");
+        var feb = new DateOnly(2026, 2, 1);
+        await Repo().SetAsync(ledger.LedgerId, source.Id, Month, p.Proceeds);   // USD, collides
+        await Repo().SetAsync(ledger.LedgerId, source.Id, feb, p.Basis);        // USD, source only
+        await SetReportingCurrencyAsync(ledger, "EUR");
+        await Repo().SetAsync(ledger.LedgerId, dest.Id, Month, p.Basis);        // EUR
+
+        async Task<List<(Guid Category, DateOnly Month, decimal Amount, string Currency, long Version)>> CellsAsync()
+        {
+            await using var db = Db.NewDbContext();
+            var rows = await db.BudgetTargets.AsNoTracking().Where(t => t.LedgerId == ledger.LedgerId)
+                .OrderBy(t => t.TargetMonth).ThenBy(t => t.CurrencyCode).ToListAsync();
+            return rows.Select(t => (t.CategoryId, t.TargetMonth, t.Amount, t.CurrencyCode, t.Version)).ToList();
+        }
+        var before = await CellsAsync();
+        Assert.All(before, c => Assert.Equal(1L, c.Version));
+
+        // No rate: refused whole, nothing moves, no version changes.
+        var refused = await Accounts(ledger).MergeCategoryAsync(
+            ledger.LedgerId, source.Id, dest.Id, dryRun: false, stamp: new Coffer.Api.Db.EditStamp(Bumps: true));
+        Assert.Equal(AccountsRepository.MergeCategoryResult.RateUnavailable, refused.Result);
+        Assert.Equal(before, await CellsAsync());
+
+        await using (var writer = Db.NewAppDbContextAsUser(ledger.UserId))
+        {
+            writer.FxRates.Add(new Coffer.Api.Db.Entities.FxRateRow
+            {
+                Id = Guid.NewGuid(), LedgerId = ledger.LedgerId, FromCurrency = "USD", ToCurrency = "EUR",
+                RateDate = new DateOnly(2026, 3, 31), Rate = 0.9m, Source = Coffer.Api.Db.Entities.FxRateSource.Frankfurter,
+            });
+            writer.FxRates.Add(new Coffer.Api.Db.Entities.FxRateRow
+            {
+                Id = Guid.NewGuid(), LedgerId = ledger.LedgerId, FromCurrency = "USD", ToCurrency = "EUR",
+                RateDate = new DateOnly(2026, 2, 28), Rate = 0.9m, Source = Coffer.Api.Db.Entities.FxRateSource.Frankfurter,
+            });
+            writer.FxPairCoverage.Add(new Coffer.Api.Db.Entities.FxPairCoverageRow
+            {
+                LedgerId = ledger.LedgerId, FromCurrency = "USD", ToCurrency = "EUR",
+                FetchedThroughDate = new DateOnly(2026, 4, 30),
+            });
+            await writer.SaveChangesAsync();
+        }
+
+        var outcome = await Accounts(ledger).MergeCategoryAsync(
+            ledger.LedgerId, source.Id, dest.Id, dryRun: false, stamp: new Coffer.Api.Db.EditStamp(Bumps: true));
+        Assert.Equal(AccountsRepository.MergeCategoryResult.Ok, outcome.Result);
+
+        var after = await CellsAsync();
+        var expectedMarch = p.Basis + Coffer.Domain.Money.CurrencyMinorUnits.RoundAwayFromZero(p.Proceeds * 0.9m, "EUR");
+        // Never the raw sum of two figures in different currencies.
+        Assert.NotEqual(p.Basis + p.Proceeds, expectedMarch);
+        Assert.Equal(
+            [(dest.Id, feb, p.Basis, "USD", 2L), (dest.Id, Month, expectedMarch, "EUR", 2L)],
+            after);
+    }
+
     [Fact]
     public async Task A_merge_sums_targets_that_collide_on_the_same_month()
     {

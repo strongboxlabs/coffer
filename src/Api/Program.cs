@@ -693,6 +693,7 @@ builder.Services.AddScoped<OverviewRepository>();
 builder.Services.AddScoped<ExchangeRateLookup>();
 builder.Services.AddScoped<BudgetProgressRepository>();
 builder.Services.AddScoped<BudgetTargetsRepository>();
+builder.Services.AddScoped<Coffer.Api.Errors.IEntityConflictReader, Coffer.Api.Errors.BudgetTargetConflictReader>();
 builder.Services.AddScoped<MarketSeriesRepository>();
 builder.Services.AddScoped<ReportingRepository>();
 builder.Services.AddScoped<InvestmentReportingRepository>();
@@ -900,10 +901,14 @@ builder.Services.AddSingleton<ConsistencyRepairLock>();
 builder.Services.AddScoped<PayeesRepository>();
 builder.Services.AddScoped<TransactionsRepository>();
 builder.Services.AddScoped<TagsRepository>();
+builder.Services.AddScoped<Coffer.Api.Errors.IEntityConflictReader, Coffer.Api.Errors.AccountConflictReader>();
+builder.Services.AddScoped<Coffer.Api.Errors.IEntityConflictReader, Coffer.Api.Errors.CategoryConflictReader>();
+builder.Services.AddScoped<Coffer.Api.Errors.IEntityConflictReader, Coffer.Api.Errors.TagConflictReader>();
 builder.Services.AddScoped<InvestmentTransactionsRepository>();
 builder.Services.AddScoped<BulkTransactionsRepository>();
 builder.Services.AddSingleton<Coffer.Domain.Reminders.RecurrenceExpander>();
 builder.Services.AddScoped<RemindersRepository>();
+builder.Services.AddScoped<Coffer.Api.Errors.IEntityConflictReader, Coffer.Api.Errors.ReminderConflictReader>();
 // Mig 102 (balances) + mig 120 (posting counts): the two leg-derived
 // denormalizations. Triggers dropped; every writer calls this directly
 // (or is covered implicitly via LegDerivedRecomputeInterceptor).
@@ -916,6 +921,7 @@ builder.Services.AddScoped<LegDerivedRecomputeService>();
 builder.Services.AddScoped<HoldingsRecomputeService>();
 builder.Services.AddScoped<HoldingsRepository>();
 builder.Services.AddScoped<SecuritiesRepository>();
+builder.Services.AddScoped<Coffer.Api.Errors.IEntityConflictReader, Coffer.Api.Errors.SecurityConflictReader>();
 // ADR-0031 Phase 3a/c: orchestrator looks up provider → security
 // mappings on the brokerage branch; investment editor's save path
 // (Phase 3d) records new mappings.

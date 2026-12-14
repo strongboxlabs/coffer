@@ -15,6 +15,8 @@ import type { AccountSummary } from '@/lib/types';
  * wire contract the server answers with.
  */
 
+import { editorConflictFixture } from '@/routes/ledgers/register/shell/editorConflictFixture';
+
 const LEDGER_ID = '00000000-0000-0000-0000-000000000010';
 const BROKERAGE_ID = '00000000-0000-0000-0000-000000000200';
 const HOLDINGS_ID = '00000000-0000-0000-0000-000000000201';
@@ -34,7 +36,7 @@ function account(over: Partial<AccountSummary> & { id: string; name: string }): 
         feedConnectionId: null,
         needsReviewCount: 0,
         holdingsAccountId: null,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
         ...over,
     };
 }
@@ -149,7 +151,7 @@ function renderEditor() {
                 cols="1fr"
                 onCancel={() => {}}
                 mode={{
-                    kind: 'edit',
+                    kind: 'edit', conflict: editorConflictFixture,
                     headerId: HEADER_ID,
                     initialDraft: DRAFT,
                     needsReview: true,

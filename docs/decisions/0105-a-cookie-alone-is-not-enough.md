@@ -1,6 +1,6 @@
 # 0105 — A cookie alone is not enough, and disabling someone ends what they hold
 
-* Status: Accepted (amends 0013, 0063, 0083, 0092); amended 2026-10-19 (FU-087, FU-095)
+* Status: Accepted (amends 0013, 0063, 0083, 0092); amended 2026-10-19 (FU-087, FU-095); amended by [0107](0107-connections-are-what-people-hold.md) D4
 * Date: 2026-10-13
 * Related: open hardening items are tracked in the open-work backlog.
 
@@ -181,7 +181,8 @@ now lasts 90 days from the authorization that created it, however often the app
 refreshes (`OAuthGrants.MaxAge`). Past that, the token endpoint revokes the grant and
 refuses it with `invalid_grant`, and the next authorize asks for consent again. *Connected
 apps* lists the apps you signed in to beside your MCP tokens: whether each can make
-changes, when it connected and when it expires. **Disconnect** revokes the grant and
+changes, when it connected and when it expires. **Revoke** (renamed from Disconnect by
+[ADR-0107](0107-connections-are-what-people-hold.md) D4) ends the grant and
 every token under it. RFC 7009
 revocation is served at `/oauth/revoke`. New clients get the permission at registration,
 and clients registered before it are given it once at boot.

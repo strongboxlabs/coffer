@@ -52,6 +52,12 @@ public sealed class InKindLockCatalogTests : DatabaseTest
         [$"POST {Bank}/bulk-recon-status"] =
             "BulkTransactionsRepository.BulkSetReconStatusAsync: an explicit selection naming an original is refused, a select-all "
             + "leaves originals out; a correction's status is its account's to set",
+        [$"POST {Bank}/bulk-approve"] = $"BulkTransactionsRepository: {Selection}",
+        [$"POST {Bank}/bulk-set-payee"] = $"BulkTransactionsRepository.BulkEditAsync: {Selection}",
+        [$"POST {Bank}/bulk-set-memo"] = $"BulkTransactionsRepository.BulkEditAsync: {Selection}",
+        [$"POST {Bank}/bulk-set-date"] = $"BulkTransactionsRepository.BulkEditAsync: {Selection}",
+        [$"POST {Bank}/bulk-set-tags"] = $"BulkTransactionsRepository.BulkEditAsync: {Selection}",
+        [$"POST {Bank}/bulk-set-category"] = $"BulkTransactionsRepository.BulkEditAsync: {Selection}",
         [$"POST {Bank}/bulk-delete"] = $"BulkTransactionsRepository: {Selection}",
         [$"POST {Bank}/bulk-unhide"] = $"BulkTransactionsRepository: {Selection}",
         [$"POST {Bank}/bulk-move-account"] = $"BulkTransactionsRepository: {Selection}",

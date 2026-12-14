@@ -15,8 +15,8 @@ problems.
 
 | Layer | What it actually enforced |
 |---|---|
-| `POST /setup/{token}/begin` | non-empty + not taken. No pattern. |
-| `POST /invites/{token}/begin` | non-empty. No pattern. |
+| `POST /api/auth/setup/{token}/begin` | non-empty + not taken. No pattern. |
+| `POST /api/auth/invite/{token}/begin` | non-empty. No pattern. |
 | `users.username` | a unique index. No `CHECK`. |
 
 So any API client, and **every invited user**, could already register an email
@@ -49,7 +49,7 @@ accounts, and a login typed on another machine can miss the row.
 **Permissive charset, validated server-side. Case folded in the database.**
 
 1. **`UsernamePolicy` (`src/Api/Auth/`) is the single source of truth**, used by
-   both `/setup/begin` and `/invites/begin`. It normalises (trim + NFC) and then
+   both `/api/auth/setup/{token}/begin` and `/api/auth/invite/{token}/begin`. It normalises (trim + NFC) and then
    rejects only what harms a login identifier:
    - whitespace — invisible padding, and copy/paste variants that look identical
    - Unicode control/format characters (`\p{C}`) — U+202E RIGHT-TO-LEFT OVERRIDE
@@ -73,10 +73,10 @@ accounts, and a login typed on another machine can miss the row.
    the new collation, so no second index and no query changes.
 
 3. **The folding is culture-independent, by construction.** `locale = 'und'` is
-   "undetermined" — deliberately nobody's locale. This matters because per-user
-   language/culture selection is planned (see follow-ups): if a user's culture
-   drove folding, the same username would resolve differently depending on who
-   was signing in. Identity is global; culture is presentation.
+   "undetermined" — deliberately nobody's locale. This matters for any per-user
+   language/culture selection added later: if a user's culture drove folding, the
+   same username would resolve differently depending on who was signing in.
+   Identity is global; culture is presentation.
 
 4. **`aria-invalid` renders.** The `Input` primitive gained a danger border for
    it, fixing every form at once, and the setup and invite forms now state the

@@ -38,7 +38,8 @@ export function saveErrorWords(
  * other refusal shows the server's detail, as the bank editor's does.
  */
 export function investmentSaveErrorWords(err: unknown, transferSide: SecondAmountSide | null): string {
-    if (!(err instanceof ApiError)) return 'Save failed.';
+    // A refusal raised here, before any request (a merge whose survivor is gone), speaks for itself.
+    if (!(err instanceof ApiError)) return err instanceof Error && err.message !== '' ? err.message : 'Save failed.';
     const asked = secondAmountRefusal(err.code, [transferSide]);
     if (asked !== null) return asked;
     if (err.code === 'rate-unavailable' && err.rateUnavailableLegs.length > 0) {

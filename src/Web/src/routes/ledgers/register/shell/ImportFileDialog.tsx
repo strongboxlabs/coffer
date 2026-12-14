@@ -19,14 +19,17 @@ import type {
     OfxImportResponse,
     OfxPreviewAccount,
     OfxPreviewResponse,
+    OfxSecurityMapping,
     UndoImportResult,
 } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { CsvMappingStep, type CsvMappingChoice } from './CsvMappingStep';
+import { MatchSecuritiesStep } from './MatchSecuritiesStep';
+import { needsSecurityMatching, type SecurityChoices } from './securityMatching';
 import { BROKERAGES, brokerageFor, type Brokerage } from './brokerages';
 import { EMPTY_CSV_DRAFT, type CsvDraft } from './csvDraft';
-import { errorMessage } from '@/lib/errorMessage';
+import { errorMessage, problemsOf } from '@/lib/errorMessage';
 import { invalidateHomeReads } from '@/lib/registerInvalidation';
 
 /**
@@ -38,7 +41,10 @@ import { invalidateHomeReads } from '@/lib/registerInvalidation';
  *   `.qif`          → QIF provider (single-account; ADR-0042)
  *
  * Both providers return the same preview/import wire shape, so the
- * three-step flow (pick → confirm → result) is format-agnostic. QIF
+ * three-step flow (pick → confirm → result) is format-agnostic. An OFX
+ * investment block that references securities with no mapping yet adds a
+ * step between confirm and result, where each is matched to a security of
+ * the ledger (FU-023). QIF
  * always surfaces exactly one account, which the preview step
  * auto-picks; OFX may surface several for the user to choose among.
  *
@@ -90,6 +96,9 @@ export function ImportFileDialog({
         | { name: 'pick' }
         | { name: 'mapping' }
         | { name: 'preview'; preview: OfxPreviewResponse }
+        // OFX only, and only when the chosen account block references a security with no
+        // mapping yet (FU-023). Between the preview and the import.
+        | { name: 'securities'; preview: OfxPreviewResponse }
         | { name: 'result'; result: OfxImportResponse };
 
     const queryClient = useQueryClient();
@@ -107,6 +116,11 @@ export function ImportFileDialog({
     // every answer with it. Held in the step, Back from a bad preview would land on the
     // file picker with nothing kept, and no route back to the mapping that caused it.
     const [csvDraft, setCsvDraft] = useState<CsvDraft>(EMPTY_CSV_DRAFT);
+    // What the user changed in the securities step, by the file's security id: a ledger
+    // security, or null for "skip". Held here, not in the step, for the reason the
+    // wizard's answers above are: the step unmounts on Back. An absent key is untouched,
+    // so the step's suggestion still stands for it.
+    const [securityChoices, setSecurityChoices] = useState<SecurityChoices>({});
     // Preselected from what this account last imported with, so saying "this account is
     // at that brokerage" is a once-only act. A single supported brokerage is still SHOWN
     // rather than assumed: the list is also how someone learns what is supported.
@@ -142,12 +156,17 @@ export function ImportFileDialog({
                 ? importable[0]!.providerAccountId
                 : null;
             setSelectedProviderId(autoPick);
+            setSecurityChoices({});
             setStep({ name: 'preview', preview });
         },
     });
 
     const importMutation = useMutation({
-        mutationFn: (): Promise<OfxImportResponse> => {
+        // `mappings` are the securities step's choices, sent with the import so the server
+        // applies them before the run; empty for every format but OFX and for a file with
+        // nothing to match. Sent with each call: they are idempotent, and an import is one
+        // call per account block.
+        mutationFn: (mappings: OfxSecurityMapping[]): Promise<OfxImportResponse> => {
             if (file === null) throw new Error('No file selected.');
             if (selectedProviderId === null) {
                 throw new Error('Pick an account from the file.');
@@ -163,7 +182,7 @@ export function ImportFileDialog({
             }
             return isQif(file)
                 ? importQif(ledgerId, file, accountId, selectedProviderId)
-                : importOfx(ledgerId, file, accountId, selectedProviderId);
+                : importOfx(ledgerId, file, accountId, selectedProviderId, mappings);
         },
         onSuccess: (result) => {
             // The register page's `onImported` owns the row refresh — it calls
@@ -187,6 +206,7 @@ export function ImportFileDialog({
         setSelectedProviderId(null);
         setCsvMapping(null);
         setCsvDraft(EMPTY_CSV_DRAFT);
+        setSecurityChoices({});
         setStep({ name: 'pick' });
         clearAttempt();
         if (fileInputRef.current) fileInputRef.current.value = '';
@@ -240,6 +260,7 @@ export function ImportFileDialog({
         pick: 'Import statement file',
         mapping: 'Describe this file',
         preview: 'Confirm the import',
+        securities: 'Match securities',
         result: 'Import finished',
     };
 
@@ -324,6 +345,7 @@ export function ImportFileDialog({
                             ? errorMessage(previewMutation.error, 'Could not read the file.')
                             : null
                     }
+                    previewProblems={problemsOf(previewMutation.error)}
                     draft={csvDraft}
                     onDraftChange={setCsvDraft}
                     onChoose={chooseCsvMapping}
@@ -366,7 +388,36 @@ export function ImportFileDialog({
                         clearAttempt();
                     }}
                     onCancel={onClose}
-                    onImport={() => importMutation.mutate()}
+                    matchSecurities={file !== null && !isQif(file) && !isDelimited(file)
+                        && needsSecurityMatching(selectedBlock(step.preview, selectedProviderId)?.securities)}
+                    onNext={() => {
+                        importMutation.reset();
+                        setStep({ name: 'securities', preview: step.preview });
+                    }}
+                    onImport={() => importMutation.mutate([])}
+                />
+            ) : null}
+
+            {step.name === 'securities' ? (
+                <MatchSecuritiesStep
+                    ledgerId={ledgerId}
+                    securities={selectedBlock(step.preview, selectedProviderId)?.securities ?? []}
+                    transactionCount={selectedBlock(step.preview, selectedProviderId)?.transactionCount ?? 0}
+                    choices={securityChoices}
+                    onChoose={(providerSecurityId, securityId) =>
+                        setSecurityChoices((prev) => ({ ...prev, [providerSecurityId]: securityId }))}
+                    importing={importMutation.isPending}
+                    importError={
+                        importMutation.isError
+                            ? errorMessage(importMutation.error, 'Upload failed.')
+                            : null
+                    }
+                    onBack={() => {
+                        setStep({ name: 'preview', preview: step.preview });
+                        clearAttempt();
+                    }}
+                    onCancel={onClose}
+                    onImport={(mappings) => importMutation.mutate(mappings)}
                 />
             ) : null}
 
@@ -398,6 +449,14 @@ function isQif(file: File): boolean {
  */
 function isDelimited(file: File): boolean {
     return /\.(csv|tsv|txt)$/i.test(file.name);
+}
+
+/** The account block the user picked in the preview, if any. */
+function selectedBlock(
+    preview: OfxPreviewResponse,
+    providerAccountId: string | null,
+): OfxPreviewAccount | undefined {
+    return preview.accounts.find((a) => a.providerAccountId === providerAccountId);
 }
 
 /** All discovered account types are importable end-to-end. */
@@ -546,7 +605,7 @@ function PickStep({
 
 function PreviewStep({
     preview, accountName, selectedProviderId, onSelect,
-    importing, importError, onBack, onCancel, onImport,
+    importing, importError, onBack, onCancel, onImport, matchSecurities, onNext,
 }: {
     preview: OfxPreviewResponse;
     accountName: string;
@@ -557,6 +616,10 @@ function PreviewStep({
     onBack: () => void;
     onCancel: () => void;
     onImport: () => void;
+    /** The chosen block references securities still to match: the primary button
+     *  goes to the securities step instead of importing. */
+    matchSecurities: boolean;
+    onNext: () => void;
 }) {
     const selected = preview.accounts.find(
         (a) => a.providerAccountId === selectedProviderId,
@@ -677,16 +740,18 @@ function PreviewStep({
                     type="button"
                     variant="primary"
                     size="sm"
-                    onClick={onImport}
+                    onClick={matchSecurities ? onNext : onImport}
                     disabled={selectedProviderId === null}
                     pending={importing}
                     pendingLabel="Importing…"
                 >
-                    {selected !== undefined
-                        ? `Import ${selected.transactionCount} txn${
-                            selected.transactionCount === 1 ? '' : 's'
-                        } →`
-                        : 'Import →'}
+                    {matchSecurities
+                        ? 'Next: match securities →'
+                        : selected !== undefined
+                            ? `Import ${selected.transactionCount} txn${
+                                selected.transactionCount === 1 ? '' : 's'
+                            } →`
+                            : 'Import →'}
                 </Button>
             </footer>
         </>

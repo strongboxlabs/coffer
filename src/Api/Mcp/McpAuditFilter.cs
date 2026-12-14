@@ -122,6 +122,60 @@ public static class McpAuditFilter
                     toolName, ElapsedMs(), locked.HeaderId);
                 return refused;
             }
+            catch (Exception ex) when (TransactionVersionConflictExceptionHandler.ConflictIn(ex) is { } conflict)
+            {
+                // A write that named a transaction version another write has moved on
+                // (ADR-0125): nothing was written; the HTTP surface answers it as a 409. The
+                // text carries the current version so the caller can read the row again and
+                // retry with it.
+                var refused = Refusal(
+                    $"{BusinessError.Codes.TransactionVersionConflict}: {conflict.Message} "
+                    + $"(transaction {conflict.HeaderId}, current version {conflict.CurrentVersion})");
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                logger?.LogWarning("MCP tool {Tool} refused after {ElapsedMs}ms: transaction {HeaderId} is at version {Version}",
+                    toolName, ElapsedMs(), conflict.HeaderId, conflict.CurrentVersion);
+                return refused;
+            }
+            catch (Exception ex) when (TransactionVersionConflictExceptionHandler.BulkConflictIn(ex) is { } bulkConflict)
+            {
+                var refused = Refusal(
+                    $"{BusinessError.Codes.BulkVersionConflict}: {bulkConflict.Message} "
+                    + $"({bulkConflict.StaleCount} stale: {string.Join(", ", bulkConflict.StaleHeaderIds)})");
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                logger?.LogWarning("MCP tool {Tool} refused after {ElapsedMs}ms: {Stale} stale transaction versions",
+                    toolName, ElapsedMs(), bulkConflict.StaleCount);
+                return refused;
+            }
+            catch (Exception ex) when (EntityVersionConflictExceptionHandler.ConflictIn(ex) is { } entityConflict)
+            {
+                // A write that named an account, category, security, reminder, tag or budget
+                // cell version another write has moved on (ADR-0126): nothing was written; the
+                // HTTP surface answers it as a 409. The text carries the current version so the
+                // caller can read the row again and retry with it.
+                var refused = Refusal(
+                    $"{entityConflict.Entity.ConflictCode()}: {entityConflict.Message} "
+                    + $"({entityConflict.Entity.Noun()} {entityConflict.EntityId}"
+                    + $"{(entityConflict.Month is { } cellMonth ? $" {cellMonth:yyyy-MM}" : "")}, "
+                    + $"current version {entityConflict.CurrentVersion})");
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                logger?.LogWarning("MCP tool {Tool} refused after {ElapsedMs}ms: {Entity} {EntityId} is at version {Version}",
+                    toolName, ElapsedMs(), entityConflict.Entity.Wire(), entityConflict.EntityId, entityConflict.CurrentVersion);
+                return refused;
+            }
+            catch (Exception ex) when (EntityVersionConflictExceptionHandler.BulkConflictIn(ex) is { } bulkEntityConflict)
+            {
+                var refused = Refusal(
+                    $"{BusinessError.Codes.BulkVersionConflict}: {bulkEntityConflict.Message} "
+                    + $"({bulkEntityConflict.StaleCount} stale: {string.Join(", ", bulkEntityConflict.StaleKeys)})");
+                await FinalizeSafeAsync(services, logger, auditId, InvocationStatus.Error, Summarize(refused, logger))
+                    .ConfigureAwait(false);
+                logger?.LogWarning("MCP tool {Tool} refused after {ElapsedMs}ms: {Stale} stale {Entity} versions",
+                    toolName, ElapsedMs(), bulkEntityConflict.StaleCount, bulkEntityConflict.Entity.Wire());
+                return refused;
+            }
             catch (Exception ex) when (LaterTransferRateUnavailableExceptionHandler.RefusalIn(ex) is { } rate)
             {
                 // A later transfer of shares the write had to re-plan needs an exchange rate

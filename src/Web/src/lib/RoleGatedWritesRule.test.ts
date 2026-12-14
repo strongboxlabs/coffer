@@ -79,6 +79,7 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     ['routes/ledgers/bank-edit/save.ts', { kind: 'opener', reason: 'The bank editor\'s save, called only by editors that gated surfaces open.' }],
     ['routes/ledgers/register/shell/brokerages.ts', { kind: 'opener', reason: 'A brokerage file import, run only from the gated import dialog.' }],
     ['routes/ledgers/register/shell/useRegisterBulkRecovery.ts', { kind: 'opener', reason: 'The registers\' bulk actions, which they offer owners and editors only.' }],
+    ['routes/ledgers/register/shell/useRegisterBulkEdit.ts', { kind: 'opener', reason: 'The registers\' bulk edits, which they offer owners and editors only.' }],
     ['routes/ledgers/register/shell/useRegisterController.ts', { kind: 'opener', reason: 'The registers\' controller; its writes run from controls the registers gate.' }],
     ['routes/ledgers/structure/useSetActive.ts', { kind: 'opener', reason: 'Closing or reopening an account, from the gated Structure and Settings surfaces.' }],
     ['routes/ledgers/components/AddSecurityDialog.tsx', { kind: 'opener', reason: 'Opened from the securities catalog\'s Add security and the investment editor, both gated.' }],

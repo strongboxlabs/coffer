@@ -33,7 +33,42 @@ public sealed record FileIngestAccountDto(
     string? Currency,
     /// <summary>Count of supported transactions parsed for this
     /// account block — previews the import size to the user.</summary>
-    int TransactionCount);
+    int TransactionCount,
+    /// <summary>The securities this block's transactions reference (OFX
+    /// investment blocks); an empty or absent list for every other block.</summary>
+    IReadOnlyList<FileIngestSecurityDto>? Securities = null);
+
+/// <summary>
+/// One security an account block's transactions reference, as the preview
+/// reports it so the import dialog can ask for its mapping up front (FU-023).
+/// </summary>
+/// <param name="ProviderSecurityId">The provider's id for it exactly as the import
+/// will store it on each row, which is the key a mapping is recorded under. Echo it
+/// back unchanged in <see cref="FileIngestSecurityMappingDto.ProviderSecurityId"/>.</param>
+/// <param name="Name">The file's name for it, when the file lists one.</param>
+/// <param name="Ticker">The ticker the file lists for it; null when it lists none.</param>
+/// <param name="Cusip">Its CUSIP, when the file identifies it by one.</param>
+/// <param name="IdType">The id type the file references it by, as written.</param>
+/// <param name="TransactionCount">Transactions of this block that reference it.</param>
+/// <param name="MappedSecurityId">The ledger security an existing mapping already
+/// resolves it to; null when none does.</param>
+public sealed record FileIngestSecurityDto(
+    string ProviderSecurityId,
+    string? Name,
+    string? Ticker,
+    string? Cusip,
+    string? IdType,
+    int TransactionCount,
+    Guid? MappedSecurityId);
+
+/// <summary>
+/// One mapping the import dialog sends with an import: the file's security id →
+/// a security of the ledger. Carried as a JSON list in the optional
+/// <c>securityMappings</c> multipart field.
+/// </summary>
+public sealed record FileIngestSecurityMappingDto(
+    string ProviderSecurityId,
+    Guid SecurityId);
 
 /// <summary>One partial-failure entry surfaced during preview or
 /// import (e.g. an unsupported investment transaction type that was

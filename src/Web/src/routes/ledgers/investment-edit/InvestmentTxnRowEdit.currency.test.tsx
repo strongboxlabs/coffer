@@ -16,6 +16,8 @@ import type { AccountSummary } from '@/lib/types';
  * figure: a placeholder for the amount, no merge candidates. Mocked at `fetch`.
  */
 
+import { editorConflictFixture } from '@/routes/ledgers/register/shell/editorConflictFixture';
+
 const LEDGER_ID = '00000000-0000-0000-0000-000000000010';
 const BROKERAGE_ID = '00000000-0000-0000-0000-000000000200';
 const CHECKING_ID = '00000000-0000-0000-0000-000000000101';
@@ -25,7 +27,7 @@ const HEADER_ID = '00000000-0000-0000-0000-000000000aaa';
 const ACCOUNTS: AccountSummary[] = [{
     id: CHECKING_ID, name: 'Account A', ledgerId: LEDGER_ID, parentId: null, accountType: 'bank',
     categoryKind: null, currencyCode: 'EUR', isActive: true, isSystem: false, feedConnectionId: null,
-    needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
 }];
 
 /** A feed row with no action picked yet: the editor shows its amount read-only. */
@@ -71,7 +73,7 @@ function editor(currency: string | undefined) {
             isTradeCommission={false}
             cols="1fr"
             onCancel={() => {}}
-            mode={{ kind: 'edit', headerId: HEADER_ID, initialDraft: DRAFT, needsReview: true, onSaved: vi.fn() }}
+            mode={{ kind: 'edit', conflict: editorConflictFixture, headerId: HEADER_ID, initialDraft: DRAFT, needsReview: true, onSaved: vi.fn() }}
         />
     );
 }
@@ -135,7 +137,7 @@ describe('the investment editor\'s inputs at the brokerage currency\'s places', 
                     isTradeCommission={false}
                     cols="1fr"
                     onCancel={() => {}}
-                    mode={{ kind: 'edit', headerId: HEADER_ID, initialDraft: draft, needsReview: false, onSaved: vi.fn() }}
+                    mode={{ kind: 'edit', conflict: editorConflictFixture, headerId: HEADER_ID, initialDraft: draft, needsReview: false, onSaved: vi.fn() }}
                 />
             </QueryClientProvider>,
         );

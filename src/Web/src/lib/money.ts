@@ -51,7 +51,8 @@
 
 import { minorUnits } from './minorUnits';
 import {
-    divide, fromNumber, fromString, mul, placesOf as decimalPlaces, roundAwayFromZero, toNumber, toPlainString,
+    add, divide, fromNumber, fromString, mul, placesOf as decimalPlaces, roundAwayFromZero, toNumber,
+    toPlainString, ZERO,
     type Decimal,
 } from './decimal';
 
@@ -430,6 +431,19 @@ export function productAtMinorUnits(a: number, b: number, currency: string | nul
 export function quotientAtPlaces(a: number, b: number, places: number): number | null {
     if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return null;
     return finiteOrNull(toNumber(divide(fromNumber(a), fromNumber(b), places)));
+}
+
+/**
+ * The exact sum of `values`, skipping any that is not finite. A running total of doubles
+ * lands a hair off the figure the decimals add to (0.1 + 0.2), and that hair prints as a
+ * minor unit off where the total is near half of one; this adds the decimals each number
+ * names (lib/decimal), so the total is the one the server's `decimal` holds. Not rounded:
+ * the caller rounds once, at the currency's places, where the figure prints.
+ */
+export function sumAmounts(values: Iterable<number>): number {
+    let total = ZERO;
+    for (const v of values) if (Number.isFinite(v)) total = add(total, fromNumber(v));
+    return toNumber(total);
 }
 
 /** A money input's `step`: one minor unit of the currency, or any step while it is null. */

@@ -35,7 +35,7 @@ const SURVIVOR = '00000000-0000-0000-0000-000000000e02';
 const base = {
     ledgerId: LEDGER, parentId: null, categoryKind: null, currencyCode: 'USD', isActive: true,
     isSystem: false, feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -57,7 +57,7 @@ const rowBase = {
     createdAt: '2026-03-10T00:00:00.000Z', onlineMatchFitid: null, onlineMatchFiId: null,
     needsReview: true, providerRawPayload: null, headerAccountNetAmount: null, providerKey: 'simplefin',
     isMergeWinner: false, importSource: null, derivedAction: null, accountPostingsOnHeader: 1,
-    headerTotalPostings: 2,
+    headerTotalPostings: 2, version: 1,
 };
 
 const bankRow = (over: Partial<BankRow> = {}): BankRow => ({ ...rowBase, kind: 'bank', accountId: CHECKING, ...over });
@@ -79,7 +79,7 @@ const page = (...entries: RegisterEntry[]) => ({ entries, cursorForOlder: null, 
 const bankItem = (entry: RegisterEntry, currencyCode = 'USD'): ReviewDialogItem => ({ accountId: CHECKING, currencyCode, entry });
 
 const CANDIDATE = {
-    headerId: SURVIVOR, payee: 'Payee Two', postedAt: '2026-03-09T00:00:00.000Z',
+    headerId: SURVIVOR, version: 4, payee: 'Payee Two', postedAt: '2026-03-09T00:00:00.000Z',
     postings: [{ counterpartyAccountId: CATEGORY, counterpartyAccountName: 'Category A' }],
     origin: 'manual',
 };
@@ -161,7 +161,7 @@ function renderDialog(item: ReviewDialogItem, prime?: (queryClient: QueryClient)
         </QueryClientProvider>,
     );
     const keys = () => invalidateSpy.mock.calls.map((c) => c[0]?.queryKey);
-    return { onClose, keys };
+    return { onClose, keys, queryClient };
 }
 
 const writes = () => stub.calls.filter((c) => c.method !== 'GET');
@@ -201,6 +201,22 @@ describe('ReviewDialog: a bank row awaiting review', () => {
         expect(stub.unrouted).toEqual([]);
     });
 
+    it('Accept names the version of the row the editor was seeded from, not one a later read of it brought in', async () => {
+        serveBank([txnEntry(bankRow())]);
+        const { queryClient } = renderDialog(bankItem(txnEntry(bankRow())));
+        const accept = await screen.findByRole('button', { name: 'Accept' });
+
+        // Someone else saves the row; the entry is read again while the dialog is open.
+        stub.on('GET', REGISTER_PAGE, page(txnEntry(bankRow({ version: 5 }))));
+        const reads = stub.callsTo('GET', REGISTER_PAGE).length;
+        await queryClient.invalidateQueries({ queryKey: ['home', LEDGER, 'review-entry'] });
+        await waitFor(() => expect(stub.callsTo('GET', REGISTER_PAGE).length).toBeGreaterThan(reads));
+        await userEvent.click(accept);
+
+        await waitFor(() => expect(stub.callsTo('PATCH', BANK_PATCH)).toHaveLength(1));
+        expect((stub.callsTo('PATCH', BANK_PATCH)[0]!.body as { version: number }).version).toBe(1);
+    });
+
     it('a picked candidate folds the row into it, with no PATCH', async () => {
         serveBank([txnEntry(bankRow())], [CANDIDATE]);
         const { onClose } = renderDialog(bankItem(txnEntry(bankRow())));
@@ -212,7 +228,7 @@ describe('ReviewDialog: a bank row awaiting review', () => {
         const merges = stub.callsTo('POST', BANK_MERGE);
         expect(merges).toHaveLength(1);
         expect(merges[0]!.path).toBe(`/api/ledgers/${LEDGER}/transactions/${HEADER}/merge`);
-        expect(merges[0]!.body).toEqual({ fromHeaderId: SURVIVOR });
+        expect(merges[0]!.body).toEqual({ fromHeaderId: SURVIVOR, fromVersion: 4, version: 1 });
         expect(stub.callsTo('PATCH', BANK_PATCH)).toEqual([]);
         expect(stub.unrouted).toEqual([]);
     });
@@ -559,7 +575,7 @@ describe('ReviewDialog: an investment row awaiting review', () => {
     it('a picked candidate folds the row into it, with no PATCH', async () => {
         const row = invRow();
         serveInvestment(row, [{
-            headerId: SURVIVOR, postedAt: '2026-03-09T00:00:00Z', dayDelta: -1, action: 'misc',
+            headerId: SURVIVOR, version: 4, postedAt: '2026-03-09T00:00:00Z', dayDelta: -1, action: 'misc',
             derivedAction: 'misc', payee: 'Payee Two', securityTicker: null, shares: null,
             unitPrice: null, amount: -12.75, counterpartyAccountId: null, counterpartyAccountName: null,
             origin: 'manual',
@@ -573,6 +589,7 @@ describe('ReviewDialog: an investment row awaiting review', () => {
         const merges = stub.callsTo('POST', INV_MERGE);
         expect(merges).toHaveLength(1);
         expect(merges[0]!.path).toBe(`/api/ledgers/${LEDGER}/investment-transactions/${HEADER}/merge`);
+        expect(merges[0]!.body).toEqual({ fromHeaderId: SURVIVOR, fromVersion: 4, version: 1 });
         expect(stub.callsTo('PATCH', INV_PATCH)).toEqual([]);
         expect(stub.unrouted).toEqual([]);
     });

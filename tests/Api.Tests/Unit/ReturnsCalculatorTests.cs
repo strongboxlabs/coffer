@@ -205,10 +205,19 @@ public sealed class ReturnsCalculatorTests
             Assert.True(result.CoveredYears > 0.0, "a solved TWR must cover some time");
             Assert.NotNull(result.CoveredFrom);
             Assert.NotNull(result.CoveredTo);
+            // The cumulative figure and the annualized rate are one chain read two
+            // ways, so the rate must round-trip from the cumulative over the span.
+            Assert.NotNull(result.Cumulative);
+            var rate = result.Rate!.Value;
+            var roundTrip = Math.Pow(1.0 + result.Cumulative!.Value, 1.0 / result.CoveredYears) - 1.0;
+            Assert.True(
+                Math.Abs(rate - roundTrip) <= 1e-12 * Math.Max(1.0, Math.Abs(rate)),
+                $"rate {rate} does not round-trip from the cumulative ({roundTrip})");
         }
         else
         {
             Assert.Null(result.Rate);
+            Assert.Null(result.Cumulative);
         }
     }
 
@@ -226,6 +235,8 @@ public sealed class ReturnsCalculatorTests
         AssertTwrSelfConsistent(result);
         Assert.Equal(ReturnsCalculator.TwrOutcome.Solved, result.Outcome);
         Assert.Equal(0.10, result.Rate!.Value, 3);
+        // A whole year, so the cumulative figure and the annualized one coincide.
+        Assert.Equal(0.10, result.Cumulative!.Value, 9);
         // Invested the whole window, so the covered span IS the window.
         Assert.Equal(1.0, result.CoveredYears, 3);
         Assert.Equal(Y0, result.CoveredFrom);
@@ -246,6 +257,7 @@ public sealed class ReturnsCalculatorTests
         });
         AssertTwrSelfConsistent(result);
         Assert.Equal(0.21, result.Rate!.Value, 2);
+        Assert.Equal(0.21, result.Cumulative!.Value, 9);
         Assert.Equal(1.0, result.CoveredYears, 3);
     }
 
@@ -273,6 +285,8 @@ public sealed class ReturnsCalculatorTests
         // 10% over 183 days, annualized — NOT 10% over the full year.
         Assert.Equal(Math.Pow(1.1, 365.0 / 183.0) - 1.0, result.Rate!.Value, 6);
         Assert.Equal(183.0 / 365.0, result.CoveredYears, 6);
+        // The cumulative figure is the plain 10% over those 183 days, not annualized.
+        Assert.Equal(0.10, result.Cumulative!.Value, 9);
         Assert.Equal(Mid, result.CoveredFrom);
     }
 
@@ -291,6 +305,7 @@ public sealed class ReturnsCalculatorTests
         AssertTwrSelfConsistent(result);
         Assert.Equal(Math.Pow(1.1, 365.0 / 182.0) - 1.0, result.Rate!.Value, 6);
         Assert.Equal(182.0 / 365.0, result.CoveredYears, 6);
+        Assert.Equal(0.10, result.Cumulative!.Value, 9);
         Assert.Equal(Y0, result.CoveredFrom);
         Assert.Equal(Mid, result.CoveredTo);
     }
@@ -315,6 +330,8 @@ public sealed class ReturnsCalculatorTests
         var investedDays = 365.0 + 183.0;
         Assert.Equal(Math.Pow(1.21, 365.0 / investedDays) - 1.0, result.Rate!.Value, 6);
         Assert.Equal(investedDays / 365.0, result.CoveredYears, 6);
+        // Both years' factors chained, over the invested time only.
+        Assert.Equal(0.21, result.Cumulative!.Value, 9);
     }
 
     [Fact]
@@ -358,6 +375,40 @@ public sealed class ReturnsCalculatorTests
         Assert.Equal(Math.Pow(1.1, 365.0 / 90.0) - 1.0, result.Rate!.Value, 6);
         Assert.True(result.Rate!.Value > 0.46 && result.Rate!.Value < 0.48);
         Assert.Equal(90.0 / 365.0, result.CoveredYears, 6);
+        // Annualizing magnifies; the cumulative figure is the real 10%.
+        Assert.Equal(0.10, result.Cumulative!.Value, 9);
+    }
+
+    [Fact]
+    public void Twr_a_one_day_window_reports_its_real_cumulative_figure()
+    {
+        // No minimum window: nothing is extrapolated into the cumulative figure, so a
+        // single day's 1% is 1%, while the annualized rate it implies is enormous.
+        var result = ReturnsCalculator.Twr(new[]
+        {
+            new ReturnsCalculator.Boundary(Y0, 1000m, 0m),
+            new ReturnsCalculator.Boundary(Y0.AddDays(1), 1010m, 0m),
+        });
+        AssertTwrSelfConsistent(result);
+        Assert.Equal(ReturnsCalculator.TwrOutcome.Solved, result.Outcome);
+        Assert.Equal(0.01, result.Cumulative!.Value, 9);
+        Assert.Equal(Math.Pow(1.01, 365.0) - 1.0, result.Rate!.Value, 6);
+        Assert.Equal(1.0 / 365.0, result.CoveredYears, 9);
+    }
+
+    [Fact]
+    public void Twr_a_negative_cumulative_round_trips_to_the_annualized_rate()
+    {
+        // A 20% loss over half a year: the cumulative is -0.2, the annualized rate is
+        // steeper, and the one is exactly the other over the covered span.
+        var result = ReturnsCalculator.Twr(new[]
+        {
+            new ReturnsCalculator.Boundary(Y0, 1000m, 0m),
+            new ReturnsCalculator.Boundary(Mid, 800m, 0m),
+        });
+        AssertTwrSelfConsistent(result);
+        Assert.Equal(-0.2, result.Cumulative!.Value, 9);
+        Assert.True(result.Rate!.Value < result.Cumulative!.Value);
     }
 
     // ---- The cases that must still refuse -------------------------------------
@@ -393,6 +444,8 @@ public sealed class ReturnsCalculatorTests
         AssertTwrSelfConsistent(result);
         Assert.Equal(ReturnsCalculator.TwrOutcome.Solved, result.Outcome);
         Assert.Equal(-1.0, result.Rate!.Value, 6);
+        // A cumulative of exactly zero is a real total loss, not a null.
+        Assert.Equal(-1.0, result.Cumulative!.Value, 12);
         Assert.Equal(1.0, result.CoveredYears, 3);
     }
 
@@ -411,6 +464,7 @@ public sealed class ReturnsCalculatorTests
         AssertTwrSelfConsistent(result);
         Assert.Equal(ReturnsCalculator.TwrOutcome.NegativeCumulativeGrowth, result.Outcome);
         Assert.Null(result.Rate);
+        Assert.Null(result.Cumulative);
     }
 
     [Fact]

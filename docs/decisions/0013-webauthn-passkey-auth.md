@@ -112,7 +112,7 @@ Local password (single hashed credential) satisfies (1) and (4) but is weak on
   - `POST /api/auth/recovery-codes/regenerate` — issue a new set; invalidate
     the old.
   - `POST /api/auth/logout` — invalidate the current session.
-  - `POST /api/auth/sessions/revoke-all` — invalidate every session.
+  - `POST /api/auth/sessions/sign-out-others` — signs out every session except the current one.
 
 ### Update (2026-06-24): recovery + passkey management shipped
 
@@ -143,7 +143,8 @@ passkey is a hard requirement, not a nicety.
 
 Authentication is enforced from Phase 3 onward in **all environments**. For
 local development a `Development`-only auth handler bypass is gated by
-`DEV_AUTH=1` and a `Development` `ASPNETCORE_ENVIRONMENT`. Both must be
+a `Development` environment, `Api:DevAuth=true`, and a build compiled with
+`COFFER_DEV_AUTH` (never a Release build or image; FU-089). All three must be
 present; the production build path always validates real WebAuthn assertions.
 This is a recognized .NET pattern, not a "skip auth" code path.
 

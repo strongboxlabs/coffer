@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { LedgerInvestmentAction } from '@/lib/types';
+import { isDividendAction, type DraftDefaults } from '../accountDefaults';
 import { type InvestmentTxnDraft, validate, type ValidationErrors } from '../validation';
 
 /**
@@ -81,7 +82,16 @@ export function useInvestmentTxnDraft(args: {
      * hook re-initialises whenever this changes.
      */
     initial?: InvestmentTxnDraft;
+    /**
+     * The account's default dividend and fee categories (FU-055), for a NEW
+     * transaction only: pass null on an edit. Picking a dividend action fills an empty
+     * Category, and typing a fee amount fills an empty fee category; a value already
+     * chosen is never replaced, and one cleared stays cleared (the fill happens at
+     * the pick or the first fee figure, not on every render).
+     */
+    defaults?: DraftDefaults | null;
 }): InvestmentTxnDraftHook {
+    const defaults = args.defaults ?? null;
     const initial = useMemo(
         () => args.initial ?? makeInitial(args.brokerageAccountId),
         [args.initial, args.brokerageAccountId],
@@ -113,15 +123,21 @@ export function useInvestmentTxnDraft(args: {
             const brokerage = v === 'transfer_shares'
                 ? initial.brokerageAccountId ?? args.brokerageAccountId
                 : args.brokerageAccountId;
-            if (brokerage === prev.brokerageAccountId) return { ...prev, action: v };
+            // A dividend picked with no category chosen starts on the account's default.
+            const withDefault = (next: InvestmentTxnDraft): InvestmentTxnDraft =>
+                defaults?.dividendCategoryId != null
+                && isDividendAction(v) && next.categoryAccountId === null
+                    ? { ...next, categoryAccountId: defaults.dividendCategoryId }
+                    : next;
+            if (brokerage === prev.brokerageAccountId) return withDefault({ ...prev, action: v });
             if (prev.transferAccountId !== brokerage) {
-                return { ...prev, action: v, brokerageAccountId: brokerage };
+                return withDefault({ ...prev, action: v, brokerageAccountId: brokerage });
             }
             const { transferAmount: _a, transferAmountFixed: _f, ...rest } = prev;
-            return {
+            return withDefault({
                 ...rest, action: v, brokerageAccountId: brokerage,
                 transferAccountId: prev.brokerageAccountId,
-            };
+            });
         }),
         setPostedAt:           (v) => update('postedAt', v),
         setTransactedAt:       (v) => update('transactedAt', v),
@@ -142,7 +158,16 @@ export function useInvestmentTxnDraft(args: {
             ...prev, transferAmount: v, transferAmountFixed: fixed,
         })),
         setFeeAccountId:       (v) => update('feeAccountId', v),
-        setFeeAmount:          (v) => update('feeAmount', v),
+        // The first fee figure typed starts an empty fee category on the account's
+        // default: a fee needs both, so it fills when the fee exists, not before.
+        setFeeAmount:          (v) => setDraft((prev) => ({
+            ...prev,
+            feeAmount: v,
+            ...(defaults?.feeCategoryId != null
+                && (prev.feeAmount ?? 0) <= 0 && (v ?? 0) > 0 && prev.feeAccountId === null
+                ? { feeAccountId: defaults.feeCategoryId }
+                : {}),
+        })),
         setTags:               (v) => update('tags', v),
         reset:                 () => setDraft(initial),
     };

@@ -17,7 +17,7 @@ const TAG_ID = '00000000-0000-0000-0000-0000000000a1';
 const WHERE = { path: '/ledgers/$ledgerId/tags/$tagId', location: `/ledgers/${LEDGER_ID}/tags/${TAG_ID}` };
 
 function tag(over: Partial<TagDto> = {}): TagDto {
-    return { id: TAG_ID, name: 'Trip', color: '#3366cc', usageCount: 3, transactionCount: 3, ...over };
+    return { id: TAG_ID, name: 'Trip', color: '#3366cc', version: 1, usageCount: 3, transactionCount: 3, ...over };
 }
 
 function line(over: Partial<TagTransactionLine> = {}): TagTransactionLine {
@@ -287,7 +287,7 @@ describe('TaggedTransactionsPage', () => {
         const merge = await screen.findByRole('dialog');
         await userEvent.click(within(merge).getByRole('button', { name: /^merge$/i }));
 
-        await waitFor(() => expect(mergeTag).toHaveBeenCalledWith(LEDGER_ID, TAG_ID, { intoTagId: 'other-tag' }));
+        await waitFor(() => expect(mergeTag).toHaveBeenCalledWith(LEDGER_ID, TAG_ID, { intoTagId: 'other-tag', version: 1 }));
         // The page does not go to the list, which could not know a merge was made here.
         expect(await screen.findByRole('status')).toHaveTextContent('Merged “Trip” into “Travel”: 3 tag assignments moved');
         expect(await screen.findByText('That tag no longer exists')).toBeInTheDocument();
@@ -339,7 +339,7 @@ describe('TaggedTransactionsPage', () => {
         expect(keys()).toEqual([]);
         await userEvent.click(within(edit).getByRole('button', { name: 'Save' }));
 
-        await waitFor(() => expect(patch).toHaveBeenCalledWith(LEDGER_ID, TAG_ID, { name: 'Journey' }));
+        await waitFor(() => expect(patch).toHaveBeenCalledWith(LEDGER_ID, TAG_ID, { name: 'Journey', version: 1 }));
         await waitFor(() => expect(keys()).toEqual(expect.arrayContaining([
             ['home', LEDGER_ID], ['overview', LEDGER_ID], ['budget-progress', LEDGER_ID],
         ])));

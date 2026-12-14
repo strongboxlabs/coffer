@@ -145,3 +145,17 @@ KEK — which, in the cross-install restore that ADR-0092 D4 exists for, is prec
 key you do not have.
 
 **Keep the part size a constant.** Rejected; the reasoning is in D5.
+
+## Known limit: the part split has not been run against real Google Drive
+
+Every test of the multi-part path runs against the fake `IDriveClient`
+(`GoogleDriveBackupDestinationTests`); the local half, reassembling an oversize artifact and
+decrypting it, is covered by `AdminRestorePartsEndpointTests` and
+`SetupRestoreEndpointTests`. Each part is checked by hash and length when it is uploaded and
+the folder listing is paginated, so a part that fails to land is loud. What a fake cannot
+show is how Drive itself behaves: what its listing returns for trashed or renamed files
+(the sweep keys on the part count in the file name), how the resumable-upload client
+behaves doing several small uploads where it did one large one, and quota and rate limits at
+N files per backup. To close the gap, connect a throwaway Google account to a dev install
+with a small `COFFER_BACKUP_PART_SIZE_MB`, push a backup, and watch upload, mirror and
+retention delete, including that deleting the local artifact removes every part.

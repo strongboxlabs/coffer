@@ -200,9 +200,17 @@ public static class ReturnsCalculator
     /// they enclose more time than was actually invested, so CoveredYears, not
     /// their difference, is what the rate is annualized over.
     /// </para>
+    /// <para>
+    /// <see cref="Cumulative"/> is the same chain as a fraction over the covered
+    /// span, NOT annualized (a tenth is +10%). It is non-null exactly when
+    /// <see cref="Rate"/> is, and the two agree by construction:
+    /// Rate == (1 + Cumulative)^(1 / CoveredYears) − 1, exact over the unrounded
+    /// covered time (any whole-day figure is that span rounded). A total loss is −1.
+    /// </para>
     /// </summary>
     public readonly record struct TwrResult(
         double? Rate,
+        double? Cumulative,
         TwrOutcome Outcome,
         DateTime? CoveredFrom,
         DateTime? CoveredTo,
@@ -227,7 +235,7 @@ public static class ReturnsCalculator
     public static TwrResult Twr(IReadOnlyList<Boundary> boundaries)
     {
         ArgumentNullException.ThrowIfNull(boundaries);
-        if (boundaries.Count < 2) return new(null, TwrOutcome.TooFewBoundaries, null, null, 0.0);
+        if (boundaries.Count < 2) return new(null, null, TwrOutcome.TooFewBoundaries, null, null, 0.0);
 
         var chain = TwrChain.Build(boundaries);
         var cumulative = chain.FinalFactor;
@@ -235,8 +243,8 @@ public static class ReturnsCalculator
         var from = chain.CoveredFrom;
         var to = chain.CoveredTo;
 
-        if (from is null) return new(null, TwrOutcome.NoInvestedSubPeriod, null, null, 0.0);
-        if (coveredDays <= 0) return new(null, TwrOutcome.ZeroLengthCoverage, from, to, 0.0);
+        if (from is null) return new(null, null, TwrOutcome.NoInvestedSubPeriod, null, null, 0.0);
+        if (coveredDays <= 0) return new(null, null, TwrOutcome.ZeroLengthCoverage, from, to, 0.0);
 
         // A negative cumulative factor means an ending value below zero somewhere —
         // borrowed against the position. Math.Pow of a negative base to a fractional
@@ -245,10 +253,11 @@ public static class ReturnsCalculator
         // Cumulative EXACTLY zero is fine and deliberate — Math.Pow(0, x) is 0, so
         // the total loss annualizes to −100%/yr, which is the true answer.
         if (cumulative < 0.0)
-            return new(null, TwrOutcome.NegativeCumulativeGrowth, from, to, coveredDays / 365.0);
+            return new(null, null, TwrOutcome.NegativeCumulativeGrowth, from, to, coveredDays / 365.0);
 
         return new(
             Math.Pow(cumulative, 365.0 / coveredDays) - 1.0,
+            cumulative - 1.0,
             TwrOutcome.Solved,
             from,
             to,

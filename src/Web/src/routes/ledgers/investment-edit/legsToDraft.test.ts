@@ -80,6 +80,7 @@ function mkLeg(
         feeCategoryName: null,
         providerRawPayload: null,
     headerAccountNetAmount: null,
+    version: 1,
         providerKey: null,
         isMergeWinner: false,
         importSource: null,

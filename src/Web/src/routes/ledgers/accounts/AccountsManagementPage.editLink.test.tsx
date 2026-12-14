@@ -27,7 +27,7 @@ function acct(over: Partial<AccountSummary>): AccountSummary {
         id: 'a1', ledgerId: LEDGER_ID, parentId: null, name: 'Account A', accountType: 'bank',
         categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
         feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-        isTradeCommission: false, institutionName: null, ...over,
+        isTradeCommission: false, institutionName: null, version: 1, ...over,
     };
 }
 

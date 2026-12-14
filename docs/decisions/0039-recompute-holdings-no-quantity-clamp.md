@@ -1,6 +1,7 @@
 # 0039 — `recompute_holdings_cost_basis`: quantity is a pure running sum
 
-* Status: Accepted
+* Status: Accepted for the quantity rule (a pure running sum). The avg-cost cost-basis
+  rule below was superseded by [ADR-0064](0064-fifo-cost-basis.md) (FIFO lots).
 * Date: 2026-06-09
 * Related: ADR-0032 (triggers as last resort), migrations 067 / 068 / 104,
   follow-up to the OFX investment-prefill slice
@@ -107,7 +108,8 @@ before.
   RIGHT behavior — surfacing the inconsistency loudly beats
   hiding it — but it represents a contract change for downstream
   readers. The Portfolio View
-  ([HoldingsRepository.cs:94](../../src/Api/Db/Repositories/HoldingsRepository.cs#L94))
+  (`InvestmentReportingRepository.CurrentPositionsAsync`, which
+  `HoldingsRepository` reads positions from)
   already filters `Quantity != 0`, so a negative-qty row would
   surface in the table. Acceptable: if the user sees a negative
   position, they have a data audit to do.

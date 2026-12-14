@@ -475,6 +475,7 @@ describe('FeedConnectionsPanel', () => {
                 needsReviewCount: 0,
                 holdingsAccountId: null,
         isTradeCommission: false,
+                version: 1,
             },
         ]);
         vi.spyOn(apiModule, 'fetchFeedConnectionAccounts').mockResolvedValue([
@@ -525,7 +526,12 @@ describe('FeedConnectionsPanel', () => {
             createdAt: '2026-05-15T12:00:00Z',
         }];
         vi.spyOn(apiModule, 'fetchFeedConnections').mockResolvedValue(connections);
-        vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([]);
+        vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([{
+            id: 'ledger-acct-checking', ledgerId: LEDGER_ID, parentId: null, name: 'Checking',
+            accountType: 'bank', categoryKind: null, currencyCode: 'USD', isActive: true,
+            isSystem: false, feedConnectionId: 'c1', needsReviewCount: 0, holdingsAccountId: null,
+            isTradeCommission: false, version: 4,
+        }]);
         vi.spyOn(apiModule, 'fetchFeedConnectionAccounts').mockResolvedValue([
             {
                 simpleFinAccountId: 'sf-1',
@@ -548,7 +554,7 @@ describe('FeedConnectionsPanel', () => {
         await user.click(screen.getByRole('button', { name: /^unmap$/i }));
 
         await waitFor(() => {
-            expect(unbind).toHaveBeenCalledWith(LEDGER_ID, 'ledger-acct-checking');
+            expect(unbind).toHaveBeenCalledWith(LEDGER_ID, 'ledger-acct-checking', 4);
         });
     });
 
@@ -588,12 +594,13 @@ describe('FeedConnectionsPanel', () => {
             needsReviewCount: 0,
             holdingsAccountId: null,
             isTradeCommission: false,
+            version: 1,
         };
 
         it('Unmap gives focus to the picker', async () => {
             let bound = true;
             vi.spyOn(apiModule, 'fetchFeedConnections').mockResolvedValue(connections);
-            vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([]);
+            vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([{ ...checking, feedConnectionId: 'c1' }]);
             vi.spyOn(apiModule, 'fetchFeedConnectionAccounts').mockImplementation(async () => [feedAccount(bound)]);
             vi.spyOn(apiModule, 'unbindAccountFromFeed').mockImplementation(async () => { bound = false; });
             const invalidated = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
@@ -740,6 +747,7 @@ describe('FeedConnectionsPanel', () => {
                 needsReviewCount: 0,
                 holdingsAccountId: null,
         isTradeCommission: false,
+                version: 1,
             },
             // Unbound — should appear.
             {
@@ -756,6 +764,7 @@ describe('FeedConnectionsPanel', () => {
                 needsReviewCount: 0,
                 holdingsAccountId: null,
         isTradeCommission: false,
+                version: 1,
             },
         ]);
         vi.spyOn(apiModule, 'fetchFeedConnectionAccounts').mockResolvedValue([

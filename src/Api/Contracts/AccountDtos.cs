@@ -64,7 +64,13 @@ public sealed record AccountSummary(
     // FU-113 / ADR-0118: false when the owner left the account out of net worth.
     // Its balance and the sidebar's type and folder totals keep it; the sidebar
     // marks it "Not in net worth". Inert on a category and a holdings sibling.
-    bool CountsInNetWorth);
+    bool CountsInNetWorth,
+    // FU-055 / ADR-0123: an investment account's default dividend and fee categories, which
+    // the investment editor prefills from; null when neither is set.
+    AccountDefaultsDto? Defaults = null,
+    // ADR-0126: the row's edit version, sent back as the body's `version` (or, on a delete, as
+    // If-Match) by every write to the account. A category row carries the same column.
+    long Version = 1);
 
 /// <summary>
 /// Body for <c>POST /api/ledgers/{ledgerId}/accounts</c> — create an account
@@ -110,6 +116,24 @@ public sealed class CreateAccountRequest
     /// <c>loan</c> (a loan can't be saved without complete terms); must be null
     /// for every other type.</summary>
     public LoanTermsDto? LoanTerms { get; init; }
+    /// <summary>The investment account's default categories (FU-055). Only valid on an
+    /// <c>investment</c> account (<c>account-defaults-not-allowed</c> otherwise); null or
+    /// both ids null sets none.</summary>
+    public AccountDefaultsDto? Defaults { get; init; }
+}
+
+/// <summary>
+/// An investment account's default categories (FU-055, ADR-0123): the category a new dividend
+/// starts on, and the one a typed fee starts on. They prefill the investment editor and
+/// nothing else; the server still refuses a dividend with no category. Each, when set, must be
+/// a category of this ledger (<c>account-defaults-invalid</c>). On an edit the object REPLACES
+/// both, the way the loan terms do: the editor sends the current pair, and an id left null
+/// clears that default; a null object leaves both unchanged.
+/// </summary>
+public sealed class AccountDefaultsDto
+{
+    public Guid? DividendCategoryId { get; init; }
+    public Guid? FeeCategoryId { get; init; }
 }
 
 /// <summary>
@@ -168,6 +192,12 @@ public sealed class LoanTermsDto
 /// </summary>
 public sealed class UpdateAccountRequest
 {
+    /// <summary>The account's edit version as read (<see cref="AccountDetail.Version"/>,
+    /// <see cref="AccountSummary.Version"/>), ADR-0126. Required on the HTTP route
+    /// (<c>accounts-version-required</c>, or <c>categories-version-required</c> for a category
+    /// row); a stale one is refused <c>409 accounts-version-conflict</c> (<c>categories-</c>) with
+    /// nothing written.</summary>
+    public long? Version { get; init; }
     // Text fields: null = unchanged; an empty string clears (→ null). The
     // editor sends the full current value of each field it manages, so it
     // clears by sending "" rather than needing a per-field clear flag.
@@ -222,6 +252,10 @@ public sealed class UpdateAccountRequest
     /// its balance, its register and its place in the sidebar's totals; net worth, its
     /// history and the Net worth reports leave it out.</summary>
     public bool? CountsInNetWorth { get; init; }
+    /// <summary>The investment account's default categories (FU-055). null = unchanged; an
+    /// object replaces both (an id left null clears that default). Refused on any account
+    /// but an investment one, unless both ids are null.</summary>
+    public AccountDefaultsDto? Defaults { get; init; }
 }
 
 /// <summary>
@@ -290,7 +324,12 @@ public sealed record AccountDetail(
     LoanTermsDto? LoanTerms,
     // Present only on loan accounts with a managed payment reminder set up
     // (migration 168); null otherwise.
-    ManagedReminderDto? ManagedReminder);
+    ManagedReminderDto? ManagedReminder,
+    // FU-055: an investment account's default dividend and fee categories; null when
+    // neither is set.
+    AccountDefaultsDto? Defaults = null,
+    // ADR-0126: the edit version the editor sends back with its save.
+    long Version = 1);
 
 /// <summary>Summary of a loan account's managed payment reminder (ADR-0050
 /// extension) — the scheduled auto-payment whose split is computed from the loan
@@ -344,23 +383,6 @@ public sealed record LoanPaymentPreviewResponse(
 
 /// <summary>
 /// Request body for
-/// <c>PATCH /api/ledgers/{ledgerId}/accounts/{accountId}/trade-commission</c>
-/// (slice A4.a). Flips the per-brokerage "treat in-transaction fees
-/// as cost basis" flag and triggers a recompute on the response path
-/// so the hero card + lots reflect the change immediately.
-/// </summary>
-public sealed class PatchAccountTradeCommissionRequest
-{
-    /// <summary>TRUE = include <c>posting_role='fee'</c> postings in
-    /// cost basis on this brokerage; FALSE = ignore them. Defaults
-    /// FALSE on every account. The CHECK constraint
-    /// <c>accounts_is_trade_commission_only_on_investment</c> means
-    /// this endpoint returns 422 on non-investment accounts.</summary>
-    public bool Enabled { get; init; }
-}
-
-/// <summary>
-/// Request body for
 /// <c>PATCH /api/ledgers/{ledgerId}/accounts/{accountId}/active</c>
 /// — inactive-account lifecycle slice. Flips the per-account
 /// <c>is_active</c> flag; symmetric (re-activate = false → true).
@@ -373,6 +395,9 @@ public sealed class PatchAccountTradeCommissionRequest
 /// </summary>
 public sealed class PatchAccountActiveRequest
 {
+    /// <summary>The account's edit version as read (ADR-0126); required.</summary>
+    public long? Version { get; init; }
+
     /// <summary>TRUE = mark account active (default for all new
     /// accounts); FALSE = mark inactive. Inactive accounts stay in
     /// the DB with all historical transactions intact, but disappear

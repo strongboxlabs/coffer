@@ -142,12 +142,12 @@ describe('the account editor\'s save body', () => {
             id: ACCOUNT, ledgerId: LEDGER, parentId: null, name: 'Synthetic loan', accountType: 'loan',
             categoryKind: null, currencyCode: 'JPY', isActive: true, isSystem: false,
             feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-            isTradeCommission: false, institutionName: null,
+            isTradeCommission: false, institutionName: null, version: 1,
         };
         const detail: AccountDetail = {
             id: ACCOUNT, ledgerId: LEDGER, parentId: null, name: 'Synthetic loan', accountType: 'loan',
             categoryKind: null, currencyCode: 'JPY', isActive: true, isSystem: false,
-            institutionName: null, accountNumber: null, routingNumber: null,
+            version: 1, institutionName: null, accountNumber: null, routingNumber: null,
             accountUrl: null, notes: null, openingBalance: 1234.5, openedOn: null, taxStatus: null, countsInNetWorth: true,
             loanTerms: {
                 originalPrincipal: 1000, annualInterestRate: 4, points: 0, paymentCount: 12,

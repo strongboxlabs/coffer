@@ -353,6 +353,47 @@ describe('ImportFileDialog, delimited path', () => {
         await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
     });
 
+    it('names every problem of a document the preview refused, not "Unprocessable Entity"', async () => {
+        // The refusal carries the whole list. The dialog showed the status text and left
+        // the answer unread in the response, so Continue on a broken document told its
+        // author nothing about what to fix.
+        const user = renderDialog();
+        const problems = [
+            { path: 'ammount', line: 12, message: "Unknown key 'ammount'." },
+            { path: 'delimiter', line: null, message: 'delimiter is required.' },
+        ];
+        vi.spyOn(apiModule, 'previewCsv').mockRejectedValue(new apiModule.ApiError(
+            422, 'The mapping has 2 problems.', 'csv_mapping_invalid',
+            undefined, [], [], undefined, problems));
+        await upload(user, FOUR_COLUMN);
+
+        await screen.findByLabelText(/payee column/i);
+        await user.click(screen.getByRole('button', { name: /continue/i }));
+
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toContain('2 problems:');
+        expect(alert.textContent).toContain("line 12: ammount — Unknown key 'ammount'.");
+        expect(alert.textContent).toContain('delimiter — delimiter is required.');
+        // One list, not the list and a second sentence saying the same thing.
+        expect(screen.getAllByRole('alert')).toHaveLength(1);
+    });
+
+    it('clears that list once the mapping changes', async () => {
+        const user = renderDialog();
+        vi.spyOn(apiModule, 'previewCsv').mockRejectedValue(new apiModule.ApiError(
+            422, 'The mapping has 1 problem.', 'csv_mapping_invalid', undefined, [], [], undefined,
+            [{ path: 'delimiter', line: null, message: 'delimiter is required.' }]));
+        await upload(user, FOUR_COLUMN);
+
+        await screen.findByLabelText(/payee column/i);
+        await user.click(screen.getByRole('button', { name: /continue/i }));
+        await screen.findByText(/delimiter is required/);
+
+        await user.selectOptions(screen.getByLabelText(/payee column/i), '4');
+
+        await waitFor(() => expect(screen.queryByText(/delimiter is required/)).toBeNull());
+    });
+
     it("does not show the previous file's import failure over a new file's preview", async () => {
         // If only the PREVIEW mutation were reset on Back and on picking a file, a failed
         // import would outlive both: the next file would preview cleanly and render the

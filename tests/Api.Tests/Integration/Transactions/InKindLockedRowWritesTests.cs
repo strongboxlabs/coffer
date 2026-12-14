@@ -198,6 +198,33 @@ public sealed class InKindLockedRowWritesTests : DatabaseTest
             Assert.Equal(before, await StatesAsync(rows));
         }
 
+        // Approve: a selection that names a locked row is refused whole, like the other bulk writes.
+        foreach (var c in corrections)
+        {
+            await AssertRefusedAsync($"bulk-approve naming an original beside {c.Name}", "in-kind-row-locked", rows,
+                () => client.PostAsJsonAsync($"{bank}/bulk-approve", new
+                {
+                    selection = new { kind = "explicit", accountId = c.Account, headerIds = new[] { c.Original, c.Id } },
+                }));
+        }
+
+        // The bulk edits (FU-027) refuse such a selection whole, in each of the five fields.
+        foreach (var c in corrections)
+        {
+            var named = Explicit(c.Account, c.Original, c.Id);
+            (string Route, object Body)[] edits =
+            [
+                ("bulk-set-payee", new { selection = named, payee = "Payee B" }),
+                ("bulk-set-memo", new { selection = named, memo = "a memo" }),
+                ("bulk-set-date", new { selection = named, date = "2024-06-09" }),
+                ("bulk-set-tags", new { selection = named, tags = new[] { "a tag" } }),
+                ("bulk-set-category", new { selection = named, categoryId = categoryB.Id }),
+            ];
+            foreach (var (route, body) in edits)
+                await AssertRefusedAsync($"{route} naming an original beside {c.Name}", "in-kind-row-locked", rows,
+                    () => client.PostAsJsonAsync($"{bank}/{route}", body));
+        }
+
         // Reconciliation: a selection that names an original is refused whole; each
         // correction's line is its account's.
         foreach (var c in corrections)
@@ -341,8 +368,8 @@ public sealed class InKindLockedRowWritesTests : DatabaseTest
         return (operation!.Value, written.ToDictionary(h => h.ExternalId!, h => h.Id));
     }
 
-    private static object Explicit(Guid accountId, Guid headerId) =>
-        new { kind = "explicit", accountId, headerIds = new[] { headerId } };
+    private static object Explicit(Guid accountId, params Guid[] headerIds) =>
+        new { kind = "explicit", accountId, headerIds };
 
     private static async Task<SelectionSummary> SummaryAsync(HttpClient client, string bank, object selection)
     {

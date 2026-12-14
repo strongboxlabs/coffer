@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 
+using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
 using Coffer.Domain.Money;
 
@@ -92,12 +93,17 @@ public sealed class BudgetTargetsRepository
 
     /// <summary>One category's typed target for one month, inserted or updated.</summary>
     /// <param name="month">Any date inside the month; normalised to its first day.</param>
+    /// <param name="expectedVersion">The cell's version as the client read it (ADR-0126): 0 for a
+    /// cell with no row. A different stored version refuses the write
+    /// (<see cref="EntityVersionConflictException"/>), nothing written. Null (the Demo's
+    /// seeding) is unconditional; the write still bumps an existing cell.</param>
     public async Task<SetOutcome> SetAsync(
         Guid ledgerId,
         Guid categoryId,
         DateOnly month,
         decimal amount,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         var first = FirstOfMonth(month);
 
@@ -120,10 +126,16 @@ public sealed class BudgetTargetsRepository
             .Where(t => t.LedgerId == ledgerId && t.TargetMonth == first)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
+        // The version is checked after the lock, against the row read under it: a first set
+        // (version 0) that another write has beaten to the cell is stale (ADR-0126 D3), and
+        // a stale write is refused before the tree rules, which may have moved with it.
+        var row = existing.FirstOrDefault(t => t.CategoryId == categoryId);
+        EntityVersions.RefuseStale(
+            VersionedEntity.BudgetTargets, categoryId, row?.Version ?? 0, expectedVersion, first);
+
         var conflict = FindConflict(tree, existing.Select(t => t.CategoryId), categoryId);
         if (conflict is { } c) return c;
 
-        var row = existing.FirstOrDefault(t => t.CategoryId == categoryId);
         var currency = await ReportingCurrencyAsync(ledgerId, cancellationToken).ConfigureAwait(false);
         // Checked at the currency read under the lock, which is the one stamped below.
         if (!TypedAmountFits(amount, currency, row))
@@ -147,6 +159,7 @@ public sealed class BudgetTargetsRepository
             row.Amount = amount;
             row.CurrencyCode = currency;
             row.UpdatedAt = now;
+            row.BumpVersion();
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -160,17 +173,79 @@ public sealed class BudgetTargetsRepository
     /// PRESENCE the state, so "no target" is a legitimate destination, and a caller
     /// clearing an already-clear cell has got what it asked for.
     /// </summary>
+    /// <remarks>A user write (ADR-0126, FU-108): it takes the ledger write lock first, like every
+    /// other writer of a target, and checks the cell's version after it. A version named for a
+    /// cell that has no row is stale (current 0), unless it is 0 itself.</remarks>
+    /// <param name="expectedVersion">The cell's version as read; null is unconditional.</param>
     public async Task<bool> DeleteAsync(
         Guid ledgerId, Guid categoryId, DateOnly month,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? expectedVersion = null)
     {
         var first = FirstOfMonth(month);
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+
+        var stamp = EditStamp.User(expectedVersion);
+        if (stamp.Bumps)
+            await EntityVersions.RefuseStaleBudgetCellAsync(
+                _db, ledgerId, categoryId, first, stamp.Expected, cancellationToken).ConfigureAwait(false);
+
         var removed = await _db.BudgetTargets
             .Where(t => t.LedgerId == ledgerId
                         && t.CategoryId == categoryId
                         && t.TargetMonth == first)
             .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return removed > 0;
+    }
+
+    /// <summary>
+    /// The categories, of those named, that already have a target for <paramref name="month"/>:
+    /// what a fill's version map must cover (read before the lock, for the 422 only; the
+    /// check that counts is made under the lock).
+    /// </summary>
+    public async Task<IReadOnlySet<Guid>> CategoriesWithCellAsync(
+        Guid ledgerId, DateOnly month, IReadOnlyCollection<Guid> categoryIds,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(categoryIds);
+        var first = FirstOfMonth(month);
+        var ids = categoryIds.Distinct().ToArray();
+        var found = await _db.BudgetTargets.AsNoTracking()
+            .Where(t => t.LedgerId == ledgerId && t.TargetMonth == first && ids.Contains(t.CategoryId))
+            .Select(t => t.CategoryId)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return found.ToHashSet();
+    }
+
+    /// <summary>The categories that have a target in <paramref name="sourceMonth"/>: the cells a
+    /// copy of that month writes.</summary>
+    public async Task<IReadOnlyList<Guid>> CategoriesInMonthAsync(
+        Guid ledgerId, DateOnly sourceMonth, CancellationToken cancellationToken = default)
+    {
+        var source = FirstOfMonth(sourceMonth);
+        return await _db.BudgetTargets.AsNoTracking()
+            .Where(t => t.LedgerId == ledgerId && t.TargetMonth == source)
+            .Select(t => t.CategoryId)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>One stored cell as its editor loads it, or null when it has no row: the
+    /// <c>current</c> of a conflict.</summary>
+    public async Task<BudgetTargetCellDto?> ReadCellAsync(
+        Guid ledgerId, Guid categoryId, DateOnly month, CancellationToken cancellationToken = default)
+    {
+        var first = FirstOfMonth(month);
+        var row = await _db.BudgetTargets.AsNoTracking()
+            .Where(t => t.LedgerId == ledgerId && t.CategoryId == categoryId && t.TargetMonth == first)
+            .Select(t => new { t.Amount, t.CurrencyCode, t.Version })
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        return row is null
+            ? null
+            : new BudgetTargetCellDto(
+                categoryId, first.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture),
+                row.Amount, row.CurrencyCode, row.Version);
     }
 
     /// <summary>Every target for one month, for the budget read path.</summary>
@@ -221,14 +296,15 @@ public sealed class BudgetTargetsRepository
         Guid ledgerId,
         DateOnly month,
         IReadOnlyCollection<(Guid CategoryId, decimal Amount)> entries,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, long>? versions = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
         return ApplyManyAsync(
             ledgerId, month,
             _ => Task.FromResult<IReadOnlyCollection<(Guid CategoryId, decimal Amount, string? CurrencyCode)>>(
                 entries.Select(e => (e.CategoryId, e.Amount, (string?)null)).ToList()),
-            cancellationToken);
+            cancellationToken, versions);
     }
 
     /// <summary>
@@ -250,7 +326,8 @@ public sealed class BudgetTargetsRepository
         Guid ledgerId,
         DateOnly sourceMonth,
         DateOnly month,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, long>? versions = null)
     {
         var source = FirstOfMonth(sourceMonth);
         return ApplyManyAsync(ledgerId, month, async ct =>
@@ -261,7 +338,7 @@ public sealed class BudgetTargetsRepository
                 .ToListAsync(ct).ConfigureAwait(false))
             .Select(t => (t.CategoryId, t.Amount, (string?)t.CurrencyCode))
             .ToList(),
-            cancellationToken);
+            cancellationToken, versions);
     }
 
     /// <summary>The bulk write both fills share. <paramref name="loadEntries"/> runs under
@@ -270,7 +347,8 @@ public sealed class BudgetTargetsRepository
         Guid ledgerId,
         DateOnly month,
         Func<CancellationToken, Task<IReadOnlyCollection<(Guid CategoryId, decimal Amount, string? CurrencyCode)>>> loadEntries,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<string, long>? versions)
     {
         var first = FirstOfMonth(month);
 
@@ -286,6 +364,14 @@ public sealed class BudgetTargetsRepository
             .ConfigureAwait(false);
 
         var entries = await loadEntries(cancellationToken).ConfigureAwait(false);
+
+        // Every cell the fill touches is checked once, under the lock, before anything is
+        // written (ADR-0126 D3): one stale cell refuses the whole fill. The tree below is read
+        // after the lock too, so a reparent that committed first is seen (FU-108).
+        await EntityVersions.RefuseAnyStaleBudgetCellsAsync(
+            _db, ledgerId, entries.Select(e => (e.CategoryId, first)).Distinct().ToList(), versions, cancellationToken)
+            .ConfigureAwait(false);
+
         var tree = await LoadTreeAsync(ledgerId, cancellationToken).ConfigureAwait(false);
 
         var existing = await _db.BudgetTargets
@@ -350,6 +436,7 @@ public sealed class BudgetTargetsRepository
                 row.Amount = entry.Amount;
                 row.CurrencyCode = currency;
                 row.UpdatedAt = now;
+                row.BumpVersion();
             }
 
             accepted.Add(entry.CategoryId);

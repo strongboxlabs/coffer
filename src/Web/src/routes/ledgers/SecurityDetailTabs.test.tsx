@@ -31,7 +31,7 @@ const ACC_A = '00000000-0000-0000-0000-0000000000b1';
 const ACC_B = '00000000-0000-0000-0000-0000000000b2';
 
 const DETAIL: SecurityDetail = {
-    id: SECURITY, ticker: 'SECA', cusip: null, name: 'Security A', assetClass: 'equity',
+    id: SECURITY, version: 3, ticker: 'SECA', cusip: null, name: 'Security A', assetClass: 'equity',
     exchange: null, isActive: true, totalQuantity: 10, totalCostBasis: 100, latestPrice: 12,
     latestPriceAsOf: '2026-10-01', recentPrices: [], quoteSymbol: null, autoPrice: true,
     quoteSymbolPublic: true, vehicleType: null, region: null, equitySize: null, equityStyle: null,

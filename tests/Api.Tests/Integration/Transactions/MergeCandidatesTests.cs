@@ -140,6 +140,42 @@ public sealed class MergeCandidatesTests : DatabaseTest
         Assert.Equal("manual", single.Origin);
         var posting = Assert.Single(single.Postings);
         Assert.Equal(dining.Id, posting.CounterpartyAccountId);
+        // The version the merge's fromVersion names (ADR-0125).
+        Assert.Equal(1, single.Version);
+    }
+
+    [Fact]
+    public async Task A_candidate_carries_the_version_the_merge_checks_its_survivor_against()
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("checking");
+        var dining = await ledger.AddCategoryAsync("Dining");
+        var uncategorized = await ledger.AddCategoryAsync("Uncategorized");
+        var (manualLegId, _) = await ledger.AddTransactionPairAsync(
+            bank.Id, dining.Id, -9m, new DateTime(2026, 3, 5, 12, 0, 0, DateTimeKind.Utc), payee: "Downtown Parking");
+        var manualId = await ledger.ResolveHeaderIdAsync(manualLegId);
+        var targetId = await SeedBankFeedTargetAsync(
+            ledger, bank.Id, uncategorized.Id, -9m, new DateTime(2026, 3, 6, 12, 0, 0, DateTimeKind.Utc), "DOWNTOWN PARKING #4250");
+        await using var factory = new ApiFactory(Db).WithoutDevAuth();
+        using var client = await AuthedClientAsync(factory, ledger);
+
+        // The survivor is edited after the candidates were read: the version moves on.
+        var patch = await client.PatchAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/transactions/{manualId}",
+            new PatchTransactionRequest { Payee = "Downtown Parking Garage" });
+        Assert.True(patch.IsSuccessStatusCode, await patch.Content.ReadAsStringAsync());
+
+        var candidates = (await client.GetFromJsonAsync<List<MergeCandidateDto>>(
+            CandidatesUrl(ledger.LedgerId, targetId)))!;
+        var candidate = Assert.Single(candidates);
+        Assert.Equal(2, candidate.Version);
+
+        // The merge names that version, and a stale one for the survivor is refused.
+        var stale = await client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/transactions/{targetId}/merge",
+            new MergeTransactionRequest { FromHeaderId = manualId, FromVersion = 1 });
+        Assert.Equal(System.Net.HttpStatusCode.Conflict, stale.StatusCode);
+        var ok = await client.PostAsJsonAsync($"/api/ledgers/{ledger.LedgerId}/transactions/{targetId}/merge",
+            new MergeTransactionRequest { FromHeaderId = manualId, FromVersion = candidate.Version });
+        Assert.True(ok.IsSuccessStatusCode, await ok.Content.ReadAsStringAsync());
     }
 
     [Fact]

@@ -1,10 +1,16 @@
-import { atDisplayPrecision } from '@/lib/money';
+import { add, fromNumber, max as maxOf, sub, toNumber, ZERO, type Decimal } from '@/lib/decimal';
+import { atDisplayPrecision, sumAmounts } from '@/lib/money';
 import type { BudgetCategoryRow, BudgetDailyCell, BudgetProgress, RateUnavailable } from '@/lib/types';
 
 /**
  * The pure arithmetic behind the budget hero, kept out of the component so it
  * can be tested without rendering an SVG — and because every one of these rules
  * is a decision someone will judge their spending by, not a drawing detail.
+ *
+ * Every running total here adds the decimals the figures name (lib/decimal), not
+ * their doubles, and becomes a number again only as it leaves: a month of small
+ * amounts summed as doubles lands a hair off the figure the ledger holds, and a total
+ * near half a minor unit then prints, and is judged against its ceiling, a unit off.
  */
 
 /** A day's cell with a figure: one whose rates were all there (ADR-0114 D9). */
@@ -45,17 +51,17 @@ export function cumulative(
     days: number,
     categoryId?: string,
 ): number[] {
-    const perDay = new Array<number>(days + 1).fill(0);
+    const perDay = new Array<Decimal>(days + 1).fill(ZERO);
     for (const c of cells) {
         if (categoryId !== undefined && c.categoryId !== categoryId) continue;
         if (c.day < 1 || c.day > days) continue;
-        perDay[c.day] += c.amount;
+        perDay[c.day] = add(perDay[c.day]!, fromNumber(c.amount));
     }
     const out: number[] = [];
-    let running = 0;
+    let running = ZERO;
     for (let d = 1; d <= days; d++) {
-        running += perDay[d]!;
-        out.push(running);
+        running = add(running, perDay[d]!);
+        out.push(toNumber(running));
     }
     return out;
 }
@@ -99,15 +105,15 @@ export function scheduledByDay(
     elapsedDays: number,
     categoryId?: string,
 ): ScheduledDays {
-    const debits = new Array<number>(days).fill(0);
-    const credits = new Array<number>(days).fill(0);
+    const debits = new Array<Decimal>(days).fill(ZERO);
+    const credits = new Array<Decimal>(days).fill(ZERO);
     for (const c of cells) {
         if (categoryId !== undefined && c.categoryId !== categoryId) continue;
         if (c.day <= elapsedDays || c.day > days) continue;
-        if (c.amount < 0) credits[c.day - 1]! += c.amount;
-        else debits[c.day - 1]! += c.amount;
+        const side = c.amount < 0 ? credits : debits;
+        side[c.day - 1] = add(side[c.day - 1]!, fromNumber(c.amount));
     }
-    return { debits, credits };
+    return { debits: debits.map(toNumber), credits: credits.map(toNumber) };
 }
 
 /** Whether any row is scheduled after today: what the curve marks and its legend explains. */
@@ -175,26 +181,28 @@ export function projectedDays(
     normal: readonly number[],
 ): ProjectedDay[] | null {
     if (elapsedDays < 1 || series.length === 0) return null;
-    const spent = series[Math.min(elapsedDays, series.length) - 1] ?? 0;
+    const spent = fromNumber(series[Math.min(elapsedDays, series.length) - 1] ?? 0);
     // The band's own indexing: day d is normal[d - 1].
     const usualBy = (day: number) =>
-        normal.length === 0 ? 0 : (normal[Math.min(day, normal.length) - 1] ?? 0);
+        fromNumber(normal.length === 0 ? 0 : (normal[Math.min(day, normal.length) - 1] ?? 0));
     const usualToday = usualBy(elapsedDays);
     const out: ProjectedDay[] = [];
-    let billsBy = 0;
-    let creditsBy = 0;
+    let billsBy = ZERO;
+    let creditsBy = ZERO;
     for (let d = elapsedDays; d <= days; d++) {
-        const bill = d > elapsedDays ? (scheduled.debits[d - 1] ?? 0) : 0;
-        const credit = d > elapsedDays ? (scheduled.credits[d - 1] ?? 0) : 0;
-        billsBy += bill;
-        creditsBy += credit;
-        const usualFromTomorrow = usualBy(d) - usualToday;
+        const bill = fromNumber(d > elapsedDays ? (scheduled.debits[d - 1] ?? 0) : 0);
+        const credit = fromNumber(d > elapsedDays ? (scheduled.credits[d - 1] ?? 0) : 0);
+        const billsBefore = billsBy;
+        const creditsBefore = creditsBy;
+        billsBy = add(billsBy, bill);
+        creditsBy = add(creditsBy, credit);
+        const usualFromTomorrow = sub(usualBy(d), usualToday);
         out.push({
             day: d,
-            value: spent + Math.max(billsBy, usualFromTomorrow) + creditsBy,
-            bill,
-            credit,
-            beforeBill: spent + Math.max(billsBy - bill, usualFromTomorrow) + (creditsBy - credit),
+            value: toNumber(add(add(spent, maxOf(billsBy, usualFromTomorrow)), creditsBy)),
+            bill: toNumber(bill),
+            credit: toNumber(credit),
+            beforeBill: toNumber(add(add(spent, maxOf(billsBefore, usualFromTomorrow)), creditsBefore)),
         });
     }
     return out;
@@ -318,7 +326,7 @@ export function ceilingFromRows(rows: readonly BudgetCategoryRow[]): number | nu
     // `typical` here would quietly ignore every target on the screen.
     const known = rootRows(rows).filter((r) => r.mark !== null);
     if (known.length === 0) return null;
-    return known.reduce((sum, r) => sum + (r.mark ?? 0), 0);
+    return sumAmounts(known.map((r) => r.mark ?? 0));
 }
 
 /**

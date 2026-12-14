@@ -279,6 +279,12 @@ internal sealed class LaterTransfers
     /// <summary>True once <see cref="ReplanAsync"/> has run (and for a joined set).</summary>
     public bool Ran { get; private set; }
 
+    private readonly HashSet<Guid> _replanned = [];
+
+    /// <summary>The transfers <see cref="ReplanAsync"/> re-planned, each already bumped once
+    /// (ADR-0125 D6): a writer that also bumps headers leaves these out.</summary>
+    public IReadOnlySet<Guid> Replanned => _replanned;
+
     /// <summary>The guard's part: the declared transfers' basis free, and the run checked.</summary>
     public BalanceEffect Effect => BalanceEffect.LaterTransfers(this);
 
@@ -481,7 +487,7 @@ internal sealed class LaterTransfers
         var investments = new InvestmentTransactionsRepository(db, _clock!);
         var subjects = (await TransferLots.SubjectsAsync(db, _ledgerId, Declared, cancellationToken).ConfigureAwait(false))
             .ToDictionary(s => s.HeaderId);
-        var replanned = new HashSet<Guid>();
+        var replanned = _replanned;
         (Guid, InvestmentTransactionsRepository.PatchResult)? refusal = null;
 
         async Task<Step> StepAsync(Guid id)

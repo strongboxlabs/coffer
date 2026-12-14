@@ -371,7 +371,7 @@ describe.each([
 
 describe('Review… from the list', () => {
     const CANDIDATE = {
-        headerId: 'h-manual', payee: 'Payee M', postedAt: '2026-03-10T00:00:00.000Z',
+        headerId: 'h-manual', version: 1, payee: 'Payee M', postedAt: '2026-03-10T00:00:00.000Z',
         postings: [{ counterpartyAccountId: 'cat-a', counterpartyAccountName: 'Category A' }],
         origin: 'manual',
     };
@@ -689,6 +689,7 @@ describe('a row held for a cleared figure in To review', () => {
         const line = (n: number, amount: number) => flagged(n, CHECKING, 11, amount, {
             id: `leg-s${n}`, headerId: 'h-s', payee: 'Payee 1', legIndex: n, txnGroupId: 'h-s',
             headerAccountNetAmount: -100, accountPostingsOnHeader: 2,
+            version: 1,
             originalAmount: '-105.00', reviewClearedAmount: '-105.00', reviewClearedByMatch: false,
         });
         homeStub({ accounts: accounts(0, 1), entries: [splitEntry('h-s', [line(0, -60), line(1, -40)])] });

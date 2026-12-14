@@ -24,9 +24,12 @@ names/tickers/usage and produces the values; a human reviews; the change persist
 ### D1 — MCP gains an OPTIONAL write surface, gated by a new system setting
 Add `mcp.writes_enabled` to `system_settings` (mig 147's generic JSONB store — **no
 migration**, just a bootstrap seed, default **false**). Read at **startup** (mirrors
-`mcp.enabled`, ADR-0063 §D8). Writes require `mcp.enabled` too (writes imply the server
+`mcp.enabled`, ADR-0063 §D8; *since replaced by [ADR-0081](0081-mcp-write-control-plane.md) D2: not read at startup*). Writes require `mcp.enabled` too (writes imply the server
 is on). When writes are off, the write tools are **not registered** at all (surface
-absent, not present-but-rejecting — consistent with ADR-0063 §D7). The toggle lives in
+absent, not present-but-rejecting — consistent with ADR-0063 §D7). *(Since replaced by
+[ADR-0081](0081-mcp-write-control-plane.md) D2: the write tools are always registered and
+each refuses while writes are off; toggling takes effect at once, with no restart. Only
+`mcp.enabled` keeps restart semantics.)* The toggle lives in
 the existing admin **System → MCP** panel.
 
 ### D2 — Safety = explicit user responsibility + one bold warning (NOT product ceremony)
@@ -76,7 +79,7 @@ The field-setting tools wrap repositories that already exist (and back the SPA e
 sleeves); `set_account_taxstatus` → `AccountsRepository.UpdateAsync`; `create_category` →
 `AccountsRepository.CreateAsync`; `rename_category` → `AccountsRepository.UpdateAsync`;
 `convert_in_kind_transfer` → `InvestmentTransactionsRepository.ConvertInKindTransferAsync`
-(REST endpoint shipped in 0.7.0). **Net-new** repository methods: `merge_category`,
+(the REST endpoint shipped in 0.7.0 was later removed by [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md); the MCP tool is the only entry point). **Net-new** repository methods: `merge_category`,
 `delete_category`, `merge_securities`, and `reparent_category` (cycle-guarded —
 `UpdateAsync` carries no `parentId`, and reparenting needs a loop check the plain field
 setters don't).
@@ -203,6 +206,9 @@ count them.
   `delete_category` tools on the category side). Manual prices — `add_price` /
   `update_price` / `delete_price`, the write side of the `price_history` read tool, wrapping
   the ADR-0070 `SecuritiesRepository` price methods (a hand-entered price is manual-owned).
+  *(Amended: `create_tag` makes a tag on its own, over `TagsRepository.CreateAsync` with
+  the endpoint's rules (trimmed, name cap, one name per ledger ignoring case, `#rrggbb`),
+  so the SPA's Tags tab and MCP can both create a tag no transaction carries yet.)*
   And `set_transaction_category` **widened to BULK** (`headerIds[]`): best-effort — every
   recategorizable row moves; a split / transfer / investment / not-in-ledger row is returned
   in a structured `rejects: [{ headerId, reason }]` list, so one bad row never blocks the

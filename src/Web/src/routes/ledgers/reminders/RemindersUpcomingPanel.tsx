@@ -2,8 +2,10 @@ import { useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
-import { unskipReminder, ApiError, fetchUpcomingReminders } from '@/lib/api';
-import type { UpcomingOccurrence } from '@/lib/types';
+import { unskipReminder, ApiError, fetchReminderDetail, fetchUpcomingReminders } from '@/lib/api';
+import type { ReminderDetail, UpcomingOccurrence } from '@/lib/types';
+import type { UnskipReminderResponse } from '@/lib/types/reminder';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { formatSignedAmount } from '@/lib/money';
 import { estimateTitle, isEstimating } from '@/lib/reminderEstimate';
 import {
@@ -91,9 +93,31 @@ export function RemindersUpcomingPanel({ ledgerId, canEdit }: {
     // Restoring a suppressed occurrence. Only the slot clicked is restored — skipping
     // sweeps earlier un-acted occurrences, and un-skip deliberately does not undo that
     // sweep, so a user clears a cascade one chip at a time and keeps the ones they meant.
+    // An occurrence carries no version, so the series' is read from the server at the press
+    // (FU-100, ADR-0126), never from the reminders list: that list is not on screen here, so
+    // its cache can hold a version older than this very session's own skip.
+    const conflict = useEntityConflict();
+    const seriesVersion = async (reminderId: string): Promise<number> =>
+        (await queryClient.fetchQuery({
+            queryKey: ['reminders', 'detail', ledgerId, reminderId],
+            queryFn: () => fetchReminderDetail(ledgerId, reminderId),
+            staleTime: 0,
+        })).version;
     const unskip = useMutation({
-        mutationFn: (o: UpcomingOccurrence) => unskipReminder(ledgerId, o.reminderId, o.date),
-        onSuccess: async (_r, o) => {
+        mutationFn: async (o: UpcomingOccurrence) =>
+            conflict.guard<UnskipReminderResponse, ReminderDetail>({
+                noun: 'reminder',
+                action: 'change',
+                version: await seriesVersion(o.reminderId),
+                send: (version) => unskipReminder(ledgerId, o.reminderId, o.date, version),
+            }),
+        onSuccess: async (result, o) => {
+            if (result.discarded) {
+                // Use current: nothing was sent; the agenda shows the series as it is now.
+                setNotice(null);
+                await queryClient.invalidateQueries({ queryKey: ['reminders'] });
+                return;
+            }
             setNotice(`Restored the ${o.date} occurrence — it can be posted again.`);
             // The series cursor may have moved EARLIER, so the whole agenda is stale,
             // not just this cell.
@@ -203,6 +227,7 @@ export function RemindersUpcomingPanel({ ledgerId, canEdit }: {
                     onActed={(n) => setNotice(n)}
                 />
             ) : null}
+            {conflict.dialog}
         </div>
     );
 }

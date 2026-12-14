@@ -29,9 +29,11 @@ the live/template partition is enforced structurally, in one place.**
 - **Layer 0** — raw `txn_headers` / `txn_legs` (+ `txn_header_account_balances`).
 - **Layer 1** — light, plain `SELECT … WHERE`, inline-able partition views:
   `live_txn_headers` / `template_txn_headers` = `WHERE [NOT] is_recurring_template`.
-- **Layer 2** — composed views: `resolved_transactions` (register/reports)
-  and `recurring_reminders` (the reminders surface), built **on top of** the
-  Layer-1 views.
+- **Layer 2** — composed view: `resolved_transactions` (register/reports),
+  built **on top of** the Layer-1 views. (A second Layer-2 view,
+  `recurring_reminders`, was planned for the reminders surface and never
+  built: that surface is an application query over `recurring_transactions`
+  and its template headers.)
 
 **Why a header-level view only (no `live_txn_legs`, no leg flag):** a leg
 belongs to exactly one header, so any consumer that joins `txn_legs` to
@@ -158,7 +160,7 @@ existing importer + import flow with the least new surface.
 ### Negative / accepted
 - After the reshape and before the next re-import, an existing reminder row
   has null `rrule` / `template_header_id` — it is dormant (it has no
-  template header, so it never appears in `recurring_reminders`) until the
+  template header, so it never appears on the reminders surface) until the
   re-import re-links it via `external_id`. One re-import resolves it.
 - Routing **every** existing direct-`txn_headers` read through
   `live_txn_headers` is broader than this slice → follow-up. This slice

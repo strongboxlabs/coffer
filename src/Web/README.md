@@ -4,9 +4,9 @@ The Coffer SPA, per [ADR-0007](../../docs/decisions/0007-react-spa-over-nextjs.m
 
 ## Stack (pinned, boring on purpose)
 
-- **Vite 5** + **React 18** + **TypeScript 5.7** (strict). Pinned to the most-trodden tier of each — see `feedback_frontend_engineering_posture` (memory) and [engineering-standards §4.3.1](../../docs/engineering-standards.md).
+- **Vite 8** + **React 18** + **TypeScript 6** (strict). Pinned to the most-trodden tier of each — see [engineering-standards §4.3.1](../../docs/engineering-standards.md).
 - **TanStack Router** (code-based, no codegen) + **TanStack Query** (one client, 30s staleTime).
-- **Tailwind v3** + hand-built shadcn-style primitives (`components/ui/{Button,Input,Label}.tsx`).
+- **Tailwind v4** (CSS-first; tokens in the `@theme` block of `src/index.css`) + hand-built shadcn-style primitives in `components/ui/`.
 - **`@simplewebauthn/browser`** for the login ceremony.
 - **Vitest** + Testing Library for component tests.
 
@@ -18,6 +18,7 @@ The Coffer SPA, per [ADR-0007](../../docs/decisions/0007-react-spa-over-nextjs.m
 | `npm run typecheck` | `tsc -b --noEmit` over the project references. |
 | `npm run lint` | ESLint flat config (typescript-eslint + react-hooks + react-refresh). |
 | `npm test` | Vitest (one-shot). `npm run test:watch` for interactive. |
+| `npm run themes:gen` | Regenerates the theme tokens (`vite-node src/styles/theme-gen/generate.mjs`). |
 | `npm run build` | `tsc -b && vite build` → `dist/`. |
 | `npm run preview` | Serves the production build for sanity-check. |
 
@@ -29,7 +30,7 @@ See [`engineering-standards §4.3.2`](../../docs/engineering-standards.md) for t
 - `src/App.tsx` — pure components (`RootLayout`, `AuthedOutlet`).
 - `src/router.ts` — code-based route tree + auth-check `beforeLoad`.
 - `src/lib/` — `api.ts` (typed fetch + `ApiError`), `auth.ts` (WebAuthn), `cn.ts`, `types.ts`.
-- `src/components/ui/` — primitives (`Button`, `Input`, `Label`).
+- `src/components/ui/` — hand-built primitives (`Button`, `Input`, `Label`, `Typeahead`, `Modal`, `ContextMenu`, ...); see [engineering-standards §4.3.2](../../docs/engineering-standards.md).
 - `src/routes/<route>/` — per-route folder with component + tests.
 
 ## Security posture

@@ -30,7 +30,7 @@ const CATEGORY_LEG = '00000000-0000-0000-0000-000000000ccc';
 const acct = (id: string, name: string, accountType: string, currencyCode: string): AccountSummary => ({
     id, name, ledgerId: LEDGER, parentId: null, accountType,
     categoryKind: accountType === 'category' ? 'expense' : null, currencyCode, isActive: true, isSystem: false,
-    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
 });
 
 const ACCOUNTS: AccountSummary[] = [
@@ -117,7 +117,7 @@ function BankHost({ mode, currency }: { mode: TxnRowMode; currency: string }) {
             saveError={error}
             cancelOnOutsideClick={false}
             onSavePatch={(body) => {
-                patchTransaction(LEDGER, HEADER, body, mode.kind === 'edit' ? mode.sourceAccountId : undefined)
+                patchTransaction(LEDGER, HEADER, { ...body, version: 1 }, mode.kind === 'edit' ? mode.sourceAccountId : undefined)
                     .then(() => setError(null), (e: unknown) => setError(saveRefusal(e)));
             }}
         />

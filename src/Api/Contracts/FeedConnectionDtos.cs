@@ -146,6 +146,9 @@ public sealed class PatchAccountFeedMappingRequest
 {
     public Guid FeedConnectionId { get; init; }
     public string SimpleFinAccountId { get; init; } = string.Empty;
+
+    /// <summary>The Coffer account's edit version as read (ADR-0126); required.</summary>
+    public long? Version { get; init; }
 }
 
 /// <summary>
@@ -166,6 +169,9 @@ public sealed class PatchAccountSyncFromDateRequest
     /// be in the future — the endpoint returns 422
     /// <c>sync-from-date-in-future</c> otherwise.</summary>
     public DateTime? SyncFromDate { get; init; }
+
+    /// <summary>The bound Coffer account's edit version as read (ADR-0126); required.</summary>
+    public long? Version { get; init; }
 }
 
 /// <summary>
@@ -193,4 +199,8 @@ public sealed record FeedConnectionAccountDto(
     /// transactions from <c>(this − 7d)</c> forward for this
     /// account; null = "no successful sync yet, full 90-day
     /// window next time." Null when unmapped.</summary>
-    DateTime? BoundLedgerAccountSyncFrom);
+    DateTime? BoundLedgerAccountSyncFrom,
+    /// <summary>The bound Coffer account's edit version (ADR-0126), which the unmap
+    /// (<c>If-Match</c>) and the sync-from-date edit (<c>version</c>) send back. Null when
+    /// unmapped.</summary>
+    long? BoundLedgerAccountVersion = null);

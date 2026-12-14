@@ -80,6 +80,10 @@ public static class CategoriesEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0126: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Categories, request.Version) is { } versionRequired)
+            return versionRequired;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -87,7 +91,8 @@ public static class CategoriesEndpoints
                 "Ledger not found or not visible to this user.");
 
         var result = await accounts.ReparentCategoryAsync(
-            ledgerId, categoryId, request.ParentId, dryRun: false, cancellationToken)
+            ledgerId, categoryId, request.ParentId, dryRun: false, cancellationToken,
+            EditStamp.User(request.Version))
             .ConfigureAwait(false);
         return result switch
         {
@@ -144,6 +149,10 @@ public static class CategoriesEndpoints
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+
+        // ADR-0126: the folded category's version, which the route requires.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.Categories, request.Version) is { } versionRequired)
+            return versionRequired;
         if (request.TargetId == Guid.Empty)
             return BusinessError.Problem(BusinessError.Codes.AccountNotInLedger,
                 "A target category is required.");
@@ -155,7 +164,8 @@ public static class CategoriesEndpoints
                 "Ledger not found or not visible to this user.");
 
         var outcome = await accounts.MergeCategoryAsync(
-            ledgerId, categoryId, request.TargetId, request.DryRun, cancellationToken)
+            ledgerId, categoryId, request.TargetId, request.DryRun, cancellationToken,
+            EditStamp.User(request.Version))
             .ConfigureAwait(false);
         return outcome.Result switch
         {
@@ -209,11 +219,16 @@ public static class CategoriesEndpoints
     private static async Task<IResult> DeleteAsync(
         Guid ledgerId,
         Guid categoryId,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         AccountsRepository accounts,
         CancellationToken cancellationToken)
     {
+        // ADR-0126: the version the client read, in If-Match, which the route requires.
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest, VersionedEntity.Categories);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -221,7 +236,8 @@ public static class CategoriesEndpoints
                 "Ledger not found or not visible to this user.");
 
         var outcome = await accounts.DeleteCategoryAsync(
-            ledgerId, categoryId, dryRun: false, cancellationToken).ConfigureAwait(false);
+            ledgerId, categoryId, dryRun: false, cancellationToken, EditStamp.User(version))
+            .ConfigureAwait(false);
         return outcome.Result switch
         {
             AccountsRepository.DeleteCategoryResult.Ok => Results.NoContent(),

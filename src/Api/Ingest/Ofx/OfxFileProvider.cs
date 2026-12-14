@@ -297,6 +297,7 @@ public sealed class OfxFileProvider : IFileProvider
         var providerKey = InvestmentKey(brokerId, acct.AccountNumber);
         var txList = stmt.Transactions;
         var inserted = 0;
+        var tally = new SecurityTally();
         // INVTRANLIST splits its children into two collections:
         // BankTransactions (INVBANKTRAN — cash deposits / withdrawals
         // in the brokerage cash sub-account) and InvestmentTransactions
@@ -323,7 +324,7 @@ public sealed class OfxFileProvider : IFileProvider
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var mapped = MapInvestmentTransaction(
-                    txn, providerKey, fiId: brokerId, secListIndex, errors);
+                    txn, providerKey, fiId: brokerId, secListIndex, errors, tally);
                 if (mapped is not null)
                 {
                     transactions.Add(mapped);
@@ -339,7 +340,46 @@ public sealed class OfxFileProvider : IFileProvider
             ProviderAccountId: providerKey,
             AccountType: "investment",
             Currency: stmt.DefaultCurrency,
-            TransactionCount: inserted));
+            TransactionCount: inserted,
+            Securities: tally.ToList()));
+    }
+
+    /// <summary>
+    /// The securities one investment statement's imported rows reference, keyed by the
+    /// resolved hint (<see cref="ResolveTicker"/>), in order of first appearance. Only a
+    /// row that is actually imported counts, so a security referenced only by a skipped
+    /// row is never offered for mapping.
+    /// </summary>
+    private sealed class SecurityTally
+    {
+        private readonly List<string> _order = new();
+        private readonly Dictionary<string, (string? Name, string? Ticker, string? Cusip, string? IdType, int Count)> _byHint
+            = new(StringComparer.Ordinal);
+
+        public void Add(string hint, OfxSecurityId securityRef, OfxSecurity? listed)
+        {
+            if (_byHint.TryGetValue(hint, out var seen))
+            {
+                _byHint[hint] = seen with { Count = seen.Count + 1 };
+                return;
+            }
+            _order.Add(hint);
+            var isCusip = string.Equals(securityRef.IdType, "CUSIP", StringComparison.OrdinalIgnoreCase);
+            _byHint[hint] = (
+                NullIfEmpty(listed?.Name),
+                NullIfEmpty(listed?.Ticker),
+                isCusip ? securityRef.Id : null,
+                securityRef.IdType,
+                1);
+        }
+
+        public IReadOnlyList<DiscoveredFileSecurity> ToList() => _order
+            .Select(h =>
+            {
+                var s = _byHint[h];
+                return new DiscoveredFileSecurity(h, s.Name, s.Ticker, s.Cusip, s.IdType, s.Count);
+            })
+            .ToList();
     }
 
     /// <summary>
@@ -405,7 +445,8 @@ public sealed class OfxFileProvider : IFileProvider
         string providerAccountId,
         string? fiId,
         IReadOnlyDictionary<string, OfxSecurity> secListIndex,
-        List<IngestError> errors)
+        List<IngestError> errors,
+        SecurityTally? tally = null)
     {
         // OfxInvestmentBankTransaction lives in a separate hierarchy
         // (it extends OfxStatementTransaction); the caller iterates
@@ -442,6 +483,11 @@ public sealed class OfxFileProvider : IFileProvider
         }
         if (payee is null && ticker is not null)
             payee = ticker;
+        if (ticker is not null && securityRef is not null)
+        {
+            secListIndex.TryGetValue(SecListKey(securityRef.Id, securityRef.IdType), out var listed);
+            tally?.Add(ticker, securityRef, listed);
+        }
 
         return new IngestedTransaction(
             ExternalId: txn.InstitutionId,

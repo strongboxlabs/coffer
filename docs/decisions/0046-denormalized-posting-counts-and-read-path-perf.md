@@ -25,8 +25,8 @@ whole account, or several accounts in a group, scans every row and pays
 it in full. The subqueries also inflate the view's planner cost, which
 is part of what trips Postgres JIT compilation on this view (the
 `resolved_transactions` join graph already compiles a large number of
-functions per query — the reason `ALTER ROLE coffer_app SET jit = off` exists, see the open-work backlog and
-`db/init/00-init-roles.sh`).
+functions per query — the reason `ALTER ROLE coffer_app SET jit = off` exists, see `db/init/00-init-roles.sh`
+and the close-out below).
 
 **Principle (the deciding one): optimize each layer independently.** The
 data layer must be fast *by design* — not because the UI happens to

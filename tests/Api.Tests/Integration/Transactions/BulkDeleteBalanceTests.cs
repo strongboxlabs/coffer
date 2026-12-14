@@ -234,8 +234,9 @@ public sealed class BulkDeleteBalanceTests : DatabaseTest
     /// there, the selection would take the moved row, which none of those reads saw.</para>
     /// <para>The delete holds the ledger write lock (migration 275), so a write that
     /// recomputes, a re-dating PATCH among them, waits for it and cannot move a row in
-    /// meanwhile, and so does a status mark (ADR-0119 D6). The move here writes no
-    /// transaction and takes no lock: renaming a tag, under a search that matches tag
+    /// meanwhile, and so does a status mark (ADR-0119 D6), and the tag rename does since
+    /// ADR-0126. The move here is a tag rename written on its own context, without the lock:
+    /// the state a writer that forgot the lock would leave, under a search that matches tag
     /// names.</para>
     /// </remarks>
     [Fact]
@@ -278,12 +279,16 @@ public sealed class BulkDeleteBalanceTests : DatabaseTest
 
         // The move: the moved row's tag is renamed into the filter. A new name, as a rename
         // onto keep-1 would be refused as a name that exists.
+        // Made on its own context, not through the tag route: the route takes the ledger
+        // write lock now (ADR-0126), so it waits for the delete and is refused as busy,
+        // and every other writer that could move a row into a filter takes it too. What
+        // is held here is the delete's own guard, should a writer ever not take the lock.
         async Task RenameAsync()
         {
-            var patch = await client.PatchAsJsonAsync(
-                $"/api/ledgers/{ledger.LedgerId}/tags/{otherTag}", new PatchTagRequest("keep-2", null));
-            Assert.True(patch.StatusCode == HttpStatusCode.NoContent,
-                $"expected 204, got {(int)patch.StatusCode}: {await patch.Content.ReadAsStringAsync()}");
+            await using var other = Db.NewDbContext();
+            var tag = await other.Tags.SingleAsync(t => t.Id == otherTag);
+            tag.Name = "keep-2";
+            await other.SaveChangesAsync();
         }
 
         var atDelete = new BeforeHeaderDelete(RenameAsync);

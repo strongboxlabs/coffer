@@ -7,12 +7,14 @@ import { ContextMenu, type ContextMenuAnchor } from '@/components/ui/ContextMenu
 import { RowActionsButton } from '@/components/ui/RowActionsButton';
 import { useFocusHandOff, useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { SkeletonRows } from '@/components/ui/Skeleton';
-import { unskipReminder } from '@/lib/api';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import { fetchReminderDetail, unskipReminder } from '@/lib/api';
 import { cn } from '@/lib/cn';
 import { useMutation } from '@/lib/mutation';
 import { formatLedgerDateCompact, shiftDateInputValue } from '@/lib/dates';
 import { estimateTitle, isEstimating } from '@/lib/reminderEstimate';
-import type { ReminderSummary, UpcomingOccurrence } from '@/lib/types';
+import type { ReminderDetail, ReminderSummary, UpcomingOccurrence } from '@/lib/types';
+import type { UnskipReminderResponse } from '@/lib/types/reminder';
 
 import { ReminderEditorDialog } from '../../reminders/ReminderEditorDialog';
 import { ReminderOccurrenceModal } from '../../reminders/ReminderOccurrenceModal';
@@ -306,8 +308,25 @@ function OccurrenceRow({ occ, auto, onAct, onEdit, actRef, menuRef }: {
 
     // Undo is pending until the restore and the refetch it starts have landed:
     // a second press sends nothing (ADR-0023 §L), and a refusal is shown.
+    // An occurrence carries no version, so the series' is read from the server when Undo is
+    // pressed (FU-100, ADR-0126), never from the reminders list: that list is not on screen
+    // on the home screen, so its cache can hold a version older than this session's own skip.
+    const conflict = useEntityConflict();
     const unskip = useMutation({
-        mutationFn: () => unskipReminder(home.ledgerId, occ.reminderId, occ.date),
+        mutationFn: async () => {
+            const version = (await queryClient.fetchQuery({
+                queryKey: ['reminders', 'detail', home.ledgerId, occ.reminderId],
+                queryFn: () => fetchReminderDetail(home.ledgerId, occ.reminderId),
+                staleTime: 0,
+            })).version;
+            return conflict.guard<UnskipReminderResponse, ReminderDetail>({
+                noun: 'reminder',
+                action: 'change',
+                version,
+                send: (v) => unskipReminder(home.ledgerId, occ.reminderId, occ.date, v),
+            });
+        },
+        // Use current also lands here: nothing was sent, and the lists show the series now.
         onSuccess: () => queryClient.invalidateQueries({ queryKey: ['reminders'] }),
     });
 
@@ -387,6 +406,7 @@ function OccurrenceRow({ occ, auto, onAct, onEdit, actRef, menuRef }: {
             ) : null}
             <span className={ROW_MENU}><RowActionsButton ref={menuRefs} label={`Actions for ${name}`} onOpen={setMenu} /></span>
             {menu ? <ContextMenu anchor={menu} items={items} onClose={() => setMenu(null)} /> : null}
+            {conflict.dialog}
         </li>
     );
 }

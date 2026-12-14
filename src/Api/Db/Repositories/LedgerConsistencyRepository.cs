@@ -1557,10 +1557,7 @@ public sealed partial class LedgerConsistencyRepository
             var drifted = before.AllMismatches
                 .Select(m => m.HeaderId).Where(id => id is not null).Select(id => id!.Value)
                 .Distinct().ToList();
-            await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
-                .ConfigureAwait(false);
-            await LegNotes.RecomputeAsync(_db, drifted, cancellationToken).ConfigureAwait(false);
-            await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await RepairStoredNotesAsync(ledgerId, drifted, cancellationToken).ConfigureAwait(false);
             return before.Projection;
         }
 
@@ -1698,6 +1695,23 @@ public sealed partial class LedgerConsistencyRepository
             .ToList();
         await _holdings.RecomputeAsync(pairs, cancellationToken).ConfigureAwait(false);
         return before.Projection;
+    }
+
+    /// <summary>
+    /// The stored-notes repair: the recompute every writer runs, over the headers whose stored
+    /// memo-and-tags presentation drifted from its inputs, under the ledger's write lock. A
+    /// drifted header's presentation is what an editor loads and sends back, so each is bumped
+    /// once, with no check (ADR-0125 D6, background bump); a healthy ledger lists none and
+    /// writes nothing.
+    /// </summary>
+    private async Task RepairStoredNotesAsync(
+        Guid ledgerId, IReadOnlyList<Guid> drifted, CancellationToken cancellationToken)
+    {
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+        await LegNotes.RecomputeAsync(_db, drifted, cancellationToken).ConfigureAwait(false);
+        await TransactionBackgroundBumps.BumpAsync(_db, ledgerId, drifted, cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1843,14 +1857,21 @@ public sealed partial class LedgerConsistencyRepository
                         .Where(l => ids.Contains(l.HeaderId))
                         .ToListAsync(cancellationToken)
                         .ConfigureAwait(false);
+                    var rewritten = new HashSet<Guid>();
                     foreach (var posting in legs.GroupBy(l => (l.HeaderId, l.PostingIndex))
                                  .Where(g => postings.Contains(g.Key)))
                     {
                         var line = posting.Single(l => categoryIds.Contains(l.AccountId));
                         var real = posting.Single(l => !categoryIds.Contains(l.AccountId));
+                        if (line.Amount == -real.Amount) continue;
                         line.Amount = -real.Amount;
+                        rewritten.Add(posting.Key.HeaderId);
                     }
                     await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    // The category lines an editor loads changed: a background bump, once per
+                    // header however many of its postings were mirrored (ADR-0125 D6).
+                    await TransactionBackgroundBumps.BumpAsync(_db, ledgerId, rewritten, cancellationToken)
+                        .ConfigureAwait(false);
                 }
 
                 // A reminder's template holds no balance, and no balance guard may touch one:

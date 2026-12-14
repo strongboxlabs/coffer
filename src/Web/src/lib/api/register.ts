@@ -15,6 +15,7 @@ import type {
     SetReconStatusRequest,
 } from '../types/register';
 import { request } from './_request';
+import { ifMatchHeaders } from './transactionVersion';
 
 /** Direction values for the cursor (mirror of `RegisterRepository.DirectionBefore/After`). */
 export type RegisterDirection = 'before' | 'after';
@@ -303,10 +304,11 @@ export function setReconStatus(
 export function deleteTransaction(
     ledgerId: string,
     headerId: string,
+    version: number,
 ): Promise<DeleteTransactionResponse> {
     return request<DeleteTransactionResponse>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/transactions/${encodeURIComponent(headerId)}`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: ifMatchHeaders(version) },
     );
 }
 

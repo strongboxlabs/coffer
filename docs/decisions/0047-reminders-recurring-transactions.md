@@ -74,7 +74,9 @@ the **view layer**:
   selection read it and never see templates by construction.
 - **A new `recurring_reminders` view** joins template headers + their
   legs to the `recurring_transactions` metadata → the **reminders** read
-  surface.
+  surface. (Never built: no such view exists. The reminders surface is
+  an application query that joins `recurring_transactions` to its
+  template headers.)
 - **The recompute functions read live data only.** This is the one hard
   invariant: a template's legs must NEVER reach
   `txn_header_account_balances` or `holdings`. `fn_recompute_balances_for_account`
@@ -104,7 +106,10 @@ The table slims to *recurrence* concerns and points at the template:
   template `txn_header`. The denormalized transaction-shape columns
   (`source_account_id` / `target_account_id` / `amount` / `memo` /
   `description`) are dropped; that data now lives on the template
-  header + legs.
+  header + legs. (`source_account_id` was re-added nullable in migration
+  125 as a display/query pointer with a ledger-scoped composite FK, not
+  as transaction shape; migration 126 catches up older databases. The
+  other columns stay dropped.)
 - Retained: `start_date`, `end_date`, `next_due_date` (maintained
   cursor), `last_acknowledged_date`, `is_loan_reminder` (**passive** in
   this design — carried through from import, no behavior), `is_active`,
@@ -389,8 +394,8 @@ round-trip the new table and keeps
 
 - Series **hard-delete** endpoint (disable supersedes it; the template FK is
   `ON DELETE RESTRICT`, so delete is its own small slice).
-- **Unskip** (`DELETE /{id}/skip`).
+- **Unskip** (`DELETE /{id}/skip`) (since shipped: ADR-0049).
 - `recurring_occurrence_exceptions.exception_kind` discriminator (added when the
   occurrence-override slice needs it).
-- The SPA (list -> recurrence editor -> calendar/agenda -> approve-to-fire).
-- Auto-commit firing worker (`auto_commit_days_before` is captured, not acted on).
+- The SPA (list -> recurrence editor -> calendar/agenda -> approve-to-fire) (since shipped: ADR-0049).
+- Auto-commit firing worker (`auto_commit_days_before` is captured, not acted on) (since shipped: ADR-0097).

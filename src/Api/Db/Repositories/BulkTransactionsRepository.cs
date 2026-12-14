@@ -82,7 +82,7 @@ namespace Coffer.Api.Db.Repositories;
 /// that wrote without it, and the balance guard opens only under it (ADR-0119), so the
 /// status-only recon path, which recomputes nothing, takes it too.</para>
 /// </remarks>
-internal sealed class BulkTransactionsRepository
+internal sealed partial class BulkTransactionsRepository
 {
     private readonly AppDbContext _db;
     private readonly LegDerivedRecomputeService _balances;
@@ -206,6 +206,30 @@ internal sealed class BulkTransactionsRepository
             .AnyAsync(cancellationToken)
             .ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// ADR-0125: a user-visible bulk write over an explicit selection that named versions
+    /// (<see cref="SelectionRequest.HeaderVersions"/>) is refused whole when any named
+    /// header's stored version differs: nothing written. Called under the ledger write lock,
+    /// before the selection is resolved. A select-all is exempt (its rows are a predicate
+    /// resolved at apply time, with no version a client holds), and so is a system write
+    /// (undo-import, the demo), which names none.
+    /// </summary>
+    private async Task RefuseStaleSelectionAsync(
+        Guid ledgerId, SelectionRequest selection, bool userWrite, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        if (!userWrite || selection.Kind != "explicit" || selection.HeaderVersions is not { Count: > 0 } named)
+            return;
+        var selected = selection.HeaderIds.ToHashSet();
+        var expected = named.Where(kv => selected.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value);
+        await TransactionVersions.RefuseAnyStaleAsync(_db, ledgerId, expected, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>What a set-based write adds to each header's version: 1 for a user-visible
+    /// write, 0 for a system one (ADR-0125).</summary>
+    private static long VersionBump(bool userWrite) => userWrite ? 1L : 0L;
 
     /// <summary>
     /// Build the IQueryable that materialises the user's
@@ -846,7 +870,8 @@ internal sealed class BulkTransactionsRepository
         Guid ledgerId,
         SelectionRequest selection,
         bool hardDeleteSourcedRows = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool userWrite = false)
     {
         // The ledger write lock (migration 275) is the transaction's first statement,
         // before the selection is resolved: the delete's cascade row-locks the stored
@@ -855,6 +880,7 @@ internal sealed class BulkTransactionsRepository
         // joins its transaction.
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
+        await RefuseStaleSelectionAsync(ledgerId, selection, userWrite, cancellationToken).ConfigureAwait(false);
 
         var query = await BuildSelectionQueryAsync(ledgerId, selection, cancellationToken)
             .ConfigureAwait(false);
@@ -1008,6 +1034,7 @@ internal sealed class BulkTransactionsRepository
 
         // Soft-hide everything else. Re-source / re-sync upserts
         // back into the same row but leaves is_hidden alone.
+        var versionBump = VersionBump(userWrite);
         var softHidden = await _db.TxnHeaders
             .Where(h => hiddenIds.Contains(h.Id))
             .ExecuteUpdateAsync(
@@ -1016,7 +1043,9 @@ internal sealed class BulkTransactionsRepository
                     // Soft-delete also clears needs_review (ADR-0052 D3) so a
                     // deleted row can't linger in the review queue as
                     // hidden-but-pending.
-                    .SetProperty(h => h.NeedsReview, _ => false),
+                    .SetProperty(h => h.NeedsReview, _ => false)
+                    // ADR-0125: a user's hide is one bump; undo-import's is a system write.
+                    .SetProperty(h => h.Version, h => h.Version + versionBump),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -1105,11 +1134,13 @@ internal sealed class BulkTransactionsRepository
     public async Task<int> BulkUnhideAsync(
         Guid ledgerId,
         SelectionRequest selection,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool userWrite = false)
     {
         // The ledger write lock (migration 275) first, as the bulk delete takes it.
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
+        await RefuseStaleSelectionAsync(ledgerId, selection, userWrite, cancellationToken).ConfigureAwait(false);
 
         var query = await BuildSelectionQueryAsync(ledgerId, selection, cancellationToken)
             .ConfigureAwait(false);
@@ -1179,10 +1210,13 @@ internal sealed class BulkTransactionsRepository
         // re-derived, as a single delete's save re-derives the day it hides.
         var tradeDays = await TradeDaysAsync(selected, cancellationToken).ConfigureAwait(false);
 
+        var versionBump = VersionBump(userWrite);
         var unhidden = await _db.TxnHeaders
             .Where(h => selectedIds.Contains(h.Id))
             .ExecuteUpdateAsync(
-                setters => setters.SetProperty(h => h.IsHidden, _ => false),
+                setters => setters
+                    .SetProperty(h => h.IsHidden, _ => false)
+                    .SetProperty(h => h.Version, h => h.Version + versionBump),
                 cancellationToken)
             .ConfigureAwait(false);
 
@@ -1210,6 +1244,55 @@ internal sealed class BulkTransactionsRepository
         await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
         await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return unhidden;
+    }
+
+    /// <summary>
+    /// Bulk approve the selection (FU-030): clear <c>needs_review</c> on every selected
+    /// header that still has it, in one statement under the ledger write lock, so the
+    /// selection is approved whole or not at all. The selection is an explicit list of
+    /// ids or a select-all over its view, usually the Needs review view; an explicit
+    /// selection is not scoped to that view. Only a row that needs review is approved
+    /// and counted: an approved, hidden, unknown or merged-away id is left as it is
+    /// (approving an approved row is not an error, as the single approve). Approval
+    /// changes no leg, date or amount, so no balance, holding or trade day moves and
+    /// there is nothing to recompute. Returns the number approved.
+    /// </summary>
+    public async Task<int> BulkApproveAsync(
+        Guid ledgerId,
+        SelectionRequest selection,
+        CancellationToken cancellationToken = default,
+        bool userWrite = false)
+    {
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+        await RefuseStaleSelectionAsync(ledgerId, selection, userWrite, cancellationToken).ConfigureAwait(false);
+
+        var query = await BuildSelectionQueryAsync(ledgerId, selection, cancellationToken)
+            .ConfigureAwait(false);
+        if (query is null) return 0;
+
+        // The selection is read once, in this transaction, and the update acts on exactly
+        // those headers: asked again, a select-all over the Needs review view would also
+        // take a row a sync flagged between the read and the write.
+        var ids = await query
+            .Where(h => h.NeedsReview && h.IsMergedInto == null && !h.IsHidden)
+            .Select(h => h.Id)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (ids.Count == 0) return 0;
+
+        var versionBump = VersionBump(userWrite);
+        var approved = await _db.TxnHeaders
+            .Where(h => ids.Contains(h.Id) && h.NeedsReview)
+            .ExecuteUpdateAsync(
+                setters => setters
+                    .SetProperty(h => h.NeedsReview, _ => false)
+                    .SetProperty(h => h.Version, h => h.Version + versionBump),
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return approved;
     }
 
     /// <summary>
@@ -1456,13 +1539,15 @@ internal sealed class BulkTransactionsRepository
     /// </summary>
     public async Task<BulkMoveResult> BulkMoveAccountAsync(
         Guid ledgerId, SelectionRequest selection, Guid targetAccountId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool userWrite = false)
     {
         // The ledger write lock (migration 275) before the checks, so what they read is
         // what the move writes over: no other recomputing write to the ledger lands
         // between them.
         await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
             .ConfigureAwait(false);
+        await RefuseStaleSelectionAsync(ledgerId, selection, userWrite, cancellationToken).ConfigureAwait(false);
 
         var target = await _db.Accounts.AsNoTracking()
             .Where(a => a.Id == targetAccountId && a.LedgerId == ledgerId)
@@ -1567,6 +1652,12 @@ internal sealed class BulkTransactionsRepository
                 _db, ledgerId, sourceAccountId, targetAccountId, movedHeaderIds, cancellationToken)
             .ConfigureAwait(false);
         await ClearInvestmentEventAsync(converting, cancellationToken).ConfigureAwait(false);
+        // ADR-0125: a user's move is one bump on each header it moved.
+        if (userWrite)
+            await _db.TxnHeaders
+                .Where(h => movedHeaderIds.Contains(h.Id))
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.Version, h => h.Version + 1), cancellationToken)
+                .ConfigureAwait(false);
         // The legs, the owner and the action changed without the change tracker.
         await LegNotes.RecomputeAsync(_db, movedHeaderIds, cancellationToken).ConfigureAwait(false);
 

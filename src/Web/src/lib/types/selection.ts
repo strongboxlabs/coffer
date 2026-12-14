@@ -35,6 +35,16 @@ export type SelectionStatusFilter =
  *     minus `excludeIds`*. Captures Gmail's "all 1247 selected"
  *     semantics in one round-trip.
  */
+/**
+ * A selection as the bulk writes take it (FU-100): an explicit one names the version of
+ * every header it lists, a select-all names none. `withHeaderVersions` is how a
+ * `SelectionRequest` becomes one, so a write cannot be handed an explicit selection
+ * without them.
+ */
+export type VersionedSelectionRequest =
+    | Extract<SelectionRequest, { kind: 'all' }>
+    | (Extract<SelectionRequest, { kind: 'explicit' }> & { headerVersions: Record<string, number> });
+
 export type SelectionRequest =
     | {
           kind: 'explicit';
@@ -48,6 +58,11 @@ export type SelectionRequest =
            *  the server refuses a bulk change naming a row this register shows
            *  read-only, and it needs the register's scope to know which. */
           includeSubcategories?: boolean;
+          /** Each named header's version as the window shows it (FU-100). The server
+           *  refuses the whole write with 409 `bulk-version-conflict` when any has moved
+           *  on. Filled in by `withHeaderVersions` when the action runs; a select-all
+           *  carries none. */
+          headerVersions?: Record<string, number>;
       }
     | {
           kind: 'all';
@@ -132,6 +147,40 @@ export interface BulkDeleteResponse {
 export interface BulkUnhideResponse {
     unhidden: number;
 }
+
+/** Mirror of API `BulkApproveResponse` (FU-030): how many rows were approved. A row
+ *  already approved is left as it is and not counted. */
+export interface BulkApproveResponse {
+    approved: number;
+}
+
+/** The register field a bulk edit sets (FU-027). */
+export type BulkEditField = 'payee' | 'memo' | 'date' | 'tags' | 'category';
+
+/** Mirror of API `BulkEditExclusion`: one reason a select-all left rows out, with how many. */
+export interface BulkEditExclusion {
+    reason: string;
+    count: number;
+}
+
+/** Mirror of API `BulkEditResponse` (FU-027). `changed` rows were written; `unchanged` already
+ *  held the value; `excluded` is the select-all's rows that cannot take the edit, `excludedBy`
+ *  their reasons. An explicit selection naming such a row is refused whole instead. */
+export interface BulkEditResponse {
+    changed: number;
+    unchanged: number;
+    excluded: number;
+    excludedBy: BulkEditExclusion[];
+}
+
+/** The value a bulk edit sets. `payee` and `memo` are text (blank clears), `date` is
+ *  `YYYY-MM-DD`, `tags` the full tag names, `category` an account id. */
+export type BulkEditValue =
+    | { field: 'payee'; payee: string }
+    | { field: 'memo'; memo: string }
+    | { field: 'date'; date: string }
+    | { field: 'tags'; tags: string[] }
+    | { field: 'category'; categoryId: string };
 
 /** Mirror of API `BulkMoveAccountResponse` (ADR-0072 D3). */
 export interface BulkMoveAccountResponse {

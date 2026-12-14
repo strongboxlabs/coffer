@@ -192,7 +192,7 @@ rounded figure would give a re-imported row a new id and import it a second time
 
 ## Verification
 
-Integration tests (`QifIngestTests`, 9 cases) cover
+Integration tests (`QifIngestTests`) cover
 preview (supported count + skip warnings), the empty-upload 422,
 action mapping + ticker-hint extraction + prefill carriers,
 `online_match_fitid` staying NULL on every QIF row, the buy-negative /

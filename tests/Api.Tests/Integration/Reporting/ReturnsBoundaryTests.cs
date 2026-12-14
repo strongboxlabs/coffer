@@ -68,6 +68,16 @@ public sealed class ReturnsBoundaryTests : DatabaseTest
         Assert.True(Math.Abs(r.TimeWeightedReturn!.Value - expectedTwr) <= 1e-6,
             $"{p.Name}: TWR {r.TimeWeightedReturn}, expected {expectedTwr} " +
             $"({ratio} over {r.TimeWeightedCoveredDays} days)");
+
+        // The cumulative figure is the raw price move itself, not annualized, at every
+        // magnitude, and the annualized rate round-trips from it over the covered days.
+        Assert.NotNull(r.TimeWeightedCumulative);
+        Assert.True(Math.Abs(r.TimeWeightedCumulative!.Value - (ratio - 1.0)) <= 1e-6,
+            $"{p.Name}: cumulative {r.TimeWeightedCumulative}, expected {ratio - 1.0}");
+        var roundTrip = Math.Pow(1.0 + r.TimeWeightedCumulative.Value, 365.0 / r.TimeWeightedCoveredDays!.Value) - 1.0;
+        Assert.True(Math.Abs(r.TimeWeightedReturn!.Value - roundTrip) <= 1e-9,
+            $"{p.Name}: TWR {r.TimeWeightedReturn} does not round-trip from cumulative " +
+            $"{r.TimeWeightedCumulative} ({roundTrip})");
     }
 
     /// <summary>
@@ -89,7 +99,7 @@ public sealed class ReturnsBoundaryTests : DatabaseTest
     [Fact]
     public async Task The_same_price_move_returns_the_same_at_every_magnitude()
     {
-        var byCase = new List<(string Name, double Twr)>();
+        var byCase = new List<(string Name, double Twr, double Cumulative)>();
 
         foreach (var p in Boundary.All)
         {
@@ -109,7 +119,8 @@ public sealed class ReturnsBoundaryTests : DatabaseTest
                 nowUtc: Utc(2024, 6, 2));
 
             Assert.NotNull(r.TimeWeightedReturn);
-            byCase.Add((p.Name, r.TimeWeightedReturn!.Value));
+            Assert.NotNull(r.TimeWeightedCumulative);
+            byCase.Add((p.Name, r.TimeWeightedReturn!.Value, r.TimeWeightedCumulative!.Value));
         }
 
         var baseline = byCase[0];
@@ -118,6 +129,9 @@ public sealed class ReturnsBoundaryTests : DatabaseTest
             Assert.True(Math.Abs(other.Twr - baseline.Twr) <= 1e-9,
                 $"TWR diverged by magnitude: {baseline.Name} {baseline.Twr} vs " +
                 $"{other.Name} {other.Twr}");
+            Assert.True(Math.Abs(other.Cumulative - baseline.Cumulative) <= 1e-9,
+                $"cumulative diverged by magnitude: {baseline.Name} {baseline.Cumulative} vs " +
+                $"{other.Name} {other.Cumulative}");
         }
     }
 }

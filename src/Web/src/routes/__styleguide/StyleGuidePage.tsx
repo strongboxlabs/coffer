@@ -154,13 +154,13 @@ function Section({ id, title, children }: { id?: string; title: string; children
 
 /** A small palette for the tag-line demo; the provider keys on lower-cased name. */
 const STYLEGUIDE_TAG_DTOS = [
-    { id: 'g1', name: 'Project A', color: '#2563eb', usageCount: 12, transactionCount: 12 },
-    { id: 'g2', name: 'Project B', color: '#16a34a', usageCount: 8, transactionCount: 8 },
-    { id: 'g3', name: 'Project C', color: '#d97706', usageCount: 5, transactionCount: 5 },
-    { id: 'g4', name: 'Project D', color: '#9333ea', usageCount: 3, transactionCount: 3 },
-    { id: 'g5', name: 'Tax Deductible 2024', color: '#dc2626', usageCount: 21, transactionCount: 21 },
-    { id: 'g6', name: 'Kitchen Remodel Phase 2 Contractor Payments 2024', color: '#0891b2', usageCount: 2, transactionCount: 2 },
-    { id: 'g7', name: 'Phase 1 / Phase 2', color: '#64748b', usageCount: 1, transactionCount: 1 },
+    { id: 'g1', name: 'Project A', color: '#2563eb', version: 1, usageCount: 12, transactionCount: 12 },
+    { id: 'g2', name: 'Project B', color: '#16a34a', version: 1, usageCount: 8, transactionCount: 8 },
+    { id: 'g3', name: 'Project C', color: '#d97706', version: 1, usageCount: 5, transactionCount: 5 },
+    { id: 'g4', name: 'Project D', color: '#9333ea', version: 1, usageCount: 3, transactionCount: 3 },
+    { id: 'g5', name: 'Tax Deductible 2024', color: '#dc2626', version: 1, usageCount: 21, transactionCount: 21 },
+    { id: 'g6', name: 'Kitchen Remodel Phase 2 Contractor Payments 2024', color: '#0891b2', version: 1, usageCount: 2, transactionCount: 2 },
+    { id: 'g7', name: 'Phase 1 / Phase 2', color: '#64748b', version: 1, usageCount: 1, transactionCount: 1 },
 ];
 
 const STYLEGUIDE_TAGS = [

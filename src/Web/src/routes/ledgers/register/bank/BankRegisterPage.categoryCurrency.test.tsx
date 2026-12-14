@@ -34,7 +34,7 @@ const LEDGER: LedgerSummary = { id: LEDGER_ID, name: 'Ledger A', role: 'owner', 
 
 const base = {
     ledgerId: LEDGER_ID, parentId: null, currencyCode: 'USD', isActive: true, isSystem: false,
-    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
 } satisfies Omit<AccountSummary, 'id' | 'name' | 'accountType' | 'categoryKind'>;
 
 const ACCOUNTS: AccountSummary[] = [
@@ -54,6 +54,7 @@ const row = (over: Partial<BankRow> & Pick<BankRow, 'id' | 'headerId' | 'payee'>
     counterpartyAccountType: 'bank', clearedAt: null, clearedByUserId: null, createdAt: '2026-10-02T12:00:00Z',
     onlineMatchFitid: null, onlineMatchFiId: null, needsReview: false, providerRawPayload: null,
     headerAccountNetAmount: null, providerKey: null, isMergeWinner: false, importSource: null, derivedAction: null,
+    version: 1,
     accountPostingsOnHeader: 1, headerTotalPostings: 2,
     ...over,
 });
@@ -192,6 +193,7 @@ describe('a split a category owns, paid from accounts in different currencies', 
     const splitLeg = (over: Partial<BankRow> & Pick<BankRow, 'id' | 'legIndex'>): BankRow => row({
         headerId: 'hdr-s', payee: 'Payee S', txnGroupId: 'grp-s', notesKind: 'splitSide',
         headerAccountNetAmount: 30, accountPostingsOnHeader: 2, headerTotalPostings: 4,
+        version: 1,
         ...over,
     });
     const MIXED_LEGS: BankRow[] = [

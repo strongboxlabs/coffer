@@ -78,6 +78,9 @@ public sealed class ReturnsSeriesTests : DatabaseTest
         Assert.Equal(
             scalar.TimeWeightedReturn!.Value,
             Math.Pow(last.Index!.Value / 100.0, 1.0 / scalar.TimeWeightedCoveredYears!.Value) - 1.0, 9);
+        // The cumulative figure is the last index itself, not annualized.
+        Assert.NotNull(scalar.TimeWeightedCumulative);
+        Assert.Equal(last.Index!.Value / 100.0 - 1.0, scalar.TimeWeightedCumulative!.Value, 9);
         Assert.Equal(scalar.Gain, last.Gain);
     }
 
@@ -877,6 +880,10 @@ public sealed class ReturnsSeriesTests : DatabaseTest
         Assert.Equal(6, await AssertMatchesScalarAsync(ledger, usdSeries, BookFrom));
         Assert.Equal(5, await AssertMatchesScalarAsync(ledger, eurSeries, BookFrom));
 
+        // The ledger's cumulative figure is the series' last index, in the reporting currency.
+        var ledgerScalar = await ScalarWindowAsync(ledger, null, BookFrom, Utc(2024, 6, 30));
+        Assert.Equal(all.Points[^1].Index!.Value / 100.0 - 1.0, ledgerScalar.TimeWeightedCumulative!.Value, 9);
+
         var alone = Assert.Single((await SeriesAsync(ledger, eur.Id, false, BookFrom, Utc(2024, 6, 30))).Series);
         Assert.Equal("EUR", alone.CurrencyCode);
         Assert.Equal(5, alone.Points.Count(p => p.Index is not null));
@@ -939,6 +946,14 @@ public sealed class ReturnsSeriesTests : DatabaseTest
 
         Assert.Equal(6, await AssertMatchesScalarAsync(ledger, result.Series.Single(s => s.AccountId == usd.Id), BookFrom));
         Assert.Equal(5, await AssertMatchesScalarAsync(ledger, result.Series.Single(s => s.AccountId == eur.Id), BookFrom));
+
+        // The scalar report for the same ledger window fails closed the same way: the
+        // cumulative figure is null alongside the rate, with the rate's reason.
+        var scalar = await ScalarWindowAsync(ledger, null, BookFrom, Utc(2024, 6, 30));
+        Assert.Null(scalar.TimeWeightedReturn);
+        Assert.Null(scalar.TimeWeightedCumulative);
+        Assert.NotNull(scalar.TimeWeightedUnavailableReason);
+        Assert.NotEmpty(scalar.RateUnavailable);
     }
 
     [Fact]

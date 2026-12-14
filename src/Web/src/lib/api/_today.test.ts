@@ -79,7 +79,7 @@ describe('reminder calls send no date of their own', () => {
         ['reminder detail', () => fetchReminderDetail('l1', 'r1')],
         ['reminder detail, for an occurrence', () => fetchReminderDetail('l1', 'r1', '2026-01-10')],
         ['reminder fire, bank', () => fireReminderBank('l1', 'r1', {
-            occurrenceDate: '2026-01-10', sourceAccountId: 'a1', postings: [],
+            version: 1, occurrenceDate: '2026-01-10', sourceAccountId: 'a1', postings: [],
             notes: { side: 'a1' },
         })],
     ];

@@ -37,6 +37,12 @@ public static class ProblemDetailsExtensions
         // A write aimed at a row an in-kind conversion locks is a 422 in its own words
         // (InKindLinks).
         services.AddExceptionHandler<InKindLockedExceptionHandler>();
+        // A write that named a stale transaction version is the one 409 of the API, with the
+        // header's current version and entries (ADR-0125).
+        services.AddExceptionHandler<TransactionVersionConflictExceptionHandler>();
+        // The same for an account, category, security, reminder, tag or budget cell (ADR-0126);
+        // its body's `current` comes from the IEntityConflictReader the entity registers.
+        services.AddExceptionHandler<EntityVersionConflictExceptionHandler>();
         // A write that must re-plan a later transfer which a missing rate cannot price is a
         // 422 naming the rates (ADR-0119 D13).
         services.AddExceptionHandler<LaterTransferRateUnavailableExceptionHandler>();

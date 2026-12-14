@@ -19,7 +19,7 @@ const OTHER_ID = coloured[1]!;
 
 const row = (over: Partial<InvestmentRow>): InvestmentRow => ({
     ...NO_NOTES,
-    kind: 'investment', id: 'leg-1', accountId: 'brokerage', payee: 'Payee One', amount: -10,
+    kind: 'investment', version: 1, id: 'leg-1', accountId: 'brokerage', payee: 'Payee One', amount: -10,
     postedAt: '2026-10-02T12:00:00Z', transactedAt: null, status: 'uncleared', isHidden: false,
     balanceAfter: 0, origin: 'manual', isPending: false, investmentAction: 'misc', externalId: null,
     currencyCode: 'USD',

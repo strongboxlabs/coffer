@@ -43,7 +43,7 @@ const account = (over: Partial<AccountSummary> & { id: string; name: string }): 
     feedConnectionId: null,
     needsReviewCount: 0,
     holdingsAccountId: null,
-    isTradeCommission: false,
+    version: 1, isTradeCommission: false,
     ...over,
 });
 
@@ -56,7 +56,7 @@ const ACCOUNTS = [
 ];
 
 const dict = (names: readonly string[]): TagDto[] =>
-    names.map((name, i) => ({ id: `t${i}`, name, color: null, usageCount: 1, transactionCount: 1 }));
+    names.map((name, i) => ({ id: `t${i}`, name, color: null, version: 1, usageCount: 1, transactionCount: 1 }));
 
 /** Dining's side of a one-split Checking entered. */
 function diningSide(over: Partial<Extract<TxnRowMode, { kind: 'edit' }>> = {}): TxnRowMode {

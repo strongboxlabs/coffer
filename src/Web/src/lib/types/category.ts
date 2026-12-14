@@ -20,6 +20,9 @@ export interface CategoryNode {
     parentId: string | null;
     isActive: boolean;
     isSystem: boolean;
+    /** The category's edit version (FU-100, ADR-0126): sent back by a rename, reparent,
+     *  merge or delete so a write against a row that has moved on is refused. */
+    version: number;
     transactionCount: number;
     childCount: number;
     /** Signed sum of the category's own leg amounts, each converted into the
@@ -49,6 +52,8 @@ export interface CategoryList {
  *  `null` moves the category to the top level. */
 export interface ReparentCategoryRequest {
     parentId: string | null;
+    /** The version of the category being moved, as the tree showed it. */
+    version: number;
 }
 
 /** Body of `POST /api/ledgers/{ledgerId}/categories/{id}/merge`.
@@ -56,6 +61,8 @@ export interface ReparentCategoryRequest {
 export interface MergeCategoryRequest {
     targetId: string;
     dryRun?: boolean;
+    /** The version of the category being folded away (the source), as the tree showed it. */
+    version: number;
 }
 
 /** Response of the merge endpoint — counts moved (or that would move,

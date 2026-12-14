@@ -6,11 +6,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RemindersUpcomingPanel } from './RemindersUpcomingPanel';
 import * as apiModule from '@/lib/api';
 import { formatSignedAmount } from '@/lib/money';
-import type { UpcomingOccurrence } from '@/lib/types';
+import type { ReminderDetail, UpcomingOccurrence } from '@/lib/types';
 
 vi.mock('@/lib/api', () => ({
     fetchUpcomingReminders: vi.fn(),
     unskipReminder: vi.fn(),
+    fetchReminderDetail: vi.fn(),
     ApiError: class ApiError extends Error {
         status: number; detail: string; code?: string;
         constructor(status: number, detail: string, code?: string) {
@@ -42,6 +43,7 @@ vi.mock('./ReminderOccurrenceModal', async () => {
 
 const fetchUpcomingReminders = vi.mocked(apiModule.fetchUpcomingReminders);
 const unskipReminder = vi.mocked(apiModule.unskipReminder);
+const fetchReminderDetail = vi.mocked(apiModule.fetchReminderDetail);
 const LEDGER = 'ledger-1';
 
 const now = new Date();
@@ -68,6 +70,8 @@ function renderPanel() {
 beforeEach(() => {
     vi.clearAllMocks();
     fetchUpcomingReminders.mockResolvedValue([occ({})]);
+    // An occurrence carries no version: with no reminders list held, the series' detail gives it.
+    fetchReminderDetail.mockResolvedValue({ id: 'r1', version: 7 } as ReminderDetail);
 });
 
 afterEach(() => {
@@ -171,6 +175,8 @@ describe('RemindersUpcomingPanel', () => {
         await waitFor(() => expect(unskipReminder).toHaveBeenCalledTimes(1));
         // The slot, and only the slot, is what gets restored.
         expect(unskipReminder.mock.calls[0][2]).toBe(TODAY);
+        // ...at the series' version, read from its detail since no list is held.
+        expect(unskipReminder.mock.calls[0][3]).toBe(7);
     });
 
     it('a posted occurrence stays read-only — undoing it is a register action', async () => {

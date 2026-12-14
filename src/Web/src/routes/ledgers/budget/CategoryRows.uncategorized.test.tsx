@@ -24,7 +24,7 @@ const SYSTEM_ID = coloured[0]!;
 const OWN_ID = coloured[1]!;
 
 const row = (categoryId: string, name: string): BudgetCategoryRow => ({
-    categoryId, name, parentId: null, actual: 20, typical: 10, target: null, targetCurrencyCode: null, mark: 10,
+    categoryId, name, parentId: null, actual: 20, typical: 10, target: null, targetCurrencyCode: null, targetVersion: 0, mark: 10,
 });
 
 function renderRows() {

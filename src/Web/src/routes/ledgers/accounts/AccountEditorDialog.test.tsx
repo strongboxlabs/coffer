@@ -33,13 +33,13 @@ const bank: AccountSummary = {
     id: 'a1', ledgerId: LEDGER, parentId: null, name: 'Checking', accountType: 'bank',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
     feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false, institutionName: 'Bank X',
+    isTradeCommission: false, institutionName: 'Bank X', version: 1,
 };
 
 const bankDetail: AccountDetail = {
     id: 'a1', ledgerId: LEDGER, parentId: null, name: 'Checking', accountType: 'bank',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
-    institutionName: 'Bank X', accountNumber: '1234', routingNumber: '5678',
+    version: 1, institutionName: 'Bank X', accountNumber: '1234', routingNumber: '5678',
     accountUrl: null, notes: null, openingBalance: 0, openedOn: null, taxStatus: null, countsInNetWorth: true, loanTerms: null,
     managedReminder: null,
 };
@@ -48,7 +48,7 @@ const loanSummary: AccountSummary = {
     id: 'loan1', ledgerId: LEDGER, parentId: null, name: 'Mortgage', accountType: 'loan',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false,
     feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null,
-    isTradeCommission: false, institutionName: null,
+    isTradeCommission: false, institutionName: null, version: 1,
 };
 
 const loanDetail = (managedReminder: AccountDetail['managedReminder']): AccountDetail => ({

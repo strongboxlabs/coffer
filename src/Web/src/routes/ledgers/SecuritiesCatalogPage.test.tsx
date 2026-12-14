@@ -11,6 +11,7 @@ import {
 } from '@tanstack/react-router';
 
 import { stubFetch, type FetchStub } from '@/lib/annotations/fetchStub';
+import { POSITIONS, SHAPE_CURRENCIES } from '@/lib/boundaryTestFixtures';
 import { formatCurrency, formatPrice } from '@/lib/money';
 import type { QuoteRunOutcome, SecuritySummary } from '@/lib/types';
 
@@ -71,6 +72,62 @@ afterEach(() => {
 const security = (over: Partial<SecuritySummary> & { id: string; name: string }): SecuritySummary => ({
     ticker: null, cusip: null, assetClass: null, exchange: null, isActive: true,
     totalQuantity: 0, latestPrice: null, latestPriceAsOf: null, priceCurrencyCode: 'USD', shareDecimals: 4, ...over,
+});
+
+describe('SecuritiesCatalogPage: the amount is worked out exactly', () => {
+    // A share count times a price the doubles land just under a midpoint of: the product
+    // of the decimals rounds half away from zero at the price currency's places, 0, 2 and
+    // 3 of them. Each row is the figure its double product misses by one minor unit.
+    it.each([
+        { currency: 'USD', quantity: 3, price: 0.145, amount: 0.44, double: 0.43 },
+        { currency: 'JPY', quantity: 15, price: 4.1, amount: 62, double: 61 },
+        { currency: 'KWD', quantity: 3, price: 0.0045, amount: 0.014, double: 0.013 },
+    ])('prints $quantity at $price in $currency as $amount, not $double', async ({
+        currency, quantity, price, amount, double,
+    }) => {
+        stub
+            .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Ledger A', role: 'owner' }])
+            .on('GET', /\/securities$/, [
+                security({ id: 's1', name: 'Security A', totalQuantity: quantity, latestPrice: price, priceCurrencyCode: currency }),
+            ]);
+        renderPage();
+
+        const row = (await screen.findByText('Security A')).closest('tr')!;
+        // The text as the DOM matcher reads it: a code-prefixed currency (KWD) puts a
+        // no-break space between code and figure, which the matcher folds to a space.
+        const printed = (n: number) => formatCurrency(n, currency).replace(/\s/g, ' ');
+        expect(within(row).getByText(printed(amount))).toBeInTheDocument();
+        expect(printed(double)).not.toBe(printed(amount));
+    });
+});
+
+describe('SecuritiesCatalogPage: the amount over the boundary positions, in 0, 2 and 3 places', () => {
+    // The shared matrix (engineering standards 5.2.1, lib/boundaryTestFixtures): each
+    // position's share count times its price, rounded once at the currency's places. The
+    // large-fractional product runs past every currency's places, so each currency rounds a
+    // different digit. Worked out by hand, not by the code.
+    const EXPECTED: Record<string, Record<string, number>> = {
+        typical: { JPY: 1800, USD: 1800, KWD: 1800 },
+        'large-fractional': { JPY: 1000000, USD: 999999.99, KWD: 999999.991 },
+    };
+    const rows = POSITIONS.flatMap((p) => Object.keys(SHAPE_CURRENCIES).map((currency) => ({
+        position: p.name, currency, quantity: Number(p.quantity), price: Number(p.buyPrice),
+        amount: EXPECTED[p.name]![currency]!,
+    })));
+
+    it.each(rows)('prints the $position position in $currency as $amount', async ({
+        currency, quantity, price, amount,
+    }) => {
+        stub
+            .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Ledger A', role: 'owner' }])
+            .on('GET', /\/securities$/, [
+                security({ id: 's1', name: 'Security A', totalQuantity: quantity, latestPrice: price, priceCurrencyCode: currency }),
+            ]);
+        renderPage();
+
+        const row = (await screen.findByText('Security A')).closest('tr')!;
+        expect(within(row).getByText(formatCurrency(amount, currency).replace(/\s/g, ' '))).toBeInTheDocument();
+    });
 });
 
 describe('SecuritiesCatalogPage: figures', () => {

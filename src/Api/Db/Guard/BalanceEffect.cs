@@ -49,6 +49,15 @@ internal sealed class BalanceEffect
     /// request, a restatement of the writer's contract kept apart from its code.</summary>
     public static BalanceEffect Replace(Guid header, IReplaceRule rule) => Of(new ReplacePart(header, rule));
 
+    /// <summary><see cref="Replace"/> for each of <paramref name="headers"/>, under one rule,
+    /// built in one pass: a selection of thousands is not copied part by part.</summary>
+    public static BalanceEffect ReplaceEach(IEnumerable<Guid> headers, IReplaceRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(headers);
+        ArgumentNullException.ThrowIfNull(rule);
+        return new([.. headers.Select(h => new ReplacePart(h, rule))]);
+    }
+
     /// <summary>Legs on <paramref name="from"/> (of <paramref name="headers"/>, or all of
     /// them) move to <paramref name="to"/> with their amounts; a moved leg loses its
     /// reconciliation status, and the cell a category leg counts in follows the move.</summary>

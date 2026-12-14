@@ -147,7 +147,15 @@ public sealed class AccountsRepository
                 a.IsTradeCommission,
                 a.InstitutionName,
                 a.ImportProviderKey,
-                a.CountsInNetWorth))
+                a.CountsInNetWorth,
+                a.DefaultDividendCategoryId == null && a.DefaultFeeCategoryId == null
+                    ? null
+                    : new AccountDefaultsDto
+                    {
+                        DividendCategoryId = a.DefaultDividendCategoryId,
+                        FeeCategoryId = a.DefaultFeeCategoryId,
+                    },
+                a.Version))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
     }
@@ -467,8 +475,17 @@ public sealed class AccountsRepository
         Guid accountId,
         Guid feedConnectionId,
         string simpleFinAccountId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
+        // The ledger write lock first (ADR-0126), then the version check, so the check sees
+        // what the write will see; nothing is written until both pass.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+        await RefuseStaleAccountAsync(ledgerId, accountId, stamp.Expected, cancellationToken)
+            .ConfigureAwait(false);
+        var bump = stamp.Bumps ? 1L : 0L;
+
         // Caller has already proven the user can see the ledger
         // and that the account belongs to it. Verify the
         // connection also lives in this ledger to prevent a
@@ -499,10 +516,35 @@ public sealed class AccountsRepository
             .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.FeedConnectionId, feedConnectionId)
-                .SetProperty(a => a.ExternalId, simpleFinAccountId),
+                .SetProperty(a => a.ExternalId, simpleFinAccountId)
+                .SetProperty(a => a.Version, a => a.Version + bump),
                 cancellationToken)
             .ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(BindFeedMappingResult.Ok);
+    }
+
+    /// <summary>The entity a refusal names for an account-table row: a category is an
+    /// <c>accounts</c> row that says so in its type (ADR-0126).</summary>
+    private static VersionedEntity EntityOf(string accountType) =>
+        accountType == "category" ? VersionedEntity.Categories : VersionedEntity.Accounts;
+
+    /// <summary>
+    /// Refuse the write when the account row's stored version is not <paramref name="expected"/>.
+    /// Called inside the ledger write lock, so the version read is the one the write will see.
+    /// A row that is not in the ledger is not refused here: the caller's own not-in-ledger
+    /// answer follows. No refusal when no version is named.
+    /// </summary>
+    private async Task RefuseStaleAccountAsync(
+        Guid ledgerId, Guid accountId, long? expected, CancellationToken cancellationToken)
+    {
+        if (expected is not { } named) return;
+        var stored = await _db.Accounts.AsNoTracking()
+            .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
+            .Select(a => new { a.AccountType, a.Version })
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (stored is not null)
+            EntityVersions.RefuseStale(EntityOf(stored.AccountType), accountId, stored.Version, named);
     }
 
     /// <summary>
@@ -519,8 +561,16 @@ public sealed class AccountsRepository
     public async Task<int> UnbindFeedMappingAsync(
         Guid ledgerId,
         Guid accountId,
-        CancellationToken cancellationToken = default) =>
-        await _db.Accounts
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
+    {
+        // The ledger write lock first, then the version check (ADR-0126).
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+        await RefuseStaleAccountAsync(ledgerId, accountId, stamp.Expected, cancellationToken)
+            .ConfigureAwait(false);
+        var bump = stamp.Bumps ? 1L : 0L;
+        var changed = await _db.Accounts
             .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
             .ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.FeedConnectionId, (Guid?)null)
@@ -530,9 +580,13 @@ public sealed class AccountsRepository
                 // old watermark belonged to the prior binding's data
                 // flow and would silently narrow the new binding's
                 // first sync.
-                .SetProperty(a => a.LastSimpleFinSyncAt, (DateTime?)null),
+                .SetProperty(a => a.LastSimpleFinSyncAt, (DateTime?)null)
+                .SetProperty(a => a.Version, a => a.Version + bump),
                 cancellationToken)
             .ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return changed;
+    }
 
     /// <summary>
     /// Outcome of <see cref="SetSyncFromDateAsync"/>. Distinct codes
@@ -596,10 +650,18 @@ public sealed class AccountsRepository
         Guid ledgerId,
         Guid accountId,
         DateTime? syncFromDate,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
         if (syncFromDate is { } d && d > _clock.GetUtcNow().UtcDateTime)
             return SetSyncFromDateResult.DateInFuture;
+
+        // The ledger write lock first, then the version check (ADR-0126).
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+        await RefuseStaleAccountAsync(ledgerId, accountId, stamp.Expected, cancellationToken)
+            .ConfigureAwait(false);
+        var bump = stamp.Bumps ? 1L : 0L;
 
         // Account must be feed-bound for this to mean anything — a
         // watermark on an unmapped account is just a stale write.
@@ -616,9 +678,11 @@ public sealed class AccountsRepository
         await _db.Accounts
             .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
             .ExecuteUpdateAsync(s => s
-                .SetProperty(a => a.LastSimpleFinSyncAt, syncFromDate),
+                .SetProperty(a => a.LastSimpleFinSyncAt, syncFromDate)
+                .SetProperty(a => a.Version, a => a.Version + bump),
                 cancellationToken)
             .ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return SetSyncFromDateResult.Ok;
     }
 
@@ -737,22 +801,31 @@ public sealed class AccountsRepository
         Guid ledgerId,
         Guid accountId,
         bool isActive,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
+        // The ledger write lock first (ADR-0126): the flip was an unlocked write, which an
+        // account edit's own write could overwrite; it now takes turns with every other write.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
         var account = await _db.Accounts.AsNoTracking()
             .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
-            .Select(a => new { a.IsSystem })
+            .Select(a => new { a.IsSystem, a.AccountType, a.Version })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
         if (account is null) return SetIsActiveResult.AccountNotInLedger;
         if (account.IsSystem) return SetIsActiveResult.AccountIsSystem;
+        EntityVersions.RefuseStale(EntityOf(account.AccountType), accountId, account.Version, stamp.Expected);
+        var bump = stamp.Bumps ? 1L : 0L;
 
         await _db.Accounts
             .Where(a => a.Id == accountId && a.LedgerId == ledgerId)
             .ExecuteUpdateAsync(s => s
-                .SetProperty(a => a.IsActive, isActive),
+                .SetProperty(a => a.IsActive, isActive)
+                .SetProperty(a => a.Version, a => a.Version + bump),
                 cancellationToken)
             .ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
         return SetIsActiveResult.Ok;
     }
 
@@ -786,7 +859,7 @@ public sealed class AccountsRepository
         var cats = await _db.Accounts.AsNoTracking()
             .Where(a => a.LedgerId == ledgerId && a.AccountType == "category"
                         && (includeInactive || a.IsActive))
-            .Select(a => new { a.Id, a.Name, a.CategoryKind, a.ParentId, a.IsActive, a.IsSystem })
+            .Select(a => new { a.Id, a.Name, a.CategoryKind, a.ParentId, a.IsActive, a.IsSystem, a.Version })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
         // Per-category leg count AND signed amount sum in one grouped pass —
@@ -860,7 +933,8 @@ public sealed class AccountsRepository
                 return new CategoryNode(
                     c.Id, c.Name, c.CategoryKind!, c.ParentId, c.IsActive, c.IsSystem,
                     count, childCounts.GetValueOrDefault(c.Id), total.Amount,
-                    total.Unavailable.Count > 0 ? total.Unavailable : null);
+                    total.Unavailable.Count > 0 ? total.Unavailable : null,
+                    c.Version);
             })
             .ToList();
     }
@@ -914,17 +988,30 @@ public sealed class AccountsRepository
     /// </summary>
     public async Task<MergeCategoryOutcome> MergeCategoryAsync(
         Guid ledgerId, Guid sourceId, Guid targetId, bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
         if (sourceId == targetId)
             return new MergeCategoryOutcome(MergeCategoryResult.SameCategory, 0, 0);
 
+        // The ledger's write lock first (migration 275, ADR-0126, FU-108): every read below, the
+        // version check and the tree checks (the target beneath the source, the budget targets'
+        // conversion) are made inside it, so a reparent, a create or another merge that ran
+        // first has committed and is read, and none can run between a check and the write. A
+        // preview writes nothing and takes no lock.
+        await using var write = dryRun
+            ? null
+            : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+
         var source = await _db.Accounts.AsNoTracking()
             .Where(a => a.LedgerId == ledgerId && a.Id == sourceId)
-            .Select(a => new { a.AccountType, a.CategoryKind, a.IsSystem })
+            .Select(a => new { a.AccountType, a.CategoryKind, a.IsSystem, a.Version })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (source is null)
             return new MergeCategoryOutcome(MergeCategoryResult.SourceNotInLedger, 0, 0);
+        if (!dryRun)
+            EntityVersions.RefuseStale(EntityOf(source.AccountType), sourceId, source.Version, stamp.Expected);
+        var bump = stamp.Bumps ? 1L : 0L;
 
         var target = await _db.Accounts.AsNoTracking()
             .Where(a => a.LedgerId == ledgerId && a.Id == targetId)
@@ -949,15 +1036,22 @@ public sealed class AccountsRepository
         // A target beneath the source: the children are reparented to the target below, so a
         // child that is (or contains) the target would be put under itself, and the tree would
         // have a loop no read can walk out of. Refused before anything is counted or written.
-        if ((await DescendantsOfChildrenAsync(ledgerId, sourceId, cancellationToken).ConfigureAwait(false))
-            .Contains(targetId))
+        // The tree is read inside the ledger write lock (FU-108), so a category moved under the
+        // source by a write that ran first is in it, and none can move until this merge ends.
+        // The subtree is kept: it is the set that arrives under the target (ADR-0099 D1a), read
+        // before the reparent below rewrites the parentage.
+        var movedSubtree = await DescendantsOfChildrenAsync(ledgerId, sourceId, cancellationToken)
+            .ConfigureAwait(false);
+        if (movedSubtree.Contains(targetId))
             return new MergeCategoryOutcome(MergeCategoryResult.TargetIsDescendant, 0, 0);
 
         // A month whose two targets are in different currencies needs the rate between
         // them (ADR-0114 D12); a missing one refuses the merge before anything is counted
-        // or written, the preview included.
-        if ((await PlanTargetMergeAsync(ledgerId, sourceId, targetId, cancellationToken).ConfigureAwait(false))
-            .Missing is { } missingRate)
+        // or written, the preview included. Read inside the lock, so it is the conversion
+        // the write below applies.
+        var targetPlan = await PlanTargetMergeAsync(ledgerId, sourceId, targetId, cancellationToken)
+            .ConfigureAwait(false);
+        if (targetPlan.Missing is { } missingRate)
             return new MergeCategoryOutcome(MergeCategoryResult.RateUnavailable, 0, 0, MissingRate: missingRate);
 
         var txnCount = await _db.TxnLegs
@@ -969,11 +1063,6 @@ public sealed class AccountsRepository
 
         if (dryRun)
             return new MergeCategoryOutcome(MergeCategoryResult.Ok, txnCount, childCount);
-
-        // The ledger's write lock first (migration 275), before the source's row lock
-        // below: the merge recomputes balances, and two writers of one ledger take turns.
-        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
-            .ConfigureAwait(false);
 
         // The source is locked before its legs are read (fn_lock_accounts): a leg or a
         // transaction another request adds to it after the read would otherwise move
@@ -998,31 +1087,9 @@ public sealed class AccountsRepository
             })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
-        // The source's children and everything under them, captured BEFORE the
-        // reparent below rewrites their parentage — afterwards the tree no longer
-        // says which nodes arrived, and these are exactly the ones that can newly
-        // collide with a target on the destination (ADR-0099 D1a).
-        var movedSubtree = await DescendantsOfChildrenAsync(ledgerId, sourceId, cancellationToken)
-            .ConfigureAwait(false);
-        // The same refusal as above, asked again inside the transaction, so a category moved
-        // under the source since that first read is caught before the merge writes. The lock
-        // above is on the source's row; an edit of the tree takes no lock (a reparent has
-        // none), so this narrows the window between two requests and does not close it. The
-        // transaction ends unwritten.
-        if (movedSubtree.Contains(targetId))
-            return new MergeCategoryOutcome(MergeCategoryResult.TargetIsDescendant, 0, 0);
-
-        // The targets' conversion, read again inside the transaction, before the first
-        // write: a target retyped since the read above is the one converted. A missing rate
-        // ends the transaction unwritten.
-        var targetPlan = await PlanTargetMergeAsync(ledgerId, sourceId, targetId, cancellationToken)
-            .ConfigureAwait(false);
-        if (targetPlan.Missing is { } missingNow)
-            return new MergeCategoryOutcome(MergeCategoryResult.RateUnavailable, 0, 0, MissingRate: missingNow);
-
         // Every leg on the source moves to the target with its amount, day by day, and keeps
         // counting in the currency it did; no real account moves (ADR-0119).
-        var guard = await _db.BeginBalanceGuardAsync(write, ledgerId, BalanceWriter.MergeCategory,
+        var guard = await _db.BeginBalanceGuardAsync(write!, ledgerId, BalanceWriter.MergeCategory,
                 BalanceEffect.RepointAccount(sourceId, targetId), cancellationToken)
             .ConfigureAwait(false);
 
@@ -1044,14 +1111,17 @@ public sealed class AccountsRepository
                 _db, ledgerId, sourceId, targetId, headerIds: null, cancellationToken)
             .ConfigureAwait(false);
 
-        // Reparent the source's child categories to the target.
+        // Reparent the source's child categories to the target. Each child's parent is a field
+        // its editor loads, so each is bumped (ADR-0126 decision b).
         await _db.Accounts
             .Where(a => a.LedgerId == ledgerId && a.ParentId == sourceId)
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.ParentId, (Guid?)targetId), cancellationToken)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.ParentId, (Guid?)targetId)
+                .SetProperty(a => a.Version, a => a.Version + bump), cancellationToken)
             .ConfigureAwait(false);
 
         var (targetsMoved, targetsDropped) = await MergeBudgetTargetsAsync(
-            ledgerId, sourceId, targetId, movedSubtree, targetPlan.Converted, cancellationToken).ConfigureAwait(false);
+            ledgerId, sourceId, targetId, movedSubtree, targetPlan.Converted, cancellationToken, stamp).ConfigureAwait(false);
 
         // Saved reports filtering on the source, every member's, now filter on the target
         // (migration 306): a report's category filter takes the subtree, and the source's
@@ -1063,10 +1133,34 @@ public sealed class AccountsRepository
         var reports = await _db.SavedReportsRepointCategory(ledgerId, sourceId, targetId)
             .SingleAsync(cancellationToken).ConfigureAwait(false);
 
-        // Deactivate the now-empty source (the row is kept; nothing moves back if it is reactivated).
+        // An investment account's default dividend or fee category that was the source is the
+        // target now (FU-055), so a merge never leaves a default on a deactivated category,
+        // which the editor would stop proposing. One statement for both columns, so an account
+        // naming the source in both is bumped once (ADR-0126 decision b: the defaults are fields
+        // its editor loads and sends back). The same transaction as the legs' repoint above.
+        await _db.Accounts
+            .Where(a => a.LedgerId == ledgerId
+                        && (a.DefaultDividendCategoryId == sourceId || a.DefaultFeeCategoryId == sourceId))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.DefaultDividendCategoryId,
+                    a => a.DefaultDividendCategoryId == sourceId ? (Guid?)targetId : a.DefaultDividendCategoryId)
+                .SetProperty(a => a.DefaultFeeCategoryId,
+                    a => a.DefaultFeeCategoryId == sourceId ? (Guid?)targetId : a.DefaultFeeCategoryId)
+                .SetProperty(a => a.Version, a => a.Version + bump), cancellationToken)
+            .ConfigureAwait(false);
+
+        // Deactivate the now-empty source (the row is kept; nothing moves back if it is
+        // reactivated), and bump it; the target survives with more legs and children, which its
+        // editor shows, so it is bumped too (ADR-0126).
         await _db.Accounts
             .Where(a => a.LedgerId == ledgerId && a.Id == sourceId)
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.IsActive, false), cancellationToken)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.IsActive, false)
+                .SetProperty(a => a.Version, a => a.Version + bump), cancellationToken)
+            .ConfigureAwait(false);
+        await _db.Accounts
+            .Where(a => a.LedgerId == ledgerId && a.Id == targetId)
+            .ExecuteUpdateAsync(s => s.SetProperty(a => a.Version, a => a.Version + bump), cancellationToken)
             .ConfigureAwait(false);
 
         // Re-derive BOTH leg-derived denormalizations via the canonical service
@@ -1082,9 +1176,14 @@ public sealed class AccountsRepository
         // and an owner that followed its legs) changed without the change tracker.
         await LegNotes.RecomputeAsync(
             _db, moved.Select(m => m.HeaderId).Distinct().ToList(), cancellationToken).ConfigureAwait(false);
+        // Each moved transaction now shows the target category: raise its version once
+        // (ADR-0125 D6), so an editor open on it is refused when it saves.
+        if (stamp.Bumps)
+            await TransactionBackgroundBumps.BumpAsync(
+                _db, ledgerId, moved.Select(m => m.HeaderId), cancellationToken).ConfigureAwait(false);
 
         await guard.VerifyAsync(cancellationToken).ConfigureAwait(false);
-        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new MergeCategoryOutcome(
             MergeCategoryResult.Ok, txnCount, childCount, targetsMoved, targetsDropped,
             SavedReportsRepointed: reports.RepointedVisible);
@@ -1105,14 +1204,26 @@ public sealed class AccountsRepository
     /// </summary>
     public async Task<DeleteCategoryOutcome> DeleteCategoryAsync(
         Guid ledgerId, Guid categoryId, bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
+        // The ledger's write lock first (ADR-0126, FU-108), so the emptiness test below (no leg
+        // and no child category) is read after any write that could fill the category has
+        // committed, and none can fill it before the delete: a create under it, a reparent into
+        // it and a merge into it all take the lock. A preview writes nothing and takes none.
+        await using var write = dryRun
+            ? null
+            : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+
         var cat = await _db.Accounts.AsNoTracking()
             .Where(a => a.LedgerId == ledgerId && a.Id == categoryId)
-            .Select(a => new { a.AccountType, a.IsSystem })
+            .Select(a => new { a.AccountType, a.IsSystem, a.Version })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (cat is null)
             return new DeleteCategoryOutcome(DeleteCategoryResult.NotInLedger, 0, 0);
+        if (!dryRun)
+            EntityVersions.RefuseStale(EntityOf(cat.AccountType), categoryId, cat.Version, stamp.Expected);
+        var bump = stamp.Bumps ? 1L : 0L;
         if (cat.AccountType != "category")
             return new DeleteCategoryOutcome(DeleteCategoryResult.NotCategory, 0, 0);
         if (cat.IsSystem)
@@ -1130,9 +1241,23 @@ public sealed class AccountsRepository
         if (dryRun)
             return new DeleteCategoryOutcome(DeleteCategoryResult.Ok, 0, 0);
 
+        // An investment account whose default dividend or fee category this was loses it (the
+        // foreign key sets it null); that default is a field its editor loads and sends back, so
+        // it is cleared here and bumped once (ADR-0126 decision b), in the same transaction.
+        await _db.Accounts
+            .Where(a => a.LedgerId == ledgerId
+                        && (a.DefaultDividendCategoryId == categoryId || a.DefaultFeeCategoryId == categoryId))
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.DefaultDividendCategoryId,
+                    a => a.DefaultDividendCategoryId == categoryId ? null : a.DefaultDividendCategoryId)
+                .SetProperty(a => a.DefaultFeeCategoryId,
+                    a => a.DefaultFeeCategoryId == categoryId ? null : a.DefaultFeeCategoryId)
+                .SetProperty(a => a.Version, a => a.Version + bump), cancellationToken)
+            .ConfigureAwait(false);
         await _db.Accounts
             .Where(a => a.LedgerId == ledgerId && a.Id == categoryId)
             .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new DeleteCategoryOutcome(DeleteCategoryResult.Ok, 0, 0);
     }
 
@@ -1225,7 +1350,7 @@ public sealed class AccountsRepository
     private async Task<(int Moved, int Dropped)> MergeBudgetTargetsAsync(
         Guid ledgerId, Guid sourceId, Guid targetId,
         IReadOnlySet<Guid> arrivingSubtree, IReadOnlyDictionary<Guid, decimal> convertedSource,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, EditStamp stamp = default)
     {
         var sourceTargets = await _db.BudgetTargets
             .Where(t => t.LedgerId == ledgerId && t.CategoryId == sourceId)
@@ -1251,12 +1376,17 @@ public sealed class AccountsRepository
                     ? dest.Amount + src.Amount
                     : dest.Amount + CurrencyMinorUnits.RoundAwayFromZero(convertedSource[src.Id], dest.CurrencyCode);
                 dest.UpdatedAt = now;
+                // The cell's amount is a field its editor loads and sends back (ADR-0126).
+                if (stamp.Bumps) dest.BumpVersion();
                 _db.BudgetTargets.Remove(src);
             }
             else
             {
                 src.CategoryId = targetId;
                 src.UpdatedAt = now;
+                // A cell that arrives is a new (category, month) cell: bumped, so a version read
+                // of it before the move is not taken for the same content.
+                if (stamp.Bumps) src.BumpVersion();
                 destByMonth[src.TargetMonth] = src;
             }
         }
@@ -1393,13 +1523,26 @@ public sealed class AccountsRepository
     /// </summary>
     public async Task<ReparentCategoryResult> ReparentCategoryAsync(
         Guid ledgerId, Guid categoryId, Guid? newParentId, bool dryRun,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
+        // The ledger's write lock first (ADR-0126, FU-108), then the version check and the tree
+        // checks below (the cycle walk and the budget targets' clash count), which read the tree
+        // inside it: two moves of one tree, or a move and a merge, take turns, so the second
+        // reads what the first committed and cannot close a loop the first opened. A preview
+        // writes nothing and takes no lock.
+        await using var write = dryRun
+            ? null
+            : await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken).ConfigureAwait(false);
+
         var cat = await _db.Accounts.AsNoTracking()
             .Where(a => a.LedgerId == ledgerId && a.Id == categoryId)
-            .Select(a => new { a.AccountType, a.IsSystem, a.ParentId })
+            .Select(a => new { a.AccountType, a.IsSystem, a.ParentId, a.Version })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (cat is null) return ReparentCategoryResult.NotInLedger;
+        if (!dryRun)
+            EntityVersions.RefuseStale(EntityOf(cat.AccountType), categoryId, cat.Version, stamp.Expected);
+        var bump = stamp.Bumps ? 1L : 0L;
         if (cat.AccountType != "category") return ReparentCategoryResult.NotCategory;
         if (cat.IsSystem) return ReparentCategoryResult.IsSystem;
         if (newParentId == cat.ParentId) return ReparentCategoryResult.SameParent; // no-op (incl. both null)
@@ -1438,8 +1581,11 @@ public sealed class AccountsRepository
 
         await _db.Accounts
             .Where(a => a.LedgerId == ledgerId && a.Id == categoryId)
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.ParentId, newParentId), cancellationToken)
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.ParentId, newParentId)
+                .SetProperty(a => a.Version, a => a.Version + bump), cancellationToken)
             .ConfigureAwait(false);
+        await write!.CommitAsync(cancellationToken).ConfigureAwait(false);
         return ReparentCategoryResult.Ok;
     }
 
@@ -1454,6 +1600,12 @@ public sealed class AccountsRepository
     {
         None, NameRequired, TypeInvalid, CategoryKindInvalid, CurrencyInvalid, ParentInvalid,
         OpeningBalanceInvalid, LoanTermsRequired, LoanTermsInvalid, LoanTermsNotAllowed,
+        /// <summary>A default dividend or fee category that is not a category of this
+        /// ledger (FU-055).</summary>
+        DefaultsInvalid,
+        /// <summary>Default categories on an account that is not an investment account
+        /// (FU-055).</summary>
+        DefaultsNotAllowed,
         /// <summary>A category named a currency other than the ledger's reporting one.</summary>
         CategoryCurrencyNotReporting,
         /// <summary>A typed money figure (the opening balance or a loan term) carries more
@@ -1516,6 +1668,14 @@ public sealed class AccountsRepository
         }
         if (!isCategory && !CurrencyMinorUnits.IsAcceptedAccountCurrency(currency))
             return new(CreateAccountFailure.CurrencyInvalid, null);
+
+        // The ledger's write lock first (ADR-0126, FU-108), before the first read of the ledger:
+        // the parent a category goes under is read inside it, so a create under a parent that a
+        // delete or a merge is removing either waits for it and is refused, or commits first and
+        // is then seen by it. A create starts at version 1 and checks none.
+        await using var write = await _db.BeginLedgerWriteAsync(ledgerId, cancellationToken)
+            .ConfigureAwait(false);
+
         // A category has no currency of its own (ADR-0109 D9): its lines carry the paying
         // account's. Its row takes the ledger's reporting currency, so it never reads as
         // foreign, and a request that names another is refused rather than stored.
@@ -1567,6 +1727,15 @@ public sealed class AccountsRepository
             return new(CreateAccountFailure.LoanTermsNotAllowed, null);
         }
 
+        // Default dividend and fee categories (FU-055): an investment account's alone, and
+        // each a category of this ledger.
+        if (HasDefaults(request.Defaults))
+        {
+            if (type != "investment") return new(CreateAccountFailure.DefaultsNotAllowed, null);
+            if (!await DefaultCategoriesValidAsync(ledgerId, request.Defaults!, cancellationToken).ConfigureAwait(false))
+                return new(CreateAccountFailure.DefaultsInvalid, null);
+        }
+
         // Every typed money figure is at the account currency's places (ADR-0114 D15).
         if (FirstUnfitMoney(currency, openingBalance, null, type == "loan" ? request.LoanTerms : null, null)
             is { } unfit)
@@ -1576,10 +1745,7 @@ public sealed class AccountsRepository
         Guid? holdingsSiblingId = null;
 
         // Account first, then loan_terms (which FK-references it) — one
-        // transaction so a loan account + its terms commit atomically.
-        await using var tx = await _db.Database
-            .BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-
+        // transaction (the write lock's) so a loan account + its terms commit atomically.
         if (type == "investment")
         {
             holdingsSiblingId = Guid.NewGuid();
@@ -1621,6 +1787,8 @@ public sealed class AccountsRepository
             RoutingNumber = routingNumber,
             AccountUrl = accountUrl,
             Notes = notes,
+            DefaultDividendCategoryId = request.Defaults?.DividendCategoryId,
+            DefaultFeeCategoryId = request.Defaults?.FeeCategoryId,
             CreatedAt = _clock.GetUtcNow().UtcDateTime,
         });
 
@@ -1632,7 +1800,7 @@ public sealed class AccountsRepository
             await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await write.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         var summary = new AccountSummary(
             accountId, ledgerId, parentId, name, type, categoryKind, currency,
@@ -1693,6 +1861,26 @@ public sealed class AccountsRepository
         return null;
     }
 
+    /// <summary>Whether a request names either default category (FU-055).</summary>
+    private static bool HasDefaults(AccountDefaultsDto? d) =>
+        d is { DividendCategoryId: not null } or { FeeCategoryId: not null };
+
+    /// <summary>Each default category named must be a CATEGORY of this ledger (FU-055): the
+    /// composite foreign key keeps it in the ledger but cannot say what kind of account it
+    /// is. A clean 422 in place of a constraint violation, as the loan terms' accounts.</summary>
+    private async Task<bool> DefaultCategoriesValidAsync(
+        Guid ledgerId, AccountDefaultsDto d, CancellationToken cancellationToken)
+    {
+        var ids = new[] { d.DividendCategoryId, d.FeeCategoryId }
+            .OfType<Guid>().Distinct().ToList();
+        if (ids.Count == 0) return true;
+        var found = await _db.Accounts.AsNoTracking()
+            .CountAsync(a => a.LedgerId == ledgerId && a.AccountType == "category" && ids.Contains(a.Id),
+                cancellationToken)
+            .ConfigureAwait(false);
+        return found == ids.Count;
+    }
+
     /// <summary>The interest / escrow target accounts (when set) must belong to
     /// this ledger — the DB composite FK enforces it too, but this returns a
     /// clean 422 instead of a constraint violation.</summary>
@@ -1733,6 +1921,12 @@ public sealed class AccountsRepository
     {
         Ok, NotInLedger, IsSystem, PatchEmpty, NameRequired, CategoryKindInvalid, CurrencyInvalid,
         OpeningBalanceInvalid, LoanTermsInvalid, LoanTermsNotAllowed, TaxStatusInvalid,
+        /// <summary>A default dividend or fee category that is not a category of this
+        /// ledger (FU-055).</summary>
+        DefaultsInvalid,
+        /// <summary>Default categories on an account that is not an investment account
+        /// (FU-055).</summary>
+        DefaultsNotAllowed,
         /// <summary>The request tried to CHANGE the kind of an existing category.</summary>
         CategoryKindImmutable,
         /// <summary>A category named a currency other than the ledger's reporting one.</summary>
@@ -1770,7 +1964,8 @@ public sealed class AccountsRepository
     /// init-only, matching <see cref="SetIsActiveAsync"/>).
     /// </summary>
     public async Task<UpdateAccountOutcome> UpdateAsync(
-        Guid ledgerId, Guid accountId, UpdateAccountRequest request, CancellationToken cancellationToken = default)
+        Guid ledgerId, Guid accountId, UpdateAccountRequest request, CancellationToken cancellationToken = default,
+        EditStamp stamp = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -1792,10 +1987,15 @@ public sealed class AccountsRepository
                 a.Name, a.AccountType, a.CategoryKind, a.CurrencyCode, a.InstitutionName,
                 a.AccountNumber, a.RoutingNumber, a.AccountUrl, a.Notes, a.IsActive, a.IsSystem,
                 a.OpeningBalance, a.OpenedOn, a.TaxStatus, a.HoldingsAccountId, a.CountsInNetWorth,
+                a.Version,
             })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         if (cur is null) return UpdateAccountResult.NotInLedger;
         if (cur.IsSystem) return UpdateAccountResult.IsSystem;
+        // The version the client read (ADR-0126), checked here, after the lock and before
+        // anything is written; a category row refuses as `categories`.
+        EntityVersions.RefuseStale(EntityOf(cur.AccountType), accountId, cur.Version, stamp.Expected);
+        var bump = stamp.Bumps ? 1L : 0L;
 
         var touches = request.Name is not null
             || request.CurrencyCode is not null
@@ -1811,7 +2011,8 @@ public sealed class AccountsRepository
             || request.ClearOpenedOn
             || request.LoanTerms is not null
             || request.TaxStatus is not null
-            || request.CountsInNetWorth is not null;
+            || request.CountsInNetWorth is not null
+            || request.Defaults is not null;
         if (!touches) return UpdateAccountResult.PatchEmpty;
 
         var name = cur.Name;
@@ -1913,6 +2114,16 @@ public sealed class AccountsRepository
             if (!LoanTermsAreValid(terms)
                 || !await LoanTermAccountsValidAsync(ledgerId, terms, cancellationToken).ConfigureAwait(false))
                 return UpdateAccountResult.LoanTermsInvalid;
+        }
+
+        // Default dividend and fee categories (FU-055): an investment account's alone, each
+        // a category of this ledger. An object with both ids null clears them, which any
+        // account accepts, so a client that always sends the pair is not refused.
+        if (HasDefaults(request.Defaults))
+        {
+            if (cur.AccountType != "investment") return UpdateAccountResult.DefaultsNotAllowed;
+            if (!await DefaultCategoriesValidAsync(ledgerId, request.Defaults!, cancellationToken).ConfigureAwait(false))
+                return UpdateAccountResult.DefaultsInvalid;
         }
 
         // Every typed money figure is at the places of the currency the edit leaves the
@@ -2052,11 +2263,17 @@ public sealed class AccountsRepository
                         .SetProperty(a => a.OpeningBalance, openingBalance)
                         .SetProperty(a => a.OpenedOn, openedOn)
                         .SetProperty(a => a.TaxStatus, taxStatus)
-                        .SetProperty(a => a.CountsInNetWorth, countsInNetWorth);
+                        .SetProperty(a => a.CountsInNetWorth, countsInNetWorth)
+                        .SetProperty(a => a.Version, a => a.Version + bump);
                     if (currencyChanges) s.SetProperty(a => a.CurrencyCode, currency);
-                    // The active flag has a writer of its own that takes no ledger write
-                    // lock (SetIsActiveAsync), so it is written only when the edit names it:
-                    // written back from `cur`, it would undo a flip committed since the read.
+                    // FU-055: an object replaces both defaults (an id left null clears it);
+                    // no object leaves them as they are.
+                    if (request.Defaults is { } defaults)
+                        s.SetProperty(a => a.DefaultDividendCategoryId, defaults.DividendCategoryId)
+                            .SetProperty(a => a.DefaultFeeCategoryId, defaults.FeeCategoryId);
+                    // The active flag is written only when the edit names it: it has a writer
+                    // of its own (SetIsActiveAsync), and the version check above refuses an
+                    // edit that read the row before that flip.
                     if (request.IsActive is not null) s.SetProperty(a => a.IsActive, isActive);
                 },
                 cancellationToken)
@@ -2287,7 +2504,16 @@ public sealed class AccountsRepository
                 _db.RecurringTransactions
                     .Where(r => r.LoanAccountId == a.Id && r.IsActive)
                     .Select(r => new ManagedReminderDto(r.Id, r.Rrule, r.NextDueDate))
-                    .FirstOrDefault()))
+                    .FirstOrDefault(),
+                // FU-055: the investment account's default categories; null when neither is set.
+                a.DefaultDividendCategoryId == null && a.DefaultFeeCategoryId == null
+                    ? null
+                    : new AccountDefaultsDto
+                    {
+                        DividendCategoryId = a.DefaultDividendCategoryId,
+                        FeeCategoryId = a.DefaultFeeCategoryId,
+                    },
+                a.Version))
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 }

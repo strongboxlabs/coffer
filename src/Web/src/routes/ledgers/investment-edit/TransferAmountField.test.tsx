@@ -25,7 +25,7 @@ const SECURITY = '00000000-0000-0000-0000-000000000400';
 const acct = (id: string, name: string, accountType: string, currencyCode: string): AccountSummary => ({
     id, name, ledgerId: LEDGER, parentId: null, accountType,
     categoryKind: accountType === 'category' ? 'expense' : null, currencyCode, isActive: true, isSystem: false,
-    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    feedConnectionId: null, needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
 });
 
 const ACCOUNTS: AccountSummary[] = [

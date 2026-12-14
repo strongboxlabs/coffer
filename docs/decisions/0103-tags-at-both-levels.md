@@ -60,7 +60,7 @@ exactly, because three things fail closed otherwise:
 | `ledger_id UUID NOT NULL` | `fn_snapshot_write_part` chunks on a generic `WHERE t.ledger_id = $1`. A snapshot-captured table without that column cannot be captured at all. |
 | FK `(leg_id, ledger_id)` → `txn_legs(id, ledger_id)` | Composite, `ON DELETE CASCADE`. This is what makes the denormalized `ledger_id` provably equal to the parent's, which is the entire justification for the flat RLS predicate below. |
 | FK `(tag_id, ledger_id)` → `tags(id, ledger_id)` | Same, on the other parent. A leg in one ledger cannot be tagged from another's vocabulary. |
-| RLS: `ledger_id IN (SELECT ledger_id FROM user_ledger_grants WHERE user_id = current_app_user_id())`, `FOR ALL`, repeated in `USING` and `WITH CHECK` | Migration 072's flattened form, the same one `txn_header_tags` has carried since. |
+| RLS: `ledger_id IN (SELECT ledger_id FROM user_ledger_grants WHERE user_id = current_app_user_id())`, `FOR ALL`, repeated in `USING` and `WITH CHECK` | Migration 072's flattened form, the same one `txn_header_tags` carried when this table was created. Replaced by migration 254 (ADR-0083, FU-086): `txn_leg_tags_per_user` was dropped for `txn_leg_tags_read` (`FOR SELECT`, any grant) and `txn_leg_tags_write` (`FOR ALL`, same predicate in `USING` and `WITH CHECK`, restricted to role `owner` or `editor`). Members read; only owners and editors write. |
 
 Both parents already have the composite `UNIQUE (id, ledger_id)` these FKs need —
 `txn_legs` from migration 049, `tags` from migration 072 — so no parent changes.

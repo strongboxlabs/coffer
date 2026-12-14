@@ -36,6 +36,51 @@ describe('request body handling', () => {
     });
 });
 
+describe('a refusal that names every problem of a mapping document', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    function refuse(body: unknown, status = 422) {
+        vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify(body), {
+            status,
+            headers: { 'Content-Type': 'application/problem+json' },
+        }))));
+    }
+
+    it('carries the whole errors list beside the code, line and all', async () => {
+        const errors = [
+            { path: 'ammount', line: 12, message: "Unknown key 'ammount'." },
+            { path: 'amount', line: null, message: 'amount is required.' },
+        ];
+        refuse({ detail: 'The mapping has 2 problems.', code: 'csv_mapping_invalid', errors });
+
+        const error = await request('/api/x', { method: 'POST', body: {} }).catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ApiError);
+        expect((error as ApiError).detail).toBe('The mapping has 2 problems.');
+        expect((error as ApiError).problems).toEqual(errors);
+    });
+
+    it('drops a malformed entry and keeps the rest', async () => {
+        const good = { path: 'delimiter', line: 3, message: 'Unknown delimiter.' };
+        refuse({ detail: 'x', code: 'csv_mapping_invalid', errors: [good, { path: 'a' }, 'nope', null] });
+
+        const error = await request('/api/x', { method: 'POST', body: {} }).catch((e: unknown) => e);
+
+        expect((error as ApiError).problems).toEqual([good]);
+    });
+
+    it('leaves it empty on every other refusal, including ASP.NET\'s errors keyed by field', async () => {
+        // A 400 validation problem carries `errors` as an object keyed by field name.
+        refuse({ title: 'One or more validation errors occurred.', errors: { Name: ['Required.'] } }, 400);
+
+        const error = await request('/api/x', { method: 'POST', body: {} }).catch((e: unknown) => e);
+
+        expect((error as ApiError).problems).toEqual([]);
+    });
+});
+
 describe('a refusal that names a missing rate', () => {
     afterEach(() => {
         vi.unstubAllGlobals();

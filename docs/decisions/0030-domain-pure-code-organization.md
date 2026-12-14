@@ -1,7 +1,6 @@
 # 0030 — Domain-pure code organization + discriminated-union register
 
-* Status: Accepted (organization + register direction locked; per-slice
-  implementation details TBD)
+* Status: Accepted (all slices shipped)
 * Date: 2026-05-21
 * Related: ADR-0019 (symmetric postings), ADR-0025 (transactions as
   postings list), ADR-0028 (investment register surface), ADR-0029
@@ -169,14 +168,14 @@ register/
     [future: SelectionToolbar / ReconStatusBadge / further hooks
      as the bank-side decomposition progresses]
   bank/
-    BankRegisterPage.tsx          ✓ relocated A4.d Phase 2 (full
-                                  decomposition into row + strategies
-                                  is a future slice — see follow-ups.md)
+    BankRegisterPage.tsx          ✓ relocated A4.d Phase 2 (decomposition
+                                  shipped; see Consequences)
     BankRegisterPage.test.tsx     ✓ relocated A4.d Phase 2
   investment/
     InvestmentRegisterPage.tsx        ✓ shipped (A4.d Phase 1)
     InvestmentRegisterPage.test.tsx   ✓ shipped (A4.d Phase 1)
-    InvestmentRow.tsx                 ✓ shipped (A4.d Phase 1)
+    (the row cells now live in strategies/investmentRowStrategy.tsx;
+     the row shell is shell/RegisterRow.tsx)
     columns.ts                        ✓ shipped (A4.d Phase 1)
 ```
 
@@ -197,23 +196,23 @@ discriminated union (`Extract<RegisterRow, { kind: 'bank' }>`).
 No cross-domain rendering exists — every register is bound to one
 account, whose type fixes its domain.
 
-## What's NOT decided yet (TBD)
+## What was not decided at the time (resolved)
 
-These need their own design work before the implementation slice:
+These needed their own design work before the implementation slice; all
+shipped (see Consequences):
 
 * **Server contract changes.** The API today returns
   `ResolvedTransactionDto` with nullable per-domain fields. Moving
   to a discriminated union means changing the repository
   projection + the JSON shape. Migration plan, versioning, and
   whether to keep the old shape behind a feature flag during the
-  cutover are all open.
+  cutover were all open.
 * **UI walkthrough per register page.** Columns, filters, empty
-  states, header treatments per domain — needs a page-by-page
+  states, header treatments per domain — needed a page-by-page
   spec before code.
-* **Slice ID + timing.** Lands after A4.c.3 (investment editor)
-  ships — A4.c.3 introduces the investment manual-create surface
-  that the discriminated-union work will then consume. Likely
-  candidate: B0.5 or A4.d.
+* **Slice ID + timing.** Landed after A4.c.3 (investment editor)
+  shipped — A4.c.3 introduced the investment manual-create surface
+  that the discriminated-union work then consumed.
 
 ## Consequences
 

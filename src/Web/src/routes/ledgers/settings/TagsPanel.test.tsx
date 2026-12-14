@@ -22,7 +22,7 @@ import {
 //   * New tag makes a tag; a reader who cannot edit is offered none of it.
 
 const tag = (over: Partial<TagDto> & { id: string; name: string }): TagDto => ({
-    color: null, usageCount: 0, transactionCount: 0, ...over,
+    color: null, version: 1, usageCount: 0, transactionCount: 0, ...over,
 });
 
 function renderPanel(tags: TagDto[], role = 'owner') {
@@ -315,7 +315,7 @@ describe('TagsPanel', () => {
         expect(within(confirm).getByText('3 transactions')).toBeInTheDocument();
         fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
 
-        await waitFor(() => expect(del).toHaveBeenCalledWith(LEDGER_ID, 't1'));
+        await waitFor(() => expect(del).toHaveBeenCalledWith(LEDGER_ID, 't1', 1));
     });
 
     // Back to back, before TanStack's notify timeout lets Working… render: the
@@ -382,7 +382,7 @@ describe('TagsPanel', () => {
         expect(keys()).toEqual([]);
         await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
-        await waitFor(() => expect(patch).toHaveBeenCalledWith(LEDGER_ID, 't1', { name: 'office', color: '#ef4444' }));
+        await waitFor(() => expect(patch).toHaveBeenCalledWith(LEDGER_ID, 't1', { name: 'office', color: '#ef4444', version: 1 }));
         await waitFor(() => expect(keys()).toEqual(expect.arrayContaining(HOME_READS)));
     });
 
@@ -402,7 +402,7 @@ describe('TagsPanel', () => {
         expect(keys()).toEqual([]);
         await userEvent.click(within(dialog).getByRole('button', { name: /^merge$/i }));
 
-        await waitFor(() => expect(merge).toHaveBeenCalledWith(LEDGER_ID, 't1', { intoTagId: 't2' }));
+        await waitFor(() => expect(merge).toHaveBeenCalledWith(LEDGER_ID, 't1', { intoTagId: 't2', version: 1 }));
         await waitFor(() => expect(keys()).toEqual(expect.arrayContaining(HOME_READS)));
     });
 
@@ -417,7 +417,7 @@ describe('TagsPanel', () => {
         expect(keys()).toEqual([]);
         fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }));
 
-        await waitFor(() => expect(del).toHaveBeenCalledWith(LEDGER_ID, 't1'));
+        await waitFor(() => expect(del).toHaveBeenCalledWith(LEDGER_ID, 't1', 1));
         await waitFor(() => expect(keys()).toEqual(expect.arrayContaining(HOME_READS)));
     });
 

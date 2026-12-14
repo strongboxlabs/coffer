@@ -7,6 +7,7 @@ import {
     createFeedConnection,
     deleteFeedConnection,
     renameFeedConnection,
+    fetchAccount,
     fetchAccounts,
     fetchFeedConnectionAccounts,
     fetchFeedConnections,
@@ -18,6 +19,7 @@ import {
     unbindAccountFromFeed,
     setAccountSyncFromDate,
 } from '@/lib/api';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { errorMessage } from '@/lib/errorMessage';
 import { formatRelative } from '@/lib/ledgerOperationDisplay';
 import { invalidateHomeReads, invalidateLedgerRegister } from '@/lib/registerInvalidation';
@@ -167,16 +169,39 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
         () => new Set(),
     );
 
+    // Binding, unbinding and the sync-from date write the account, so each names the
+    // version the accounts list holds when the action is taken (FU-100, ADR-0126); a
+    // row that has moved on opens the shared conflict dialog. Use current refreshes the
+    // lists, which carry the account as it is now, and sends nothing more.
+    const conflict = useEntityConflict();
+    // An inactive account is not in the list (it is read without them), so one the list
+    // does not hold is read on its own: its version is then the current one.
+    const listedVersion = (accountId: string): number | null =>
+        queryClient.getQueryData<AccountSummary[]>(['accounts', ledgerId])
+            ?.find((a) => a.id === accountId)?.version ?? null;
+    const versionOf = async (accountId: string): Promise<number> =>
+        listedVersion(accountId) ?? (await fetchAccount(ledgerId, accountId)).version;
+
+    // `seeded` is the version an open editor was seeded with (the sync-from editor holds
+    // the account as it opened on it), so a refetch while it is open is not adopted; a
+    // one-press action on a listed row names the row as the list shows it now.
+    const guardedWrite = async (
+        accountId: string, send: (version: number) => Promise<void>, seeded: number | null = null,
+    ) => conflict.guard<void>({
+        noun: 'account', action: 'change', version: seeded ?? await versionOf(accountId), send,
+    });
+
     const mapMutation = useMutation({
         mutationFn: (args: {
             accountId: string;
             connectionId: string;
             simpleFinAccountId: string;
         }) =>
-            mapAccountToFeed(ledgerId, args.accountId, {
+            guardedWrite(args.accountId, (version) => mapAccountToFeed(ledgerId, args.accountId, {
                 feedConnectionId: args.connectionId,
                 simpleFinAccountId: args.simpleFinAccountId,
-            }),
+                version,
+            })),
         onMutate: (args) => {
             setMappingInFlight((s) => new Set(s).add(args.simpleFinAccountId));
         },
@@ -210,7 +235,9 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
             connectionId: string;
             ledgerAccountId: string;
             simpleFinAccountId: string;
-        }) => unbindAccountFromFeed(ledgerId, args.ledgerAccountId),
+        }) =>
+            guardedWrite(args.ledgerAccountId, (version) =>
+                unbindAccountFromFeed(ledgerId, args.ledgerAccountId, version)),
         onMutate: (args) => {
             setMappingInFlight((s) => new Set(s).add(args.simpleFinAccountId));
         },
@@ -240,11 +267,19 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
             connectionId: string;
             ledgerAccountId: string;
             syncFromDate: string | null;
+            /** The account's version when the editor opened; null when the list did not hold it. */
+            openedVersion: number | null;
         }) =>
-            setAccountSyncFromDate(ledgerId, args.ledgerAccountId, {
-                syncFromDate: args.syncFromDate,
-            }),
+            guardedWrite(args.ledgerAccountId, (version) =>
+                setAccountSyncFromDate(ledgerId, args.ledgerAccountId, {
+                    syncFromDate: args.syncFromDate,
+                    version,
+                }), args.openedVersion),
         onSuccess: (_, args) => {
+            // The write moved the account's version on: the list is read again, so the
+            // next action names the new one.
+            queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
+            invalidateHomeReads(queryClient, ledgerId);
             queryClient.invalidateQueries({
                 queryKey: ['feed-connection-accounts', ledgerId, args.connectionId],
             });
@@ -512,11 +547,12 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
                                             simpleFinAccountId,
                                         })
                                     }
-                                    onSetSyncFrom={(ledgerAccountId, syncFromDate) =>
+                                    onSetSyncFrom={(ledgerAccountId, syncFromDate, openedVersion) =>
                                         setSyncFromMutation.mutate({
                                             connectionId: c.id,
                                             ledgerAccountId,
                                             syncFromDate,
+                                            openedVersion,
                                         })
                                     }
                                     mappingInFlight={mappingInFlight}
@@ -544,6 +580,7 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
                 }}
                 isConfirming={deleteMutation.isPending}
             />
+            {conflict.dialog}
         </>
     );
 }
@@ -582,7 +619,7 @@ function ConnectionRow({
     onDelete: () => void;
     onMap: (accountId: string, simpleFinAccountId: string) => void;
     onUnmap: (ledgerAccountId: string, simpleFinAccountId: string) => void;
-    onSetSyncFrom: (ledgerAccountId: string, syncFromDate: string | null) => void;
+    onSetSyncFrom: (ledgerAccountId: string, syncFromDate: string | null, openedVersion: number | null) => void;
     /** An owner: Rename, Disconnect and the account mapping are offered. */
     canConfigure: boolean;
     /** An owner or editor: Sync now is offered. */
@@ -915,9 +952,14 @@ function ConnectionAccountsList({
     mappingInFlight: ReadonlySet<string>;
     onMap: (accountId: string, simpleFinAccountId: string) => void;
     onUnmap: (ledgerAccountId: string, simpleFinAccountId: string) => void;
-    onSetSyncFrom: (ledgerAccountId: string, syncFromDate: string | null) => void;
+    onSetSyncFrom: (ledgerAccountId: string, syncFromDate: string | null, openedVersion: number | null) => void;
     canConfigure: boolean;
 }) {
+    const queryClient = useQueryClient();
+    // The version the ledger's accounts list holds for an account now, null when it holds none.
+    const listedVersion = (accountId: string): number | null =>
+        queryClient.getQueryData<AccountSummary[]>(['accounts', ledgerId])
+            ?.find((a) => a.id === accountId)?.version ?? null;
     const accountsQuery = useQuery({
         queryKey: ['feed-connection-accounts', ledgerId, connectionId],
         queryFn: () => fetchFeedConnectionAccounts(ledgerId, connectionId),
@@ -959,6 +1001,7 @@ function ConnectionAccountsList({
                     onMap={onMap}
                     onUnmap={onUnmap}
                     onSetSyncFrom={onSetSyncFrom}
+                    listedVersion={listedVersion}
                     canConfigure={canConfigure}
                 />
             ))}
@@ -1020,20 +1063,26 @@ function ConnectionAccountRow({
     onMap,
     onUnmap,
     onSetSyncFrom,
+    listedVersion,
     canConfigure,
 }: {
     account: FeedConnectionAccountDto;
+    /** The version the accounts list holds for an account now (null: it holds none). */
+    listedVersion: (accountId: string) => number | null;
     mappableAccounts: readonly AccountSummary[];
     mappingInFlight: ReadonlySet<string>;
     onMap: (accountId: string, simpleFinAccountId: string) => void;
     onUnmap: (ledgerAccountId: string, simpleFinAccountId: string) => void;
-    onSetSyncFrom: (ledgerAccountId: string, syncFromDate: string | null) => void;
+    onSetSyncFrom: (ledgerAccountId: string, syncFromDate: string | null, openedVersion: number | null) => void;
     canConfigure: boolean;
 }) {
     const inFlight = mappingInFlight.has(account.simpleFinAccountId);
     const bound = account.boundLedgerAccountId !== null;
     const [pickerValue, setPickerValue] = useState<string>('');
     const [syncFromOpen, setSyncFromOpen] = useState(false);
+    // The bound account's version when the sync-from editor opened: what its Apply names,
+    // whatever a refetch brings in while the date is being chosen (ADR-0126).
+    const syncOpenedAt = useRef<number | null>(null);
     // A mapping that lands swaps the row's controls: Map gives way to Sync
     // from… and Unmap, and Unmap to the picker and Map. The first control of
     // the set that takes the pressed one's place takes its focus (ADR-0023 §L).
@@ -1083,7 +1132,12 @@ function ConnectionAccountRow({
                                     type="button"
                                     variant="secondary"
                                     size="sm"
-                                    onClick={() => setSyncFromOpen((v) => !v)}
+                                    onClick={() => {
+                                        if (!syncFromOpen) {
+                                            syncOpenedAt.current = listedVersion(account.boundLedgerAccountId!);
+                                        }
+                                        setSyncFromOpen(!syncFromOpen);
+                                    }}
                                     pending={inFlight}
                                 >
                                     Sync from…
@@ -1147,7 +1201,7 @@ function ConnectionAccountRow({
                     currentSyncFrom={account.boundLedgerAccountSyncFrom}
                     onClose={() => setSyncFromOpen(false)}
                     onApply={(syncFromDate) => {
-                        onSetSyncFrom(account.boundLedgerAccountId!, syncFromDate);
+                        onSetSyncFrom(account.boundLedgerAccountId!, syncFromDate, syncOpenedAt.current);
                         setSyncFromOpen(false);
                     }}
                 />

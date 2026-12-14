@@ -406,6 +406,28 @@ public sealed class LedgerSnapshotsRepository
             .ConfigureAwait(false);
         try
         {
+            // ADR-0125: the highest edit version the ledger holds now, read before the restore
+            // deletes the headers. The restore brings back each header with the version it was
+            // captured at, which an editor open since before the restore may still hold for
+            // other content; raising every restored version by this (below) puts all of them
+            // above anything the ledger has issued.
+            var versionFloor = await _db.TxnHeaders.AsNoTracking()
+                .Where(h => h.LedgerId == ledgerId)
+                .MaxAsync(h => (long?)h.Version, cancellationToken)
+                .ConfigureAwait(false) ?? 0L;
+            // ADR-0126: the same floor, per table, for the five tables that carry an edit version
+            // since migration 317 (an account row is a category's too).
+            var accountFloor = await _db.Accounts.AsNoTracking().Where(r => r.LedgerId == ledgerId)
+                .MaxAsync(r => (long?)r.Version, cancellationToken).ConfigureAwait(false) ?? 0L;
+            var securityFloor = await _db.Securities.AsNoTracking().Where(r => r.LedgerId == ledgerId)
+                .MaxAsync(r => (long?)r.Version, cancellationToken).ConfigureAwait(false) ?? 0L;
+            var reminderFloor = await _db.RecurringTransactions.AsNoTracking().Where(r => r.LedgerId == ledgerId)
+                .MaxAsync(r => (long?)r.Version, cancellationToken).ConfigureAwait(false) ?? 0L;
+            var tagFloor = await _db.Tags.AsNoTracking().Where(r => r.LedgerId == ledgerId)
+                .MaxAsync(r => (long?)r.Version, cancellationToken).ConfigureAwait(false) ?? 0L;
+            var budgetFloor = await _db.BudgetTargets.AsNoTracking().Where(r => r.LedgerId == ledgerId)
+                .MaxAsync(r => (long?)r.Version, cancellationToken).ConfigureAwait(false) ?? 0L;
+
             if (!snap.IsLegacyV1)
             {
                 // Server-side restore (mig 179 v2 / mig 193 v3). The stored
@@ -457,6 +479,38 @@ public sealed class LedgerSnapshotsRepository
                     .FirstAsync(cancellationToken)
                     .ConfigureAwait(false);
             }
+
+            // Every header the ledger now holds is a restored one. The edit version is not part
+            // of the ledger digest (which sums balances), so raising it cannot disturb the
+            // comparison below.
+            if (versionFloor > 0)
+                await _db.TxnHeaders.Where(h => h.LedgerId == ledgerId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(h => h.Version, h => h.Version + versionFloor), cancellationToken)
+                    .ConfigureAwait(false);
+
+            // The same for the rows of the five tables migration 317 gave a version (ADR-0126):
+            // every row the ledger now holds is a restored one, and ends above any version the
+            // table held before. A version is never reused for other content within a ledger.
+            if (accountFloor > 0)
+                await _db.Accounts.Where(r => r.LedgerId == ledgerId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Version, r => r.Version + accountFloor), cancellationToken)
+                    .ConfigureAwait(false);
+            if (securityFloor > 0)
+                await _db.Securities.Where(r => r.LedgerId == ledgerId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Version, r => r.Version + securityFloor), cancellationToken)
+                    .ConfigureAwait(false);
+            if (reminderFloor > 0)
+                await _db.RecurringTransactions.Where(r => r.LedgerId == ledgerId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Version, r => r.Version + reminderFloor), cancellationToken)
+                    .ConfigureAwait(false);
+            if (tagFloor > 0)
+                await _db.Tags.Where(r => r.LedgerId == ledgerId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Version, r => r.Version + tagFloor), cancellationToken)
+                    .ConfigureAwait(false);
+            if (budgetFloor > 0)
+                await _db.BudgetTargets.Where(r => r.LedgerId == ledgerId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.Version, r => r.Version + budgetFloor), cancellationToken)
+                    .ConfigureAwait(false);
 
             // The stored memo-and-tags presentation (txn_legs.notes_* and
             // txn_leg_note_tags) is captured and has just been copied back as it was,

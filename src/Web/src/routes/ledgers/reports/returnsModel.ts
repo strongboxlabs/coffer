@@ -380,8 +380,9 @@ export function summaryEndDay(summary: Pick<ReturnsResult, 'endDate'>): string {
 }
 
 /** The second footnote line the summary brings (ADR-0118 D10). */
-export const SUMMARY_FOOTNOTE = 'The summary covers the whole range. Its two returns are a year\'s rate: '
-    + 'money-weighted counts when money went in and out, time-weighted leaves it out.';
+export const SUMMARY_FOOTNOTE = 'The summary covers the whole range. Money-weighted and time-weighted are a year\'s rate: '
+    + 'money-weighted counts when money went in and out, time-weighted leaves it out. '
+    + 'Total return is the time-weighted growth over the whole range, not a year\'s rate.';
 
 /** A series' drawable value for the chart's measure; null is a break, never a zero. */
 export function valueOf(point: ReturnsSeriesPoint, show: ReturnsShow): number | null {

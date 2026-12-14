@@ -1,9 +1,9 @@
 # ADR-0082 — Per-account reconciliation status
 
-**Status:** Accepted (Option B; four decisions resolved below; implementation in slices).
+**Status:** Accepted (Option B; four decisions resolved below; shipped in migration 171).
 Amended 2026-12-02 by [ADR-0119](0119-the-balance-guard-and-the-in-kind-convert.md) D6–D7: a
 leg that changes account loses its status; a category or holdings account is never
-reconciled, and both status writers take the ledger write lock and refuse one; a "Cleared
+reconciled, and both status writers take the ledger write lock and refuse one; a "Reconciliation
 marks" finding lists the rows an earlier version left on such lines, and its repair removes them.
 
 > **Its cited premise was inverted by ADR-0100 (2026-09-23).** The three decision
@@ -49,7 +49,7 @@ leg**.
   / asset / liability / loan) against statements. **Categories are not
   reconciled.** So per-account status applies to the *real-account* legs of a
   transaction; category legs have no meaningful recon status.
-- **Register read is hot** (ADR-0034 keyset): the per-account status must be
+- **Register read is hot** (keyset-paged): the per-account status must be
   cheap to read in the register query.
 
 ## Options
@@ -126,8 +126,8 @@ so no balance recompute is involved. Purely a display/audit dimension.
 
 ## Merge → `reconciling` rule
 
-When a fresh bank-feed row is **merged** into an existing transaction (ADR-0072
-merge flow), the feed match is the bank acknowledging that transaction. On the
+When a fresh bank-feed row is **merged** into an existing transaction (the import
+merge flow; see ADR-0035 and ADR-0052), the feed match is the bank acknowledging that transaction. On the
 **merge account** (the source account the import row and the surviving candidate
 share), the survivor's recon status is bumped to `reconciling` — **unless it is
 already `cleared`** (the stronger, user-affirmed state wins). On the survivor's

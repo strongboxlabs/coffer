@@ -102,10 +102,11 @@ landed where you were. All four tabs now deep-link and survive refresh.
 is a navigation gap; the crumb is a location indicator that happens to be
 clickable. Two entry points now cover `/`: the wordmark and the dropdown item.
 
-**`All ledgers` is still hardcoded per page — just correctly.** This ADR removed
-the wrong root from 11 files but did not introduce a shared breadcrumb helper. A
-helper is the obvious follow-up if the hierarchy drifts again; it was out of
-scope here because the fix was subtraction, not abstraction.
+**No page hardcodes an `All ledgers` root any more.** This ADR removed the wrong
+root from 11 files; each page still states its own location crumb. It did not
+introduce a shared breadcrumb helper. A helper is the obvious follow-up if the
+hierarchy drifts again; it was out of scope here because the fix was subtraction,
+not abstraction.
 
 **Deliberately not fixed: the "Settings" / "System settings" name collision.**
 The ledger rail's *Settings* and the gear's *System settings* are different

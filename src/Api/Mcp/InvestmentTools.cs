@@ -205,6 +205,14 @@ public static class InvestmentTools
         "an account that held nothing all window, or a window with no elapsed time. " +
         "Never treat a null as zero. There is no longer any limit on window size or flow " +
         "count: a whole-ledger multi-year time-weighted return is computed, not declined. " +
+        "timeWeightedReturn is the ANNUALIZED time-weighted rate (0.12 = 12%/yr); " +
+        "timeWeightedCumulative is the same chain NOT annualized, as a fraction over the " +
+        "covered span (a tenth is +10% grown over the invested time; " +
+        "-1 is a total loss). It is null exactly when timeWeightedReturn is, with the same " +
+        "reason, and it has no minimum window, so a short range reports its real figure. " +
+        "The two agree as timeWeightedReturn = (1 + timeWeightedCumulative)^(1 / " +
+        "timeWeightedCoveredYears) - 1, exact over the unrounded covered time; " +
+        "timeWeightedCoveredDays is that span rounded to whole days, so do not use it to check. " +
         "TWR is annualized over the time the account was actually INVESTED, which is " +
         "shorter than the requested window whenever the account was empty at either end " +
         "of it or in the middle: a rollover destination funded two months ago reports a " +
@@ -373,7 +381,8 @@ public static class InvestmentTools
         "named), after the combined one; it adds none for one account. summary is the 'returns' " +
         "result for the combined series' scope over the series' own window (the first point's " +
         "start to the last point), from the same valuation: its gain is the last point's gain, " +
-        "and its time-weighted rate is the last index annualized over timeWeightedCoveredYears. " +
+        "and its time-weighted rate is the last index annualized over timeWeightedCoveredYears; " +
+        "its timeWeightedCumulative (not annualized, a fraction) equals the last point that has an index / 100 - 1 (the last point's index is null when the scope held nothing at the window's end, though the summary can still be solved). " +
         "A window that opens after now has no point: the combined series with empty points, and " +
         "summary null. " +
         "Each series is in its currencyCode. The ledger and group series are in the ledger's " +

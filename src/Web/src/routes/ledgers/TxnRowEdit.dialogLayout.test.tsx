@@ -32,7 +32,7 @@ const NARROW = '@max-3xl/dialog:';
 const account = (over: Partial<AccountSummary>): AccountSummary => ({
     id: BANK_ID, ledgerId: LEDGER_ID, parentId: null, name: 'Account A', accountType: 'bank',
     categoryKind: null, currencyCode: 'USD', isActive: true, isSystem: false, feedConnectionId: null,
-    needsReviewCount: 0, holdingsAccountId: null, isTradeCommission: false,
+    needsReviewCount: 0, holdingsAccountId: null, version: 1, isTradeCommission: false,
     ...over,
 });
 
@@ -66,7 +66,7 @@ const SIMILAR: SimilarPayeeDto[] = [
 
 const MERGE: MergeCandidateDto[] = [
     {
-        headerId: '00000000-0000-0000-0000-000000000ccc', payee: 'Payee Three',
+        headerId: '00000000-0000-0000-0000-000000000ccc', version: 1, payee: 'Payee Three',
         postedAt: '2026-01-01T00:00:00.000Z',
         postings: [{ counterpartyAccountId: CATEGORY_ID, counterpartyAccountName: 'Category A' }],
         origin: 'manual',

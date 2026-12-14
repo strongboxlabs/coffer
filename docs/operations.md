@@ -25,8 +25,9 @@ up once you are signed in.
 
 What the installer leaves behind, for orientation: `~/coffer/.env` (ports, hostname,
 image, feature toggles), `~/coffer/secrets/` (the three database role passwords as
-files), `~/coffer/docker-compose.yml` + `db/init/`, and three Docker volumes — the
-database, `coffer_data` where backups live, and `coffer_keys` with the master key.
+files), `~/coffer/docker-compose.yml` + `db/init/`, and four Docker volumes — the
+database, `coffer_data` where backups live, `coffer_keys` with the master key, and
+`coffer_mailbox` for in-app upgrade requests.
 
 ---
 
@@ -254,7 +255,7 @@ surfaced in each ledger's Settings.
 | Engine | `pg_dump --format=custom --no-owner` (as `coffer_service`, so it reads every row + keeps GRANTs) → chunked AES-256-GCM, keyed by Argon2id over a passphrase. |
 | Passphrase (app/scheduled) | Set once by an admin in **System → Backups**; sealed under the master KEK and stored in the DB (never plaintext). Drives both on-demand and scheduled backups. Viewable again via **Show** behind a passkey prompt (ADR-0092 D5b) — the server unseals it on every scheduled run anyway, and a passphrase nobody can look up makes every backup silently unrestorable once it is forgotten. |
 | Create | Admin panel (on demand), the daily schedule, or the CLI: `coffer-api backup --out <path>` with `COFFER_BACKUP_PASSPHRASE` set. |
-| Storage | Encrypted `.cofferbak` artifacts under `data/backups/` (the Docker volume), pruned by a tiered GFS policy: 7 daily, then 8 weekly, then 12 monthly. **These are admin-editable in System → Backups and persisted in the `backup_settings` table (ADR-0074) — they are not startup options.** There are no `Api:Backup:Retention*` keys, so setting such keys in `.env` silently changes nothing. The only backup key left in `ApiOptions` is `Compress`. On-box is a rolling working set; download via the admin panel to keep long-term copies off-host. |
+| Storage | Encrypted `.cofferbak` artifacts under `data/backups/` (the Docker volume), pruned by a tiered GFS policy: 7 daily, then 8 weekly, then 12 monthly. **These are admin-editable in System → Backups and persisted in the `backup_settings` table (ADR-0074) — they are not startup options.** There are no `Api:Backup:Retention*` keys, so setting such keys in `.env` silently changes nothing. Only the retention tiers moved to the database; the other backup keys (`Directory`, `Compress`, part size, restore free-space reserve, sweep-temp-at-boot) are still startup options. On-box is a rolling working set; download via the admin panel to keep long-term copies off-host. |
 | Restore | Two paths, both in the UI (ADR-0094 removed the `coffer-api restore` CLI). On a **fresh** install (pre-auth): the **bootstrap UI** ([decisions/0061-bootstrap-restore.md](decisions/0061-bootstrap-restore.md)) — the setup screen offers *Restore from a backup*, uploads the `.cofferbak` + passphrase, and applies it on the next boot. On a **running** install, an **admin** can restore in-app — **System → Backups → Restore** (ADR-0071 D3): upload + passphrase behind a typed-confirmation gate; **rolling THIS install back needs no upload at all** — pick one of its own stored backups from the list and it is read off disk ([decisions/0101-a-backup-too-big-to-send.md](decisions/0101-a-backup-too-big-to-send.md) D1); it stages + restarts like the bootstrap path and **signs everyone out**: every session, MCP token and OAuth grant in the backup is revoked and every pending invite cancelled, while users with their admin and disabled flags, passkeys and recovery codes come back as backed up — so access revoked after the backup stays revoked. This is the "migrate from another install" path. **A restore never touches the live database until it has a complete replacement**: the boot builds the backup as a new database, migrates it to this build (a 188-era backup restored onto a 192 build applies 189→192 there), signs everyone out and resets the install's Drive identity, and only then swaps it in — two renames in one transaction. Any failure drops the new database and leaves the live one exactly as it was. The replaced database is kept as `coffer_pre_restore_<utc>` until the next restore ([Undoing a restore](#undoing-a-restore)). The browser shows the outcome the boot recorded — applied, failed with the reason, or unconfirmed — never inferring success from the server answering. Needs the [restore privileges](#restore-privileges). Ledger snapshots are not in a backup, so a restored install starts without any. |
 
 Bring the **same master key** to the recovery host so the restored `wrapped_lek` columns
@@ -427,7 +428,9 @@ restore it on 0.145.0, start that once so it finishes its own upgrade, then upgr
    There is no CLI alternative (ADR-0094 removed it). If the artifact is too large for the
    upload to survive your reverse proxy, raise the proxy's body limit —
    `client_max_body_size` on nginx — or reach the install on `http://localhost` with
-   nothing in front of it, which is also the shortest DR path.
+   nothing in front of it, which is also the shortest DR path. The bootstrap form also
+   splits a large file into parts (ADR-0101 D3a), which clears a proxy cap you cannot
+   raise.
 4. After the restart it serves on `:8080` with a fully-migrated schema from the dump.
 5. **Sign in — WebAuthn has hard requirements:**
    - The requirements are the same as any other install — secure context, no IP
@@ -1415,11 +1418,12 @@ if verification fails afterward. A half-applied `pg_hba` is how an application
 gets locked out of its own database.
 
 Anything reaching Postgres over the container's socket needs a password once
-this is applied. `scripts/harden-pg-hba.sh` and
-`scripts/provision-restore-privileges.sh` therefore read the superuser password from
-`secrets/postgres_password`, falling back to `POSTGRES_PASSWORD` in `.env` for an
-install that predates the move to files. Override with `SECRETS_DIR` when
-targeting a second stack. The schema-apply test lane is unaffected — it runs its
+this is applied. `scripts/harden-pg-hba.sh` therefore reads the superuser password from
+`secrets/postgres_password` on the host, falling back to `POSTGRES_PASSWORD` in `.env` for an
+install that predates the move to files; `SECRETS_DIR` (or `ENV_FILE`) overrides the paths
+when targeting a second stack. `scripts/provision-restore-privileges.sh` reads it inside the
+Postgres container, from `POSTGRES_PASSWORD` or the file named by `POSTGRES_PASSWORD_FILE`,
+so it needs no host-side secrets path; it takes `PG_CONTAINER` and `DOCKER` to pick the target. The schema-apply test lane is unaffected — it runs its
 own ephemeral container, which never sees these settings.
 
 #### Restore privileges

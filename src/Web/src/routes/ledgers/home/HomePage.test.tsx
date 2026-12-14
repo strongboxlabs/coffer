@@ -180,6 +180,8 @@ describe('Bills & income and the header counts (one rule for both)', () => {
         const held = new Promise<void>((resolve) => { release = resolve; });
         const stub = homeStub({ prefs: layoutWith({ bills: { settings: { showPosted: true } } }) });
         stub.on('GET', /\/reminders\/upcoming$/, () => [occurrence({ date: later, payee: 'Payee S', kind: restored ? 'reminder' : 'skipped' })]);
+        // The Undo names the series' version; with no reminder list cached, the widget reads the detail.
+        stub.on('GET', /\/reminders\/series-a$/, { id: 'series-a', version: 1 });
         stub.on('DELETE', /\/reminders\/series-a\/skip$/, { occurrenceDate: later });
         const answer = globalThis.fetch;
         let deletes = 0;
@@ -963,7 +965,7 @@ describe('figures', () => {
         homeStub({
             budget: {
                 actualTotal: 1_660, scheduledTotal: 1_520, elapsedDays: 12, daysInMonth: 31,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 1_660, typical: 300, target: null, targetCurrencyCode: null, mark: 300 }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 1_660, typical: 300, target: null, targetCurrencyCode: null, targetVersion: 0, mark: 300 }],
                 dailyActual: [
                     { categoryId: 'cat-a', day: 2, amount: 140 },
                     { categoryId: 'cat-a', day: 28, amount: 1_520 },
@@ -988,7 +990,7 @@ describe('figures', () => {
     const landing = (mark: number) => homeStub({
         budget: {
             actualTotal: PAID, elapsedDays: 12, daysInMonth: 31,
-            rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: mark, target: null, targetCurrencyCode: null, mark }],
+            rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: mark, target: null, targetCurrencyCode: null, targetVersion: 0, mark }],
             dailyActual: [{ categoryId: 'cat-a', day: 2, amount: PAID }],
             dailyNormal: [
                 { categoryId: 'cat-a', day: 2, amount: PAID },
@@ -1023,7 +1025,7 @@ describe('figures', () => {
         const youngLedger = (historyFrom: string | null) => homeStub({
             budget: {
                 actualTotal: PAID, elapsedDays: 12, daysInMonth: 31, historyFrom,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: PROJECTED, target: null, targetCurrencyCode: null, mark: PROJECTED }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: PROJECTED, target: null, targetCurrencyCode: null, targetVersion: 0, mark: PROJECTED }],
                 dailyActual: [{ categoryId: 'cat-a', day: 2, amount: PAID }],
             },
         });
@@ -1070,7 +1072,7 @@ describe('figures', () => {
                 budget: {
                     actualTotal: total, elapsedDays: TODAY, daysInMonth: 31,
                     scheduledTotal: cells.filter((x) => x.day > TODAY).reduce((sum, x) => sum + x.amount, 0),
-                    rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: total, typical: MARK, target: null, targetCurrencyCode: null, mark: MARK }],
+                    rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: total, typical: MARK, target: null, targetCurrencyCode: null, targetVersion: 0, mark: MARK }],
                     dailyActual: cells,
                 },
             });
@@ -1107,7 +1109,7 @@ describe('figures', () => {
             homeStub({
                 budget: {
                     actualTotal: SPENT, elapsedDays: TODAY, daysInMonth: 31,
-                    rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: SPENT, typical: null, target: ZERO, targetCurrencyCode: 'USD', mark: ZERO }],
+                    rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: SPENT, typical: null, target: ZERO, targetCurrencyCode: 'USD', targetVersion: 1, mark: ZERO }],
                     dailyActual: [c(PAST_DAY, SPENT)],
                 },
             });
@@ -1124,7 +1126,7 @@ describe('figures', () => {
         homeStub({
             budget: {
                 actualTotal: PAID, elapsedDays: DAYS, daysInMonth: DAYS,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: PROJECTED, target: null, targetCurrencyCode: null, mark: PROJECTED }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: PROJECTED, target: null, targetCurrencyCode: null, targetVersion: 0, mark: PROJECTED }],
                 dailyActual: [{ categoryId: 'cat-a', day: 2, amount: PAID }],
                 dailyNormal: [
                     { categoryId: 'cat-a', day: 2, amount: PAID },
@@ -1148,7 +1150,7 @@ describe('figures', () => {
         homeStub({
             budget: {
                 month: '2026-04', actualTotal: PAID, elapsedDays: 12, daysInMonth: DAYS,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: mark, target: null, targetCurrencyCode: null, mark }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: PAID, typical: mark, target: null, targetCurrencyCode: null, targetVersion: 0, mark }],
                 dailyActual: [{ categoryId: 'cat-a', day: 2, amount: PAID }],
                 dailyNormal: [
                     { categoryId: 'cat-a', day: 2, amount: PAID },
@@ -1167,7 +1169,7 @@ describe('figures', () => {
         homeStub({
             budget: {
                 actualTotal: 100.4, elapsedDays: 12, daysInMonth: 31,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 100.4, typical: 100, target: null, targetCurrencyCode: null, mark: 100 }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 100.4, typical: 100, target: null, targetCurrencyCode: null, targetVersion: 0, mark: 100 }],
                 dailyActual: [{ categoryId: 'cat-a', day: 2, amount: 100.4 }],
             },
         });
@@ -1183,7 +1185,7 @@ describe('figures', () => {
         homeStub({
             budget: {
                 actualTotal: null, scheduledTotal: 1_520, elapsedDays: 12, daysInMonth: 31, rateUnavailable: [missing],
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: null, typical: 300, target: null, targetCurrencyCode: null, mark: 300, rateUnavailable: [missing] }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: null, typical: 300, target: null, targetCurrencyCode: null, targetVersion: 0, mark: 300, rateUnavailable: [missing] }],
                 dailyActual: [
                     { categoryId: 'cat-a', day: 2, amount: null, rateUnavailable: [missing] },
                     { categoryId: 'cat-a', day: 28, amount: 1_520 },

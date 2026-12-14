@@ -73,4 +73,12 @@ public sealed class BudgetTargetRow
     public DateTime CreatedAt { get; set; }
 
     public DateTime UpdatedAt { get; set; }
+
+    /// <summary>Migration 317 (ADR-0126): this cell's edit version. 1 when created, plus 1 per
+    /// write, inside the ledger write lock, through <see cref="BumpVersion"/>. A cell with no
+    /// row has none: a client reads that as 0, "must not exist". Not an EF concurrency token.</summary>
+    public long Version { get; private set; } = 1;
+
+    /// <summary>Count one write to this cell (ADR-0126).</summary>
+    internal void BumpVersion() => Version += 1;
 }

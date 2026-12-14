@@ -84,6 +84,7 @@ function leg(over: Partial<InvestmentRow> & { accountId: string; amount: number 
         transferAccountId: null, transferAccountName: null, transferAccountType: null,
         feeAmount: null, feeCategoryId: null, feeCategoryName: null, providerRawPayload: null,
         headerAccountNetAmount: null, providerKey: null, isMergeWinner: false, importSource: null,
+        version: 1,
         derivedAction: null, accountPostingsOnHeader: 1, headerTotalPostings: 2,
         ...over,
     };

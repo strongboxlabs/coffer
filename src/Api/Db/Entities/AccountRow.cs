@@ -43,6 +43,14 @@ public sealed class AccountRow
     /// its brokerage. Initialised true here, as the column's default, so an account EF
     /// inserts counts.</summary>
     public bool CountsInNetWorth { get; init; } = true;
+    /// <summary>The category a new dividend in this investment account starts on (FU-055,
+    /// mig 315). NULL = not set. Prefills the investment editor only. Set on an investment
+    /// account alone (a CHECK); cleared when the category is deleted, moved to the survivor
+    /// when it is merged.</summary>
+    public Guid? DefaultDividendCategoryId { get; init; }
+    /// <summary>The category a fee typed in this investment account starts on (FU-055,
+    /// mig 315); the same rules as <see cref="DefaultDividendCategoryId"/>.</summary>
+    public Guid? DefaultFeeCategoryId { get; init; }
     public Guid? FeedConnectionId { get; init; }
     public string? ExternalId { get; init; }
 
@@ -97,4 +105,15 @@ public sealed class AccountRow
     /// NULL on Coffer-native accounts created via the API.
     /// </summary>
     public string? ProviderRawPayload { get; init; }
+
+    /// <summary>Migration 317 (ADR-0126): the account's, or the category's, edit version. 1 when
+    /// created; the repositories add 1, in the same save, to each write an editor could have
+    /// loaded the row for, inside the ledger write lock, through <see cref="BumpVersion"/> or a
+    /// set-based <c>Version + 1</c>; so does a feed sync that moves the last-sync stamp, which the
+    /// sync-from editor shows. The import-provider memory does not. Not an EF concurrency token: the check is the
+    /// repository's, made under the lock.</summary>
+    public long Version { get; private set; } = 1;
+
+    /// <summary>Count one write to this row (ADR-0126).</summary>
+    internal void BumpVersion() => Version += 1;
 }

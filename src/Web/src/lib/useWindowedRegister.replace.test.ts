@@ -21,7 +21,7 @@ const group = (headerId: string, legs: RegisterRow[]): RegisterEntry =>
 const memos = (entries: readonly RegisterEntry[]) =>
     entries.map((e) => (e.kind === 'txn' ? `${e.txn.id}:${e.txn.memo ?? ''}` : `g:${e.groupId}`));
 
-const page = (length: number) => ({ length, top: null, bottom: null });
+const page = (length: number) => ({ length, top: null, bottom: null, rank: 0 });
 
 describe('replaceHeaderEntriesInWindow', () => {
     it('updates every row of the header in place, leaving the rows around them', () => {

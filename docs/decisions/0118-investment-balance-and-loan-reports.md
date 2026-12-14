@@ -228,7 +228,7 @@ of a fixture and holds the panel to it.
   gain % are the securities' alone. A Securities filter lists no cash row. A brokerage with
   no position and no cash is left out. Percents are at one decimal, half away from zero.
   On screen shares and prices print as the investment register's Holdings view prints them,
-  row by row, through the app's share and price formats: shares to at most four places, a
+  row by row, through the app's share and price formats: shares as stored with trailing zeros trimmed (ADR-0119 D14), a
   price in its own currency at its currency's places to six (ADR-0114 D15). The lots' shares,
   their total and the panel's title, and Capital gains' sale and lot shares, print the same
   way. The CSV keeps every digit.
@@ -292,6 +292,24 @@ of a fixture and holds the panel to it.
   microsecond apart, the series at its last instant counted and the scalar at its exclusive
   end, so every money figure is equal and the rates can differ by up to a billionth.
   The view shows it as a strip above the chart and the table.
+- *(Added after acceptance, 2026-12-13.)* **The summary's time-weighted figures are two**:
+  `timeWeightedReturn`, the rate annualised over the covered span, and
+  `timeWeightedCumulative`, the same chain's growth over the covered span, not annualised,
+  as a fraction (a tenth is +10%). The rate is this figure annualised,
+  `(1 + cumulative)^(1 / covered years) - 1`, so the two cannot disagree;
+  `timeWeightedCoveredDays` is the same span rounded to whole days.
+  Both come from one calculation and are null together, with the one
+  `timeWeightedUnavailableReason`, and null too when an exchange rate is missing (ADR-0114
+  D9). The cumulative figure has no minimum window, since nothing is extrapolated: a short
+  range shows its real growth, and a total wipeout is a real -100%. When the window ends no
+  later than today it equals the combined series' last point that has an index (its index
+  over 100, less one), as the rate does; the last point's index is null when the scope held
+  nothing at the end of the window. The strip's seventh cell, "Total return", sits before "Time-weighted"
+  and shows the signed percent with the note "over N days invested" from
+  `timeWeightedCoveredDays`; a null figure reads as the Time-weighted cell does ("no rate"
+  when a rate is missing, else a dash with the reason). The browser computes nothing. The
+  `returns` and `returns_series` MCP tools carry the field. Print is the live view, so a
+  printed report shows the seventh cell and the new footnote; CSV and pins are unchanged.
 - **A range wholly after today has no points** (D2, call 2), as Net worth's (D5) and as a
   Capital gains or Investment income range after today holds no sale or payment: the
   combined line comes back with no point, no line per account, and `summary` null, over HTTP

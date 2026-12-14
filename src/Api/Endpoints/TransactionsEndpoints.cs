@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 
 using Coffer.Api.Auth;
 using Coffer.Api.Contracts;
+using Coffer.Api.Db;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
 
@@ -101,6 +102,12 @@ public static class TransactionsEndpoints
         group.MapPost("/bulk-recon-status", BulkReconStatusAsync);
         group.MapPost("/bulk-delete", BulkDeleteAsync);
         group.MapPost("/bulk-unhide", BulkUnhideAsync);
+        group.MapPost("/bulk-approve", BulkApproveAsync);
+        group.MapPost("/bulk-set-payee", BulkSetPayeeAsync);
+        group.MapPost("/bulk-set-memo", BulkSetMemoAsync);
+        group.MapPost("/bulk-set-date", BulkSetDateAsync);
+        group.MapPost("/bulk-set-tags", BulkSetTagsAsync);
+        group.MapPost("/bulk-set-category", BulkSetCategoryAsync);
         group.MapPost("/bulk-move-account", BulkMoveAccountAsync);
 
         return routes;
@@ -175,6 +182,13 @@ public static class TransactionsEndpoints
 
         return null;
     }
+
+    /// <summary>
+    /// <see cref="ValidateSelection"/> for a bulk route that writes transactions: an explicit
+    /// selection must also name the version of every selected row (ADR-0125).
+    /// </summary>
+    private static IResult? ValidateVersionedSelection(SelectionRequest selection) =>
+        ValidateSelection(selection) ?? EditVersionHeader.RequireSelectionVersions(selection);
 
     /// <summary>
     /// Refuses, whole and before anything is written, an explicit selection that names
@@ -775,6 +789,9 @@ public static class TransactionsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0125: the SPA always sends the version it read, so the route requires it.
+        if (EditVersionHeader.RequireBodyVersion(request.Version) is { } versionRequired) return versionRequired;
+
         if (ValidatePatchBody(request) is { } bodyRejection) return bodyRejection;
 
         var visible = await ledgers.GetVisibleByIdAsync(
@@ -815,8 +832,9 @@ public static class TransactionsEndpoints
         NeededStarts? before = datedEdit
             ? await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false)
             : null;
+        // ADR-0125: a user-visible write; the version the body names is checked under the lock.
         var outcome = await transactions.PatchAsync(
-            ledgerId, headerId, request, cancellationToken).ConfigureAwait(false);
+            ledgerId, headerId, request, cancellationToken, EditStamp.User(request.Version)).ConfigureAwait(false);
         if (outcome.Refusal is { } refusal) return AnnotationProblem.Of(refusal);
         if (outcome.Result != TransactionsRepository.PatchResult.Ok)
         {
@@ -1049,18 +1067,23 @@ public static class TransactionsEndpoints
     private static async Task<IResult> DeleteAsync(
         Guid ledgerId,
         Guid headerId,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         TransactionsRepository transactions,
         CancellationToken cancellationToken)
     {
+        // ADR-0125: the version the client read, in If-Match, which the route requires.
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
                 "Ledger not found or not visible to this user.");
 
-        var outcome = await transactions.DeleteAsync(ledgerId, headerId, cancellationToken)
+        var outcome = await transactions.DeleteAsync(ledgerId, headerId, cancellationToken, EditStamp.User(version))
                                         .ConfigureAwait(false);
 
         return outcome switch
@@ -1137,12 +1160,17 @@ public static class TransactionsEndpoints
         Guid ledgerId,
         Guid headerId,
         Guid? account_id,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         RegisterRepository register,
         TransactionsRepository transactions,
         CancellationToken cancellationToken)
     {
+        // ADR-0125: the version the client read, in If-Match, which the route requires.
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest);
+        if (versionRefusal is not null) return versionRefusal;
+
         var visible = await ledgers.GetVisibleByIdAsync(
             currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
         if (visible is null)
@@ -1151,7 +1179,7 @@ public static class TransactionsEndpoints
 
         var outcome = await transactions.PatchAsync(
             ledgerId, headerId, new PatchTransactionRequest { Approve = true },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, EditStamp.User(version)).ConfigureAwait(false);
 
         if (outcome.Result != TransactionsRepository.PatchResult.Ok)
             return MapPatchFailure(outcome);
@@ -1193,6 +1221,10 @@ public static class TransactionsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
+        // ADR-0125: both rows' versions, which the route requires.
+        if (EditVersionHeader.RequireBodyVersion(request.Version) is { } versionRequired) return versionRequired;
+        if (EditVersionHeader.RequireBodyVersion(request.FromVersion, "fromVersion") is { } fromRequired) return fromRequired;
+
         if (request.FromHeaderId == Guid.Empty)
             return BusinessError.Problem(BusinessError.Codes.TransactionAccountRequired,
                 "fromHeaderId is required.");
@@ -1210,7 +1242,7 @@ public static class TransactionsEndpoints
         var outcome = await transactions.PatchAsync(
             ledgerId, headerId,
             new PatchTransactionRequest { MergeFromHeaderId = request.FromHeaderId },
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, EditStamp.Merge(request.Version, request.FromVersion)).ConfigureAwait(false);
 
         if (outcome.Result != TransactionsRepository.PatchResult.Ok)
             return MapPatchFailure(outcome);
@@ -1335,7 +1367,7 @@ public static class TransactionsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var rejection = ValidateSelection(request.Selection);
+        var rejection = ValidateVersionedSelection(request.Selection);
         if (rejection is not null) return rejection;
 
         var visible = await ledgers.GetVisibleByIdAsync(
@@ -1353,7 +1385,7 @@ public static class TransactionsEndpoints
         // keeps the DEFAULT — hide a feed-sourced row so a re-sync upserts into it rather
         // than resurrecting it. Only undo wants the other behaviour.
         var (hardDeleted, softHidden) = await bulk.BulkDeleteAsync(
-            ledgerId, request.Selection, cancellationToken: cancellationToken)
+            ledgerId, request.Selection, cancellationToken: cancellationToken, userWrite: true)
             .ConfigureAwait(false);
         return Results.Ok(new BulkDeleteResponse(hardDeleted, softHidden));
     }
@@ -1378,7 +1410,7 @@ public static class TransactionsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var rejection = ValidateSelection(request.Selection);
+        var rejection = ValidateVersionedSelection(request.Selection);
         if (rejection is not null) return rejection;
 
         var visible = await ledgers.GetVisibleByIdAsync(
@@ -1395,11 +1427,208 @@ public static class TransactionsEndpoints
         // them moves them earlier; read before the write that can move the starts.
         var before = await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false);
         var unhidden = await bulk.BulkUnhideAsync(
-            ledgerId, request.Selection, cancellationToken).ConfigureAwait(false);
+            ledgerId, request.Selection, cancellationToken, userWrite: true).ConfigureAwait(false);
         if (unhidden > 0)
             await backfill.StartIfEarlierAsync(db, ledgerId, currentUser.UserId, before, cancellationToken)
                 .ConfigureAwait(false);
         return Results.Ok(new BulkUnhideResponse(unhidden));
+    }
+
+    /// <summary>
+    /// <c>POST /api/ledgers/{ledgerId}/transactions/bulk-approve</c> (FU-030). Approve
+    /// every selected row that still needs review, whole or not at all. The selection is
+    /// an explicit list of ids or a select-all over its view, usually Needs review. A
+    /// selection naming a row the register shows read-only, or one an in-kind transfer of
+    /// shares holds, is refused whole, as bulk delete and unhide refuse it. The response
+    /// is the count approved; the register reloads its window.
+    /// </summary>
+    private static async Task<IResult> BulkApproveAsync(
+        Guid ledgerId,
+        BulkApproveRequest request,
+        ICurrentUserAccessor currentUser,
+        LedgersRepository ledgers,
+        BulkTransactionsRepository bulk,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var rejection = ValidateVersionedSelection(request.Selection);
+        if (rejection is not null) return rejection;
+
+        var visible = await ledgers.GetVisibleByIdAsync(
+            currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
+        if (visible is null)
+            return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
+                "Ledger not found or not visible to this user.");
+
+        var readOnly = await RefuseReadOnlyRowsAsync(bulk, ledgerId, request.Selection, cancellationToken)
+            .ConfigureAwait(false);
+        if (readOnly is not null) return readOnly;
+
+        var approved = await bulk.BulkApproveAsync(
+            ledgerId, request.Selection, cancellationToken, userWrite: true).ConfigureAwait(false);
+        return Results.Ok(new BulkApproveResponse(approved));
+    }
+
+    /// <summary><c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-payee</c> (FU-027).
+    /// See <see cref="BulkEditAsync"/>.</summary>
+    private static Task<IResult> BulkSetPayeeAsync(
+        Guid ledgerId, BulkSetPayeeRequest request, ICurrentUserAccessor currentUser, LedgersRepository ledgers,
+        BulkTransactionsRepository bulk, Quotes.MarketSeries.MarketSeriesBackfill backfill, Db.AppDbContext db,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!request.HasPayee)
+            return Task.FromResult(BusinessError.Problem(BusinessError.Codes.TransactionPatchEmpty,
+                "Supply payee (an empty one clears it)."));
+        return BulkEditAsync(ledgerId, BulkEditField.Payee, request.Selection, new BulkEditValue(Text: request.Payee),
+            currentUser, ledgers, bulk, backfill, db, cancellationToken);
+    }
+
+    /// <summary><c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-memo</c> (FU-027).
+    /// See <see cref="BulkEditAsync"/>.</summary>
+    private static Task<IResult> BulkSetMemoAsync(
+        Guid ledgerId, BulkSetMemoRequest request, ICurrentUserAccessor currentUser, LedgersRepository ledgers,
+        BulkTransactionsRepository bulk, Quotes.MarketSeries.MarketSeriesBackfill backfill, Db.AppDbContext db,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!request.HasMemo)
+            return Task.FromResult(BusinessError.Problem(BusinessError.Codes.TransactionPatchEmpty,
+                "Supply memo (an empty one clears it)."));
+        return BulkEditAsync(ledgerId, BulkEditField.Memo, request.Selection, new BulkEditValue(Text: request.Memo),
+            currentUser, ledgers, bulk, backfill, db, cancellationToken);
+    }
+
+    /// <summary><c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-date</c> (FU-027).
+    /// See <see cref="BulkEditAsync"/>. An explicit null date is refused, as the single
+    /// edit refuses it: the column is NOT NULL.</summary>
+    private static Task<IResult> BulkSetDateAsync(
+        Guid ledgerId, BulkSetDateRequest request, ICurrentUserAccessor currentUser, LedgersRepository ledgers,
+        BulkTransactionsRepository bulk, Quotes.MarketSeries.MarketSeriesBackfill backfill, Db.AppDbContext db,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!request.HasDate)
+            return Task.FromResult(BusinessError.Problem(BusinessError.Codes.TransactionPatchEmpty, "Supply date."));
+        if (request.Date is null)
+            return Task.FromResult(BusinessError.Problem(BusinessError.Codes.TransactionDateNull,
+                "date cannot be null. Omit the edit to leave the dates unchanged."));
+        return BulkEditAsync(ledgerId, BulkEditField.Date, request.Selection, new BulkEditValue(Date: request.Date),
+            currentUser, ledgers, bulk, backfill, db, cancellationToken);
+    }
+
+    /// <summary><c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-tags</c> (FU-027).
+    /// See <see cref="BulkEditAsync"/>.</summary>
+    private static Task<IResult> BulkSetTagsAsync(
+        Guid ledgerId, BulkSetTagsRequest request, ICurrentUserAccessor currentUser, LedgersRepository ledgers,
+        BulkTransactionsRepository bulk, Quotes.MarketSeries.MarketSeriesBackfill backfill, Db.AppDbContext db,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (TagValidation.ValidateTags(request.Tags) is { } tagsRejection)
+            return Task.FromResult(tagsRejection);
+        return BulkEditAsync(ledgerId, BulkEditField.Tags, request.Selection, new BulkEditValue(Tags: request.Tags),
+            currentUser, ledgers, bulk, backfill, db, cancellationToken);
+    }
+
+    /// <summary><c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-category</c> (FU-027).
+    /// See <see cref="BulkEditAsync"/>. The category must be an active category of the ledger.</summary>
+    private static async Task<IResult> BulkSetCategoryAsync(
+        Guid ledgerId, BulkSetCategoryRequest request, ICurrentUserAccessor currentUser, LedgersRepository ledgers,
+        AccountsRepository accounts, BulkTransactionsRepository bulk, Quotes.MarketSeries.MarketSeriesBackfill backfill,
+        Db.AppDbContext db, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var activity = await accounts.LookupAccountActivityAsync(ledgerId, [request.CategoryId], cancellationToken)
+            .ConfigureAwait(false);
+        if (!activity.TryGetValue(request.CategoryId, out var category) || category.IsReal)
+            return BusinessError.Problem(BusinessError.Codes.AccountNotInLedger,
+                "categoryId must be a category of this ledger.");
+        if (!category.IsActive)
+            return BusinessError.Problem(BusinessError.Codes.AccountInactive,
+                "The category is inactive; reactivate it before posting transactions to it.");
+        return await BulkEditAsync(ledgerId, BulkEditField.Category, request.Selection,
+            new BulkEditValue(CategoryId: request.CategoryId), currentUser, ledgers, bulk, backfill, db, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The shared body of the five bulk edits (FU-027): the selection's own checks, the
+    /// ledger's visibility, the refusal of a selection naming a row the register shows
+    /// read-only or an in-kind transfer holds, then one all-or-nothing write. A select-all
+    /// leaves out the rows that cannot take the edit and answers how many, by reason; an
+    /// explicit selection naming such a row is refused whole, naming the rows and why.
+    /// </summary>
+    private static async Task<IResult> BulkEditAsync(
+        Guid ledgerId, BulkEditField field, SelectionRequest selection, BulkEditValue value,
+        ICurrentUserAccessor currentUser, LedgersRepository ledgers, BulkTransactionsRepository bulk,
+        Quotes.MarketSeries.MarketSeriesBackfill backfill, Db.AppDbContext db, CancellationToken cancellationToken)
+    {
+        var rejection = ValidateVersionedSelection(selection);
+        if (rejection is not null) return rejection;
+
+        var visible = await ledgers.GetVisibleByIdAsync(
+            currentUser.UserId, ledgerId, cancellationToken).ConfigureAwait(false);
+        if (visible is null)
+            return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
+                "Ledger not found or not visible to this user.");
+
+        var readOnly = await RefuseReadOnlyRowsAsync(bulk, ledgerId, selection, cancellationToken)
+            .ConfigureAwait(false);
+        if (readOnly is not null) return readOnly;
+
+        // ADR-0114 D11: a new posting date before the ledger's earliest day moves every
+        // net-worth pair's start to it; read before the write that can move them.
+        var before = field == BulkEditField.Date
+            ? await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false)
+            : (NeededStarts?)null;
+        var outcome = await bulk.BulkEditAsync(ledgerId, field, selection, value, cancellationToken, userWrite: true)
+            .ConfigureAwait(false);
+        switch (outcome.Result)
+        {
+            case BulkEditResult.TargetNotInLedger:
+                return BusinessError.Problem(BusinessError.Codes.AccountNotInLedger,
+                    "categoryId must be a category of this ledger.");
+            case BulkEditResult.Refused:
+                return RefuseBulkEdit(field, outcome.Refused);
+        }
+        if (before is { } read && outcome.Changed > 0)
+            await backfill.StartIfEarlierAsync(db, ledgerId, currentUser.UserId, read, cancellationToken)
+                .ConfigureAwait(false);
+        return Results.Ok(new BulkEditResponse(
+            outcome.Changed, outcome.Unchanged, outcome.Excluded.Sum(e => e.Count), outcome.Excluded));
+    }
+
+    private const int BulkEditRowsNamed = 5;
+
+    /// <summary>The 422 for an explicit selection that names rows that cannot take the edit:
+    /// nothing was changed, and the detail names the first rows by date and payee with the
+    /// reason; <c>rows</c> carries every one.</summary>
+    private static IResult RefuseBulkEdit(BulkEditField field, IReadOnlyList<BulkEditRefusal> refused)
+    {
+        static string Why(string reason) => reason switch
+        {
+            BulkEditReasons.InvestmentTransaction => "an investment transaction",
+            BulkEditReasons.Split => "a split",
+            BulkEditReasons.Transfer => "a transfer",
+            Coffer.Domain.Annotations.AnnotationViolationCodes.ReadOnlyRow => "shown read-only on this register",
+            Coffer.Domain.Annotations.AnnotationViolationCodes.SideNotOnTransaction => "not on this register's account",
+            Coffer.Domain.Annotations.AnnotationViolationCodes.TagsTooMany => "would hold too many tags",
+            _ => reason,
+        };
+        var named = string.Join("; ", refused.Take(BulkEditRowsNamed).Select(r =>
+            $"{r.Day:yyyy-MM-dd} {(string.IsNullOrWhiteSpace(r.Payee) ? "(no payee)" : r.Payee)}: {Why(r.Reason)}"));
+        var more = refused.Count > BulkEditRowsNamed ? $"; and {refused.Count - BulkEditRowsNamed} more" : "";
+        return BusinessError.Problem(
+            BusinessError.Codes.BulkEditRefused,
+            $"{refused.Count} of the selected rows cannot take this {field.ToString().ToLowerInvariant()} edit, "
+            + $"so nothing was changed. Leave them out of the selection. {named}{more}.",
+            title: null,
+            extra: new Dictionary<string, object?>
+            {
+                ["rows"] = refused.Select(r => new { headerId = r.HeaderId, date = r.Day, payee = r.Payee, reason = r.Reason }).ToList(),
+            });
     }
 
     // The bulk move's wording for the two rules a move of any size asks (ADR-0072 D3). A
@@ -1430,7 +1659,7 @@ public static class TransactionsEndpoints
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var rejection = ValidateSelection(request.Selection);
+        var rejection = ValidateVersionedSelection(request.Selection);
         if (rejection is not null) return rejection;
 
         var visible = await ledgers.GetVisibleByIdAsync(
@@ -1448,7 +1677,7 @@ public static class TransactionsEndpoints
         var before = await NeededFxPairs.StartsAsync(db, ledgerId, cancellationToken).ConfigureAwait(false);
         var result = await bulk.BulkMoveAccountAsync(
             ledgerId, request.Selection, request.TargetAccountId,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, userWrite: true).ConfigureAwait(false);
         if (result.Outcome == BulkTransactionsRepository.BulkMoveOutcome.Moved)
             await backfill.StartIfEarlierAsync(db, ledgerId, currentUser.UserId, before, cancellationToken)
                 .ConfigureAwait(false);

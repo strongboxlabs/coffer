@@ -51,4 +51,31 @@ public sealed record DiscoveredFileAccount(
     /// Surface only — the actual transactions live on
     /// <see cref="FileResult.Transactions"/>, filterable by
     /// <see cref="IngestedTransaction.ProviderAccountId"/>.</summary>
+    int TransactionCount,
+    /// <summary>The securities the block's parsed transactions reference, one per
+    /// resolved provider security id (OFX investment blocks only; null for every
+    /// other block and format). Lets the import dialog ask for each security's
+    /// mapping once, before the rows land.</summary>
+    IReadOnlyList<DiscoveredFileSecurity>? Securities = null);
+
+/// <summary>
+/// One security a file block's transactions reference.
+/// </summary>
+/// <param name="ProviderSecurityId">The id exactly as the provider writes it on
+/// <see cref="IngestedTransaction.SecurityTickerHint"/>: the key a
+/// <c>provider_security_mappings</c> row is stored under. The server resolves it so a
+/// client can never form a different key.</param>
+/// <param name="Name">The file's name for the security, when it lists one.</param>
+/// <param name="Ticker">The ticker the file lists for it; null when it lists none (the
+/// id above is then a FIID or the raw security id, not a ticker).</param>
+/// <param name="Cusip">The CUSIP, when the file identifies the security by one.</param>
+/// <param name="IdType">The id type the transactions reference it by
+/// (<c>CUSIP</c>, <c>ISIN</c>, ...), as written.</param>
+/// <param name="TransactionCount">Transactions of the block that reference it.</param>
+public sealed record DiscoveredFileSecurity(
+    string ProviderSecurityId,
+    string? Name,
+    string? Ticker,
+    string? Cusip,
+    string? IdType,
     int TransactionCount);

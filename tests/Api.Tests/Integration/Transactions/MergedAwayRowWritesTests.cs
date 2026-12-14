@@ -204,6 +204,16 @@ public sealed class MergedAwayRowWritesTests : DatabaseTest
             new { selection = Explicit(s.Checking, id), targetAccountId = s.Savings }));
         await AssertAbsentAsync("POST selection-summary", s.Loser, id => client.PostAsJsonAsync($"{url}/selection-summary",
             Explicit(s.Checking, id)));
+        await AssertAbsentAsync("POST bulk-set-payee", s.Loser, id => client.PostAsJsonAsync($"{url}/bulk-set-payee",
+            new { selection = Explicit(s.Checking, id), payee = "Payee C" }));
+        await AssertAbsentAsync("POST bulk-set-memo", s.Loser, id => client.PostAsJsonAsync($"{url}/bulk-set-memo",
+            new { selection = Explicit(s.Checking, id), memo = "a memo" }));
+        await AssertAbsentAsync("POST bulk-set-date", s.Loser, id => client.PostAsJsonAsync($"{url}/bulk-set-date",
+            new { selection = Explicit(s.Checking, id), date = "2024-06-09" }));
+        await AssertAbsentAsync("POST bulk-set-tags", s.Loser, id => client.PostAsJsonAsync($"{url}/bulk-set-tags",
+            new { selection = Explicit(s.Checking, id), tags = new[] { "Tag A" } }));
+        await AssertAbsentAsync("POST bulk-set-category", s.Loser, id => client.PostAsJsonAsync($"{url}/bulk-set-category",
+            new { selection = Explicit(s.Checking, id), categoryId = s.Dining }));
 
         // The connected-app tools answer as for an id they do not know.
         await AssertMcpAbsentAsync(s.Loser, async (repo, id) =>
@@ -233,6 +243,16 @@ public sealed class MergedAwayRowWritesTests : DatabaseTest
         await AssertReachesAsync("POST approve", await client.PostAsync($"{url}/{s.Winner}/approve", null));
         await AssertReachesAsync("POST bulk-unhide", await client.PostAsJsonAsync($"{url}/bulk-unhide",
             new { selection = Explicit(s.Checking, s.Winner) }));
+        await AssertReachesAsync("POST bulk-set-payee", await client.PostAsJsonAsync($"{url}/bulk-set-payee",
+            new { selection = Explicit(s.Checking, s.Winner), payee = "Payee C" }));
+        await AssertReachesAsync("POST bulk-set-memo", await client.PostAsJsonAsync($"{url}/bulk-set-memo",
+            new { selection = Explicit(s.Checking, s.Winner), memo = "a memo" }));
+        await AssertReachesAsync("POST bulk-set-date", await client.PostAsJsonAsync($"{url}/bulk-set-date",
+            new { selection = Explicit(s.Checking, s.Winner), date = "2024-06-09" }));
+        await AssertReachesAsync("POST bulk-set-tags", await client.PostAsJsonAsync($"{url}/bulk-set-tags",
+            new { selection = Explicit(s.Checking, s.Winner), tags = new[] { "Tag A" } }));
+        await AssertReachesAsync("POST bulk-set-category", await client.PostAsJsonAsync($"{url}/bulk-set-category",
+            new { selection = Explicit(s.Checking, s.Winner), categoryId = s.Dining }));
         var legs = await client.GetAsync($"{url}/{s.Winner}/legs");
         await AssertReachesAsync("GET legs", legs);
         Assert.Equal(2, (await legs.Content.ReadFromJsonAsync<JsonElement>()).GetArrayLength());

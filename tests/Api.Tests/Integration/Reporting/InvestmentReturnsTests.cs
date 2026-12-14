@@ -1,3 +1,4 @@
+using Coffer.Api.Contracts;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Tests.Integration.Infra;
 using Coffer.Domain.Investment;
@@ -23,6 +24,22 @@ public sealed class InvestmentReturnsTests : DatabaseTest
     }
 
     private static DateTime Utc(int y, int m, int d) => new(y, m, d, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>
+    /// The annualized rate is the cumulative figure over the unrounded covered years,
+    /// (1 + cumulative)^(1 / years) − 1, never over the rounded whole-day field.
+    /// </summary>
+    private static void AssertRateRoundTripsFromCumulative(ReturnsResult result)
+    {
+        Assert.NotNull(result.TimeWeightedReturn);
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.NotNull(result.TimeWeightedCoveredYears);
+        var rate = result.TimeWeightedReturn!.Value;
+        var roundTrip = Math.Pow(1.0 + result.TimeWeightedCumulative!.Value, 1.0 / result.TimeWeightedCoveredYears!.Value) - 1.0;
+        Assert.True(
+            Math.Abs(rate - roundTrip) <= 1e-9 * Math.Max(1.0, Math.Abs(rate)),
+            $"rate {rate} does not round-trip from cumulative {result.TimeWeightedCumulative} ({roundTrip})");
+    }
 
     [Fact]
     public async Task Returns_value_cash_inclusive_so_an_uninvested_contribution_is_not_a_loss()
@@ -95,6 +112,11 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         Assert.True(Math.Abs(result.TimeWeightedReturn!.Value - 1.2) < 1e-6,
             $"expected 120% TWR, got {result.TimeWeightedReturn}");
         Assert.Null(result.TimeWeightedUnavailableReason);
+        // The same chain, not annualized: 2.2 grown is +120% (this is a one-year window).
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(Math.Abs(result.TimeWeightedCumulative!.Value - 1.2) < 1e-6,
+            $"expected +120% cumulative, got {result.TimeWeightedCumulative}");
+        AssertRateRoundTripsFromCumulative(result);
 
         // Money-weighted is lower: the larger second deposit was invested only through
         // the smaller-return second sub-period — the IRR/TWR divergence TWR exists to
@@ -146,6 +168,11 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         Assert.Equal(Utc(2024, 2, 20), result.TimeWeightedCoveredTo);
         Assert.NotNull(result.TimeWeightedCoveredYears);
         Assert.Equal(41.0 / 365.0, result.TimeWeightedCoveredYears!.Value, 6);
+        // Nothing was earned over the covered stretch, and the figures agree over it.
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(Math.Abs(result.TimeWeightedCumulative!.Value) < 1e-9,
+            $"expected ~0% cumulative, got {result.TimeWeightedCumulative}");
+        AssertRateRoundTripsFromCumulative(result);
         // Materially shorter than the reported window — the whole reason the span
         // travels with the rate.
         Assert.True(
@@ -198,6 +225,10 @@ public sealed class InvestmentReturnsTests : DatabaseTest
             Math.Abs(result.TimeWeightedReturn!.Value - (Math.Pow(1.2, 365.0 / 183.0) - 1.0)) < 1e-6,
             $"expected ~{Math.Pow(1.2, 365.0 / 183.0) - 1.0:F6}, got {result.TimeWeightedReturn}");
         Assert.Null(result.TimeWeightedUnavailableReason);
+        // Not annualized: the short covered stretch's real +20%.
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(Math.Abs(result.TimeWeightedCumulative!.Value - 0.2) < 1e-6,
+            $"expected +20% cumulative, got {result.TimeWeightedCumulative}");
 
         Assert.Equal(Utc(2024, 7, 1), result.TimeWeightedCoveredFrom);
         Assert.Equal(Utc(2024, 12, 31), result.TimeWeightedCoveredTo);
@@ -231,6 +262,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
             nowUtc: Utc(2024, 4, 10));
 
         Assert.Null(result.TimeWeightedReturn);
+        Assert.Null(result.TimeWeightedCumulative);
         Assert.False(string.IsNullOrEmpty(result.TimeWeightedUnavailableReason));
         Assert.Null(result.TimeWeightedCoveredYears);
     }
@@ -393,6 +425,86 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         // Specifically: the funded account opens at 0, not at the deposit that
         // arrived on that instant.
         Assert.Equal(0m, result.Accounts!.Single(r => r.AccountId == first.Id).StartValue);
+
+        // The same window's time-weighted pair: cash that was never invested earned
+        // nothing, and the two figures agree over the covered years.
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(Math.Abs(result.TimeWeightedCumulative!.Value) < 1e-9,
+            $"expected ~0% cumulative, got {result.TimeWeightedCumulative}");
+        AssertRateRoundTripsFromCumulative(result);
+    }
+
+    // The next two cases seed one position at each Boundary magnitude (standards 5.2.1):
+    // the sell price is derived from the buy price, so the move is the same percentage
+    // at every magnitude and the figures can be asserted exactly.
+
+    /// <summary>
+    /// A price drop reads below zero in the cumulative figure, and the annualized rate
+    /// over the short covered stretch is more negative still.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Returns_cumulative_is_negative_after_a_price_drop(Boundary.Position p)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var sec = await ledger.AddSecurityAsync("Index Fund", "IDX");
+
+        await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, p.Basis, Utc(2024, 1, 10));
+        await ledger.AddBoundaryPositionAsync(brokerage.Id, holdings, sec, p, Utc(2024, 1, 10));
+        // A tenth below the buy price, at the price column's 4 places.
+        var dropPrice = decimal.Round(p.BuyPrice * 0.9m, Boundary.PriceScale);
+        await ledger.AddSecurityPriceAsync(sec, dropPrice, Utc(2024, 3, 1));
+
+        await using var db = Db.NewDbContext();
+        var result = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
+            nowUtc: Utc(2024, 3, 2));
+
+        var expected = (double)(dropPrice / p.BuyPrice) - 1.0;
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(result.TimeWeightedCumulative!.Value < 0.0, $"{p.Name}: expected a loss");
+        Assert.True(Math.Abs(result.TimeWeightedCumulative.Value - expected) <= 1e-6,
+            $"{p.Name}: cumulative {result.TimeWeightedCumulative}, expected {expected}");
+        Assert.True(result.TimeWeightedReturn!.Value < result.TimeWeightedCumulative.Value,
+            $"{p.Name}: annualizing a loss over under a year must deepen it");
+        AssertRateRoundTripsFromCumulative(result);
+    }
+
+    /// <summary>
+    /// A window of days, not a year: the one shape where cumulative and annualized
+    /// differ, so a swapped or re-annualized figure cannot pass.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Returns_cumulative_is_not_annualized_over_a_short_window(Boundary.Position p)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var holdings = brokerage.HoldingsAccountId!.Value;
+        var sec = await ledger.AddSecurityAsync("Index Fund", "IDX");
+
+        await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, p.Basis, Utc(2024, 1, 10));
+        await ledger.AddBoundaryPositionAsync(brokerage.Id, holdings, sec, p, Utc(2024, 1, 10));
+        await ledger.AddSecurityPriceAsync(sec, p.SellPrice, Utc(2024, 1, 15));
+
+        await using var db = Db.NewDbContext();
+        var result = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
+            nowUtc: Utc(2024, 1, 16));
+
+        var ratio = (double)(p.SellPrice / p.BuyPrice);
+        Assert.NotNull(result.TimeWeightedCoveredDays);
+        Assert.InRange(result.TimeWeightedCoveredDays!.Value, 1, 10);
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(Math.Abs(result.TimeWeightedCumulative!.Value - (ratio - 1.0)) <= 1e-6,
+            $"{p.Name}: cumulative {result.TimeWeightedCumulative}, expected the raw move {ratio - 1.0}");
+        Assert.True(result.TimeWeightedReturn!.Value > result.TimeWeightedCumulative.Value * 10.0,
+            $"{p.Name}: the annualized rate {result.TimeWeightedReturn} must dwarf the cumulative over days");
+        AssertRateRoundTripsFromCumulative(result);
     }
 
     [Fact]
@@ -1364,6 +1476,7 @@ public sealed class InvestmentReturnsTests : DatabaseTest
         Assert.Equal(0m, result.NetContributions);
         Assert.Null(result.MoneyWeightedReturn);
         Assert.Null(result.TimeWeightedReturn);
+        Assert.Null(result.TimeWeightedCumulative);
         // Both blanks must explain themselves — a null with no reason is the loose
         // end that lets a solver's invented rate pass for an answer.
         Assert.False(string.IsNullOrEmpty(result.MoneyWeightedUnavailableReason));
@@ -1449,6 +1562,8 @@ public sealed class InvestmentReturnsTests : DatabaseTest
             Assert.Equal(
                 result.TimeWeightedReturn is null,
                 !string.IsNullOrEmpty(result.TimeWeightedUnavailableReason));
+            // The cumulative figure is present exactly when the rate is, in every scope.
+            Assert.Equal(result.TimeWeightedReturn is null, result.TimeWeightedCumulative is null);
         }
     }
 

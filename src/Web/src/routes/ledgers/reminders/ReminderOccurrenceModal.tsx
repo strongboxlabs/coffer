@@ -8,10 +8,13 @@ import {
 } from '@/lib/api';
 import type {
     UpcomingOccurrence, CreateTransactionRequest, CreateInvestmentTransactionRequest,
+    ReminderDetail, FireReminderResponse, SkipReminderResponse,
 } from '@/lib/types';
+import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import { useSeeded } from '@/components/conflict/useSeeded';
 import { buildAccountPathMap } from '@/lib/accountPath';
 import { formatLedgerDate } from '@/lib/dates';
-import { formatSignedAmount } from '@/lib/money';
+import { formatSignedAmount, sumAmounts } from '@/lib/money';
 import { estimateTitle, isEstimating } from '@/lib/reminderEstimate';
 import { errorMessage } from '@/lib/errorMessage';
 import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
@@ -49,6 +52,10 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
         queryKey: ['reminders', 'detail', ledgerId, occ.reminderId, occ.date],
         queryFn: () => fetchReminderDetail(ledgerId, occ.reminderId, occ.date),
     });
+    // The series as the editors were seeded from it, with its version (ADR-0126): a refetch
+    // while the dialog is open is not adopted, so a Post names the version of the template
+    // it shows and a change made meanwhile conflicts.
+    const { seed: detail } = useSeeded(detailQuery.data);
     const accountsQuery = useQuery({
         queryKey: ['accounts', ledgerId],
         queryFn: () => fetchAccounts(ledgerId),
@@ -78,19 +85,43 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
         onClose();
     }
 
+    // The series' version (FU-100, ADR-0126) is the one the dialog's detail was seeded from.
+    // The detail is loaded before an editor shows; Skip is on screen earlier, so until it
+    // has loaded the version is read from the server rather than guessed.
+    const conflict = useEntityConflict();
+    async function seriesVersion(): Promise<number> {
+        return detail !== undefined
+            ? detail.version
+            : (await fetchReminderDetail(ledgerId, occ.reminderId, occ.date)).version;
+    }
+    // Use current: the series is not changed here; the lists and details show it as it is now.
+    function discardToCurrent() {
+        queryClient.invalidateQueries({ queryKey: ['reminders'] });
+        onClose();
+    }
+
     const fireBank = useMutation({
-        mutationFn: (body: CreateTransactionRequest) => fireReminderBank(ledgerId, occ.reminderId, {
-            occurrenceDate: occ.date,
-            sourceAccountId: body.sourceAccountId,
-            postings: body.postings,
-            payee: body.payee,
-            checkNumber: body.checkNumber,
-            notes: body.notes,
-            postedDate: body.postedAt.slice(0, 10),
-            // The tax date typed into the dialog, or null for none.
-            transactedAt: body.transactedAt ?? null,
-        }),
-        onSuccess: (data) => {
+        mutationFn: async (body: CreateTransactionRequest) =>
+            conflict.guard<FireReminderResponse, ReminderDetail>({
+                noun: 'reminder',
+                action: 'change',
+                version: await seriesVersion(),
+                send: (version) => fireReminderBank(ledgerId, occ.reminderId, {
+                    version,
+                    occurrenceDate: occ.date,
+                    sourceAccountId: body.sourceAccountId,
+                    postings: body.postings,
+                    payee: body.payee,
+                    checkNumber: body.checkNumber,
+                    notes: body.notes,
+                    postedDate: body.postedAt.slice(0, 10),
+                    // The tax date typed into the dialog, or null for none.
+                    transactedAt: body.transactedAt ?? null,
+                }),
+            }),
+        onSuccess: (result) => {
+            if (result.discarded) return discardToCurrent();
+            const data = result.value;
             // A fired occurrence commits a real transaction — refresh the register
             // surface (rows via the ADR-0079 canonical key, plus accounts + holdings).
             invalidateLedgerRegister(queryClient, ledgerId);
@@ -98,16 +129,34 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
         },
     });
     const fireInvestment = useMutation({
-        mutationFn: (transaction: CreateInvestmentTransactionRequest) =>
-            fireReminderInvestment(ledgerId, occ.reminderId, { occurrenceDate: occ.date, transaction }),
-        onSuccess: (data) => {
+        mutationFn: async (transaction: CreateInvestmentTransactionRequest) =>
+            conflict.guard<FireReminderResponse, ReminderDetail>({
+                noun: 'reminder',
+                action: 'change',
+                version: await seriesVersion(),
+                send: (version) => fireReminderInvestment(
+                    ledgerId, occ.reminderId, { version, occurrenceDate: occ.date, transaction }),
+            }),
+        onSuccess: (result) => {
+            if (result.discarded) return discardToCurrent();
+            const data = result.value;
             invalidateLedgerRegister(queryClient, ledgerId);
             afterAct('Posted', data.skippedEarlierCount, data.skippedEarlierFrom);
         },
     });
     const skipMutation = useMutation({
-        mutationFn: () => skipReminder(ledgerId, occ.reminderId, { occurrenceDate: occ.date }),
-        onSuccess: (data) => afterAct('Skipped', data.skippedEarlierCount, data.skippedEarlierFrom),
+        mutationFn: async () =>
+            conflict.guard<SkipReminderResponse, ReminderDetail>({
+                noun: 'reminder',
+                action: 'change',
+                version: await seriesVersion(),
+                send: (version) => skipReminder(
+                    ledgerId, occ.reminderId, { version, occurrenceDate: occ.date }),
+            }),
+        onSuccess: (result) => {
+            if (result.discarded) return discardToCurrent();
+            afterAct('Skipped', result.value.skippedEarlierCount, result.value.skippedEarlierFrom);
+        },
     });
 
     // Any of the dialog's requests in flight holds every action in it: Skip,
@@ -129,7 +178,6 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
             Skip this occurrence
         </Button>
     );
-    const detail = detailQuery.data;
     const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
     const accountPaths = useMemo(() => buildAccountPathMap(accounts), [accounts]);
 
@@ -167,6 +215,7 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
     // One group (pending.ts): a press of Skip, Post or an editor's save holds
     // every action in the dialog from the press, before `busy` has rendered.
     return (
+        <>
         <PendingScope>
         <EditorDialog
             ariaLabel={`${occ.payee ?? 'Reminder'} — ${formatLedgerDate(occ.date)}`}
@@ -253,7 +302,7 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
                         <li className="flex items-center justify-between gap-2 px-3 py-1.5 font-medium">
                             <span className="text-text-muted">Total</span>
                             <span className="shrink-0 font-mono tabular-nums text-text">
-                                {formatSignedAmount((bank.prefill.postings ?? []).reduce((s, p) => s + p.amount, 0), currency)}
+                                {formatSignedAmount(sumAmounts((bank.prefill.postings ?? []).map((p) => p.amount)), currency)}
                             </span>
                         </li>
                     </ul>
@@ -352,5 +401,7 @@ export function ReminderOccurrenceModal({ ledgerId, occ, onClose, onActed }: {
             )}
         </EditorDialog>
         </PendingScope>
+        {conflict.dialog}
+        </>
     );
 }

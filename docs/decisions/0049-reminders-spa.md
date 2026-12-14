@@ -130,19 +130,20 @@ rounded half to even at two places before (settled by Claude, 2026-11-16).
   i18n edge cases beyond the month label; the day cells are static, but the
   occurrence chips are interactive (they open the action popover — D7).
 
-### D5 — Nav: a Hub link now; sidebar entry deferred
+### D5 — Nav: a Hub link, and a sidebar entry
 
-R1 ships a **Reminders link on the Ledger Hub header row** (next to Bank feeds /
-Settings) — the on-convention discovery path.
+R1 shipped a **Reminders link on the Ledger Hub header row** (next to Bank feeds /
+Settings) — the on-convention discovery path. The sidebar rail entry shipped
+later (`AuthedSidebar`), so ADR-0047 D7 stands as written. The reasoning below is
+the R1 position, kept as history.
 
-A top-level **sidebar rail entry** is **deferred**, not shipped. There is a real
+R1 deferred the top-level **sidebar rail entry**. There was a real
 conflict: ADR-0047 D7 called for a sidebar entry, but `AuthedSidebar` is built to
 *deliberately funnel all per-feature management through the Hub* ("management
 funnels through the Hub rather than sprouting a per-feature icon in the rail" —
 its own comment). Reminders are a daily-driver "what's due" surface, which is the
 argument FOR a rail entry; the implemented convention is the argument against.
-R1 keeps the convention and uses the Hub link; a rail entry stays an open
-decision (add it, or keep Hub-only). This supersedes ADR-0047 D7's sidebar wording.
+R1 kept the convention and used the Hub link only.
 
 ### D6 — Reuse map
 
@@ -284,7 +285,8 @@ reminder skips every occurrence in between:
   occurrences left the calendar with silent gaps. It now emits them as
   `kind="skipped"` — a read-only, struck-through chip (`⊘`) alongside `✓`
   Scheduled — so the cascade leaves a legible trail of what was cleared. The
-  chip is non-actionable (un-skip is not built); the legend gains a Skipped key.
+  chip was non-actionable when built (un-skip has since shipped:
+  `DELETE /{reminderId}/skip`, and the chip un-skips); the legend gains a Skipped key.
 - **Next-due cursor horizon fix.** `ComputeNextDueAsync` bounded its RRULE
   expansion at `start + 2 years`. For a series that started years ago, a
   catch-up consumes that whole window, so the cursor found no open slot and
@@ -312,8 +314,7 @@ sends null), which the next fire/skip recomputes via the fixed cursor.
 
 ## Deferred
 
-- Authoring (R2), including **adjust-at-post** (Post opens the pre-filled
-  editor → a `fire`-with-override, for varying bills), hard-delete, and the
-  recurrence picker. The general future-transaction calendar and the Home
-  dashboard (separate ADRs). Print.
+- Series hard-delete (disable supersedes it). The general future-transaction
+  calendar and the Home dashboard (separate ADRs). Print. Authoring (R2),
+  adjust-at-post and the recurrence picker shipped (D9, D10).
 

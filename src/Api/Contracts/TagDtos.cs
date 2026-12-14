@@ -15,7 +15,9 @@ namespace Coffer.Api.Contracts;
 /// side's, when the money line has tags of its own), reminder templates, hidden rows and rows
 /// merged away are not counted. The number a reader means by "how many transactions"
 /// (ADR-0111).</param>
-public sealed record TagDto(Guid Id, string Name, string? Color, int UsageCount, int TransactionCount);
+/// <param name="Version">The tag's edit version (ADR-0126), sent back as the body's <c>version</c> on a
+/// rename or a merge and as <c>If-Match</c> on a delete.</param>
+public sealed record TagDto(Guid Id, string Name, string? Color, int UsageCount, int TransactionCount, long Version = 1);
 
 /// <summary>
 /// Create a tag by name. <see cref="Color"/> is optional (<c>#rrggbb</c>); a tag with none
@@ -29,14 +31,16 @@ public sealed record CreateTagRequest(string? Name, string? Color);
 /// Rename and/or recolor a tag. Both optional: an absent (JSON <c>null</c>)
 /// field is left unchanged. Renaming to a name another tag already carries
 /// (case-insensitive) is rejected with <c>tag-name-exists</c> — merge instead.
-/// A colour is a <c>#rrggbb</c> hex value (validated server-side).
+/// A colour is a <c>#rrggbb</c> hex value (validated server-side). <paramref name="Version"/> is the
+/// tag's edit version as read (ADR-0126); required (<c>tags-version-required</c>).
 /// </summary>
-public sealed record PatchTagRequest(string? Name, string? Color);
+public sealed record PatchTagRequest(string? Name, string? Color, long? Version = null);
 
 /// <summary>Merge one tag into another (<see cref="IntoTagId"/>): every
 /// assignment on the source is repointed to the target (deduped), then the
-/// source tag is deleted. Atomic.</summary>
-public sealed record MergeTagRequest(Guid IntoTagId);
+/// source tag is deleted. Atomic. <see cref="Version"/> is the source's edit version as read
+/// (ADR-0126), required (<c>tags-version-required</c>); the target is not checked, only bumped.</summary>
+public sealed record MergeTagRequest(Guid IntoTagId, long? Version = null);
 
 /// <summary>Echo of a tag merge: how many assignments were repointed, and how many
 /// saved reports the merging user can see now filter on the target.</summary>

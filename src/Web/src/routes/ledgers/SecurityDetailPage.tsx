@@ -28,9 +28,12 @@ import type {
     SecurityDetail,
     SecurityPriceRow,
 } from '@/lib/types';
+import type { SecurityVersionAnswer } from '@/lib/types/security';
+import { securityConflictLines } from './securityConflictLines';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { useEntityConflict, type EntityGuarded } from '@/components/conflict/useEntityConflict';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Modal } from '@/components/ui/Modal';
 import { MoneyInput } from '@/components/ui/MoneyInput';
@@ -48,7 +51,9 @@ import {
 import { formatLedgerDate as formatDate, todayInputValue } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
 import { invalidateHomeReads } from '@/lib/registerInvalidation';
-import { atDisplayPrecision, formatCurrency, formatPrice, formatQuantity } from '@/lib/money';
+import {
+    atDisplayPrecision, formatCurrency, formatPrice, formatQuantity, pricePlacesCap, quotientAtPlaces,
+} from '@/lib/money';
 import { NoRate } from './home/Money';
 import { SecurityHoldingsTab } from './security/SecurityHoldingsTab';
 import { SecurityPricesTab } from './security/SecurityPricesTab';
@@ -119,6 +124,9 @@ export function SecurityDetailPage() {
     const detail = detailQuery.data;
 
     const [editOpen, setEditOpen] = useState(false);
+    // Bumped when the editor is re-seated from the security as it is now (Use current).
+    const [editSeat, setEditSeat] = useState(0);
+    const queryClient = useQueryClient();
     const [priceEditor, setPriceEditor] = useState<
         | { kind: 'add' }
         | { kind: 'edit'; row: SecurityPriceRow }
@@ -277,10 +285,24 @@ export function SecurityDetailPage() {
 
             {editOpen && detail ? (
                 <EditSecurityDialog
+                    key={editSeat}
                     ledgerId={ledgerId}
                     securityId={securityId}
                     initial={detail}
                     onClose={() => setEditOpen(false)}
+                    onDiscarded={(current) => {
+                        // The security as it is now: the page and a fresh editor show it; a
+                        // security that is gone closes the editor and the page reloads.
+                        if (current === null) {
+                            setEditOpen(false);
+                        } else {
+                            queryClient.setQueryData(['security', ledgerId, securityId], current);
+                            setEditSeat((n) => n + 1);
+                        }
+                        void queryClient.invalidateQueries({ queryKey: ['security', ledgerId, securityId] });
+                        void queryClient.invalidateQueries({ queryKey: ['securities', ledgerId] });
+                        void queryClient.invalidateQueries({ queryKey: ['security-components', ledgerId, securityId] });
+                    }}
                 />
             ) : null}
 
@@ -323,12 +345,14 @@ function Hero({
     const basis = detail.totalCostBasis;
     const marketValue = detail.marketValue;
     const unrealized = detail.unrealizedGain;
-    const costPerShare =
-        detail.totalQuantity !== 0 && basis !== null
-            ? basis / detail.totalQuantity
-            : null;
     const price = detail.priceCurrencyCode;
     const cost = detail.costBasisCurrencyCode;
+    // Worked out exactly and rounded once, at the most places a price prints at, so the
+    // figure is the quotient of the decimals and not of two doubles.
+    const costPerShare =
+        detail.totalQuantity !== 0 && basis !== null
+            ? quotientAtPlaces(basis, detail.totalQuantity, pricePlacesCap(cost))
+            : null;
     const valueCurrency = detail.marketValueCurrencyCode;
     const gainCurrency = detail.unrealizedGainCurrencyCode;
     const shownGain = unrealized === null ? null : atDisplayPrecision(unrealized, gainCurrency);
@@ -525,16 +549,22 @@ function SleeveEditor({
     );
 }
 
+/** What the editor's Save came to: sent, or the reader chose the security as it is now. */
+type SaveOutcome = { discarded: false } | { discarded: true; current: SecurityDetail | null };
+
 function EditSecurityDialog({
     ledgerId,
     securityId,
     initial,
     onClose,
+    onDiscarded,
 }: {
     ledgerId: string;
     securityId: string;
     initial: SecurityDetail;
     onClose: () => void;
+    /** Use current was chosen: seat the page and this editor from `current` (null: it is gone). */
+    onDiscarded: (current: SecurityDetail | null) => void;
 }) {
     const queryClient = useQueryClient();
     const navigate = useNavigate();
@@ -556,31 +586,80 @@ function EditSecurityDialog({
         queryFn: () => fetchSecurityComponents(ledgerId, securityId),
         enabled: initial.assetClass === 'multi_asset',
     });
+    // Seeded once, when the sleeves first load: a refetch while the editor is open (window
+    // focus, another save) must not replace sleeves the person has been editing.
+    const sleevesSeeded = useRef(false);
     useEffect(() => {
-        if (componentsQuery.data) setSleeves(componentsQuery.data.map((r) => ({ ...r })));
+        if (!componentsQuery.data || sleevesSeeded.current) return;
+        sleevesSeeded.current = true;
+        setSleeves(componentsQuery.data.map((r) => ({ ...r })));
     }, [componentsQuery.data]);
 
+    // The version the editor's form was read at, and then each request's answer (FU-100):
+    // the PATCH and the component replace are sequenced, the second sends what the first
+    // answered. Read inside the mutation, so a re-seat (Use current) is picked up.
+    const conflict = useEntityConflict();
+    const versionRef = useRef(initial.version);
+    // The save is two requests. Once the first has committed, what it changed is saved
+    // whatever the second comes to, and the page behind the editor must show it.
+    const patchCommitted = useRef(false);
+    const refreshAfterCommit = () => {
+        queryClient.invalidateQueries({ queryKey: ['security', ledgerId, securityId] });
+        queryClient.invalidateQueries({ queryKey: ['securities', ledgerId] });
+        queryClient.invalidateQueries({ queryKey: ['security-components', ledgerId, securityId] });
+        // An edited security can value its holdings differently, and the
+        // sidebar's figures include their market value (FU-052), and so do
+        // the home screen's.
+        queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
+        invalidateHomeReads(queryClient, ledgerId);
+    };
     const patchMutation = useMutation({
-        mutationFn: async (body: PatchSecurityRequest) => {
-            await patchSecurity(ledgerId, securityId, body);
+        mutationFn: async (body: Omit<PatchSecurityRequest, 'version'>): Promise<SaveOutcome> => {
+            patchCommitted.current = false;
+            const patched = await conflict.guard<SecurityVersionAnswer, SecurityDetail>({
+                noun: 'security',
+                action: 'save',
+                version: versionRef.current,
+                send: (v) => patchSecurity(ledgerId, securityId, { ...body, version: v }),
+                lines: (current) => securityConflictLines(body, current),
+            });
+            if (patched.discarded) return { discarded: true, current: patched.current };
+            versionRef.current = patched.value.version;
+            patchCommitted.current = true;
+            // At once, not when the whole save ends: the second request may wait on the
+            // reader's answer to a conflict, and the page behind the editor already differs.
+            refreshAfterCommit();
             // Persist sleeves when this is — or was — a multi-asset security:
             // replace with the edited set when multi_asset, clear when switched away.
-            if (form.assetClass === 'multi_asset')
-                await replaceSecurityComponents(ledgerId, securityId, sleeves);
-            else if (initial.assetClass === 'multi_asset')
-                await replaceSecurityComponents(ledgerId, securityId, []);
+            const components = form.assetClass === 'multi_asset'
+                ? sleeves
+                : initial.assetClass === 'multi_asset' ? [] : null;
+            if (components !== null) {
+                const replaced = await conflict.guard<SecurityVersionAnswer, SecurityDetail>({
+                    noun: 'security',
+                    action: 'save',
+                    version: versionRef.current,
+                    send: (v) => replaceSecurityComponents(ledgerId, securityId, components, v),
+                    // Keep mine sends only the sleeves again; the fields were saved by the
+                    // first request and are not part of this one.
+                    note: 'Your changes to the security\u2019s fields are saved. Only the sleeves are not: '
+                        + 'Keep mine saves them now, Use current drops them.',
+                });
+                if (replaced.discarded) return { discarded: true, current: replaced.current };
+                versionRef.current = replaced.value.version;
+            }
+            return { discarded: false };
         },
-        onSuccess: () => {
-            queryClient.invalidateQueries({ queryKey: ['security', ledgerId, securityId] });
-            queryClient.invalidateQueries({ queryKey: ['securities', ledgerId] });
-            queryClient.invalidateQueries({ queryKey: ['security-components', ledgerId, securityId] });
-            // An edited security can value its holdings differently, and the
-            // sidebar's figures include their market value (FU-052), and so do
-            // the home screen's.
-            queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
-            invalidateHomeReads(queryClient, ledgerId);
+        onSuccess: (result) => {
+            if (patchCommitted.current) refreshAfterCommit();
+            if (result.discarded) {
+                // Use current: the editor shows the security as it is now, nothing more is sent.
+                onDiscarded(result.current);
+                return;
+            }
             onClose();
         },
+
     });
 
     const errorCode = patchMutation.error instanceof ApiError
@@ -607,6 +686,8 @@ function EditSecurityDialog({
     const clsSelect = 'w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
 
     return (
+        <>
+        {conflict.dialog}
         <Modal open onClose={onClose} titleId="edit-security-title" className="max-w-md">
             <form onSubmit={handleSubmit}>
                 <header className="border-b border-border px-4 py-3">
@@ -735,6 +816,7 @@ function EditSecurityDialog({
                 </footer>
             </form>
         </Modal>
+        </>
     );
 }
 
@@ -823,29 +905,57 @@ function PriceDialog({
         invalidateHomeReads(queryClient, ledgerId);
     };
 
+    // A price write checks and bumps the SECURITY's version (FU-100, ADR-0126). The version
+    // is the one the dialog opened on, with the price it shows: a refetch of the page's
+    // security while the dialog is open (another price written meanwhile) is not adopted,
+    // so the write conflicts instead of overwriting it.
+    const conflict = useEntityConflict();
+    const [openedVersion] = useState(
+        () => queryClient.getQueryData<SecurityDetail>(['security', ledgerId, securityId])?.version,
+    );
+    const securityVersion = (): number => {
+        if (openedVersion === undefined) throw new Error('The security has not loaded yet.');
+        return openedVersion;
+    };
+    // Use current: the page shows the security as it is now and nothing more is sent.
+    const settle = (result: EntityGuarded<unknown, SecurityDetail>) => {
+        if (result.discarded) {
+            if (result.current !== null)
+                queryClient.setQueryData(['security', ledgerId, securityId], result.current);
+        }
+        invalidate();
+        onClose();
+    };
+
     const addMutation = useMutation({
-        mutationFn: (body: CreateSecurityPriceRequest) =>
-            addSecurityPrice(ledgerId, securityId, body),
-        onSuccess: () => {
-            invalidate();
-            onClose();
-        },
+        mutationFn: (body: Omit<CreateSecurityPriceRequest, 'version'>) =>
+            conflict.guard<{ priceId: string }, SecurityDetail>({
+                noun: 'security',
+                action: 'save',
+                version: securityVersion(),
+                send: (v) => addSecurityPrice(ledgerId, securityId, { ...body, version: v }),
+            }),
+        onSuccess: settle,
     });
     const patchMutation = useMutation({
-        mutationFn: (body: PatchSecurityPriceRequest) =>
-            patchSecurityPrice(ledgerId, securityId, initial!.id, body),
-        onSuccess: () => {
-            invalidate();
-            onClose();
-        },
+        mutationFn: (body: Omit<PatchSecurityPriceRequest, 'version'>) =>
+            conflict.guard<void, SecurityDetail>({
+                noun: 'security',
+                action: 'save',
+                version: securityVersion(),
+                send: (v) => patchSecurityPrice(ledgerId, securityId, initial!.id, { ...body, version: v }),
+            }),
+        onSuccess: settle,
     });
     const deleteMutation = useMutation({
         mutationFn: () =>
-            deleteSecurityPrice(ledgerId, securityId, initial!.id),
-        onSuccess: () => {
-            invalidate();
-            onClose();
-        },
+            conflict.guard<void, SecurityDetail>({
+                noun: 'security',
+                action: 'delete',
+                version: securityVersion(),
+                send: (v) => deleteSecurityPrice(ledgerId, securityId, initial!.id, v),
+            }),
+        onSuccess: settle,
     });
 
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1075,6 +1185,7 @@ function PriceDialog({
                     onCancel={() => setConfirmDelete(false)}
                 />
             ) : null}
+            {conflict.dialog}
         </>
     );
 }

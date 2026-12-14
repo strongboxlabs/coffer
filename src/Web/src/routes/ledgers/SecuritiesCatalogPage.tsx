@@ -30,7 +30,7 @@ import {
 import { useLedgerRole } from '@/lib/useLedgerRole';
 
 import { AddSecurityDialog } from './components/AddSecurityDialog';
-import { formatPrice, formatQuantity, formatCurrency } from '@/lib/money';
+import { formatPrice, formatQuantity, formatCurrency, productAtMinorUnits } from '@/lib/money';
 
 /**
  * `/ledgers/:lid/securities` — full Securities catalog. Searchable
@@ -333,7 +333,9 @@ function CatalogTable({
                         </td>
                         <td className="px-4 py-2 text-right font-mono tabular-nums">
                             {s.totalQuantity !== 0 && s.latestPrice !== null
-                                ? formatCurrency(s.totalQuantity * s.latestPrice, s.priceCurrencyCode)
+                                ? formatCurrency(
+                                    productAtMinorUnits(s.totalQuantity, s.latestPrice, s.priceCurrencyCode),
+                                    s.priceCurrencyCode)
                                 : '—'}
                         </td>
                     </tr>

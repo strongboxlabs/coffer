@@ -28,7 +28,7 @@ function account(id: string, name: string, overrides: Partial<AccountSummary> = 
         feedConnectionId: null,
         needsReviewCount: 0,
         holdingsAccountId: null,
-        isTradeCommission: false,
+        version: 1, isTradeCommission: false,
         ...overrides,
     };
 }

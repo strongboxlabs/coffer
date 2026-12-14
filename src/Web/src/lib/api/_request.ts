@@ -24,6 +24,9 @@
 
 import type { RelabelMergedInto } from '../types/account';
 import type { RateUnavailable } from '../types/conversion';
+import type { CsvMappingProblem } from '../types/csvMapping';
+import type { EntityVersionConflict, VersionedEntity } from '../types/entityVersion';
+import type { BulkVersionConflict, RegisterEntry, TransactionVersionConflict } from '../types/register';
 
 /** Error thrown when the API returns 4xx/5xx. */
 export class ApiError extends Error {
@@ -72,6 +75,36 @@ export class ApiError extends Error {
      */
     readonly ledgerName: string | undefined;
 
+    /**
+     * Every problem a `csv_mapping_invalid` refusal names, from its `errors` member: a
+     * mapping document that does not validate, refused by a save or by an upload that
+     * names a draft. Each has the key path, the line (null for a missing key) and what is
+     * wrong. Empty on every other error. The detail only counts them; this is the list.
+     */
+    readonly problems: readonly CsvMappingProblem[];
+
+    /**
+     * What a `transaction-version-conflict` refusal carries (FU-100): the header that
+     * changed, its current version, and its register entries as they are now (empty
+     * when it no longer exists or was merged away). Undefined on every other error.
+     */
+    readonly versionConflict: TransactionVersionConflict | undefined;
+
+    /**
+     * What a `bulk-version-conflict` refusal carries (FU-100): how many of the selected
+     * headers changed since the window loaded, and which. Nothing was written. Undefined
+     * on every other error.
+     */
+    readonly bulkVersionConflict: BulkVersionConflict | undefined;
+
+    /**
+     * What an `<entity>-version-conflict` refusal carries (FU-100, ADR-0126): the account,
+     * category, tag, security, reminder or budget cell that changed, its current version,
+     * and the entity as its editor loads it now (null when it is gone). Undefined on every
+     * other error.
+     */
+    readonly entityConflict: EntityVersionConflict | undefined;
+
     constructor(
         status: number,
         detail: string,
@@ -80,6 +113,10 @@ export class ApiError extends Error {
         rateUnavailableLegs: readonly RateUnavailable[] = [],
         mergedInto: readonly RelabelMergedInto[] = [],
         ledgerName?: string,
+        problems: readonly CsvMappingProblem[] = [],
+        versionConflict?: TransactionVersionConflict,
+        bulkVersionConflict?: BulkVersionConflict,
+        entityConflict?: EntityVersionConflict,
     ) {
         super(detail);
         this.name = 'ApiError';
@@ -90,6 +127,10 @@ export class ApiError extends Error {
         this.rateUnavailableLegs = rateUnavailableLegs;
         this.mergedInto = mergedInto;
         this.ledgerName = ledgerName;
+        this.problems = problems;
+        this.versionConflict = versionConflict;
+        this.bulkVersionConflict = bulkVersionConflict;
+        this.entityConflict = entityConflict;
     }
 }
 
@@ -197,6 +238,10 @@ async function buildApiError(response: Response): Promise<ApiError> {
     let rateUnavailableLegs: RateUnavailable[] = [];
     let mergedInto: RelabelMergedInto[] = [];
     let ledgerName: string | undefined;
+    let problems: CsvMappingProblem[] = [];
+    let versionConflict: TransactionVersionConflict | undefined;
+    let bulkVersionConflict: BulkVersionConflict | undefined;
+    let entityConflict: EntityVersionConflict | undefined;
     let detail = response.statusText || `HTTP ${response.status}`;
     try {
         const body = (await response.json()) as {
@@ -206,6 +251,17 @@ async function buildApiError(response: Response): Promise<ApiError> {
             rateUnavailable?: unknown;
             mergedInto?: unknown;
             ledgerName?: unknown;
+            errors?: unknown;
+            headerId?: unknown;
+            currentVersion?: unknown;
+            currentEntries?: unknown;
+            staleCount?: unknown;
+            staleHeaderIds?: unknown;
+            staleKeys?: unknown;
+            entity?: unknown;
+            entityId?: unknown;
+            current?: unknown;
+            month?: unknown;
         };
         if (typeof body.detail === 'string' && body.detail.length > 0) {
             detail = body.detail;
@@ -226,10 +282,65 @@ async function buildApiError(response: Response): Promise<ApiError> {
         if (typeof body.ledgerName === 'string' && body.ledgerName.length > 0) {
             ledgerName = body.ledgerName;
         }
+        // A list only: ASP.NET's own validation problem (a 400) carries `errors` as an
+        // object keyed by field, which is not this and is left alone.
+        if (Array.isArray(body.errors)) {
+            problems = body.errors.filter(isCsvMappingProblem);
+        }
+        if (code === 'transaction-version-conflict'
+            && typeof body.headerId === 'string'
+            && typeof body.currentVersion === 'number') {
+            versionConflict = {
+                headerId: body.headerId,
+                currentVersion: body.currentVersion,
+                currentEntries: Array.isArray(body.currentEntries)
+                    ? (body.currentEntries as RegisterEntry[])
+                    : [],
+            };
+        }
+        if (code === 'bulk-version-conflict') {
+            const staleHeaderIds = Array.isArray(body.staleHeaderIds)
+                ? body.staleHeaderIds.filter((id): id is string => typeof id === 'string')
+                : [];
+            const staleKeys = Array.isArray(body.staleKeys)
+                ? body.staleKeys.filter((key): key is string => typeof key === 'string')
+                : [];
+            bulkVersionConflict = {
+                staleCount: typeof body.staleCount === 'number'
+                    ? body.staleCount
+                    : Math.max(staleHeaderIds.length, staleKeys.length),
+                staleHeaderIds,
+                staleKeys,
+            };
+        }
+        if (code !== undefined && ENTITY_CONFLICT_CODE.test(code)
+            && typeof body.entityId === 'string'
+            && typeof body.currentVersion === 'number') {
+            entityConflict = {
+                entity: (typeof body.entity === 'string' ? body.entity : code.replace(ENTITY_CONFLICT_CODE, '$1')) as VersionedEntity,
+                entityId: body.entityId,
+                currentVersion: body.currentVersion,
+                current: body.current ?? null,
+                ...(typeof body.month === 'string' ? { month: body.month } : {}),
+            };
+        }
     } catch {
         // Body wasn't JSON; keep the status-text fallback.
     }
-    return new ApiError(response.status, detail, code, rateUnavailable, rateUnavailableLegs, mergedInto, ledgerName);
+    return new ApiError(
+        response.status, detail, code, rateUnavailable, rateUnavailableLegs, mergedInto, ledgerName,
+        problems, versionConflict, bulkVersionConflict, entityConflict);
+}
+
+/** The refusal codes of a stale version on one of the non-transaction entities (ADR-0126 D5). */
+const ENTITY_CONFLICT_CODE = /^(accounts|categories|securities|reminders|tags|budget-targets)-version-conflict$/;
+
+function isCsvMappingProblem(value: unknown): value is CsvMappingProblem {
+    if (typeof value !== 'object' || value === null) return false;
+    const v = value as Record<string, unknown>;
+    return typeof v.path === 'string'
+        && (v.line === null || typeof v.line === 'number')
+        && typeof v.message === 'string';
 }
 
 function isRelabelMergedInto(value: unknown): value is RelabelMergedInto {

@@ -420,8 +420,8 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
 
     /// <summary>
     /// The active flag flipped while an edit of the account's notes is between its read of
-    /// the account and its update: the flip takes no ledger write lock, so it commits in
-    /// between, and the edit, which does not name the flag, leaves it as the flip left it.
+    /// the account and its update: the flip takes the ledger write lock, so it waits for the
+    /// edit and commits after it, and the edit, which does not name the flag, never touches it.
     /// </summary>
     [Fact]
     public async Task An_account_edit_that_does_not_name_the_active_flag_keeps_a_flip_committed_since_it_read()
@@ -429,18 +429,24 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         var ledger = await SyntheticLedger.CreateAsync(Db);
         var bank = await ledger.AddBankAccountAsync("Checking");
 
-        var flip = new BeforeAccountUpdate(async () =>
+        Task<AccountsRepository.SetIsActiveResult>? flipping = null;
+        var flip = new BeforeAccountUpdate(() =>
         {
-            await using var flipDb = Db.NewRequestDbContextAsUser(ledger.UserId);
-            Assert.Equal(AccountsRepository.SetIsActiveResult.Ok,
-                await AccountsOf(flipDb).SetIsActiveAsync(ledger.LedgerId, bank.Id, isActive: false));
+            // The flip takes the ledger write lock (ADR-0126), so it waits for the edit.
+            flipping = Task.Run(async () =>
+            {
+                await using var flipDb = Db.NewRequestDbContextAsUser(ledger.UserId);
+                return await AccountsOf(flipDb).SetIsActiveAsync(ledger.LedgerId, bank.Id, isActive: false);
+            });
+            return Task.CompletedTask;
         });
         await using (var edit = Db.NewRequestDbContextAsUser(ledger.UserId, flip))
         {
             Assert.Equal(AccountsRepository.UpdateAccountResult.Ok, await AccountsOf(edit).UpdateAsync(
                 ledger.LedgerId, bank.Id, new UpdateAccountRequest { Notes = "edited" }));
         }
-        Assert.True(flip.Fired, "the flip never ran between the edit's read and its update, so nothing was tested");
+        Assert.True(flip.Fired, "the flip never started during the edit, so nothing was tested");
+        Assert.Equal(AccountsRepository.SetIsActiveResult.Ok, await flipping!);
 
         await using var read = Db.NewDbContext();
         var account = await read.Accounts.AsNoTracking().SingleAsync(a => a.Id == bank.Id);
@@ -562,9 +568,7 @@ public sealed class LedgerWriteLockAccountsRepairsTests : DatabaseTest
         var (holder, held) = await HoldLedgerAsync(w.Ledger.LedgerId);
         await using (holder)
         {
-            var flipping = w.Client.PatchAsJsonAsync(
-                $"/api/ledgers/{w.Ledger.LedgerId}/accounts/{brokerage}/trade-commission",
-                new PatchAccountTradeCommissionRequest { Enabled = true });
+            var flipping = TradeCommission.PatchAsync(w.Factory, w.Ledger.LedgerId, brokerage, enabled: true);
             await WaitForLockWaitersOrDoneAsync(1, flipping);
             var waited = !flipping.IsCompleted;
             await held.DisposeAsync();

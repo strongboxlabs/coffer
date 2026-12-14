@@ -301,6 +301,16 @@ public sealed class PatchTransactionRequest
     public PatchTransactionPostings? Postings { get; init; }
 
     /// <summary>
+    /// The edit version (ADR-0125) of the transaction as the client read it
+    /// (<c>RegisterRowDto.Version</c>). Required by the HTTP route
+    /// (<c>transaction-version-required</c>). Not the stored version, the write is refused with a 409
+    /// <c>transaction-version-conflict</c>, nothing written. Not a field edit: it names no
+    /// new state of the row.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Version { get; init; }
+
+    /// <summary>
     /// Slice 2c.6a: when <c>true</c>, also clears
     /// <c>needs_review</c> on this header inside the same Postgres
     /// transaction. Lets the SPA collapse the "edit + approve a
@@ -370,6 +380,18 @@ public sealed class MergeTransactionRequest
 {
     /// <summary>The SURVIVING transaction — see the type's remarks.</summary>
     public Guid FromHeaderId { get; init; }
+
+    /// <summary>The edit version (ADR-0125) of the row at the route, the one folded away, as
+    /// the client read it. Required by the HTTP route (<c>transaction-version-required</c>);
+    /// the property is nullable so a body without it can be answered rather than misread.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? Version { get; init; }
+
+    /// <summary>The edit version (ADR-0125) of <see cref="FromHeaderId"/>, the survivor, as
+    /// the client read it. Required by the HTTP route, like <see cref="Version"/>. Either one stale
+    /// refuses the merge with a 409, nothing written; a merge bumps both rows.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? FromVersion { get; init; }
 }
 
 // ----------------------------------------------------------------------
@@ -425,6 +447,17 @@ public sealed class SelectionRequest
     /// mode.
     /// </summary>
     public IReadOnlyList<Guid> HeaderIds { get; init; } = Array.Empty<Guid>();
+
+    /// <summary>
+    /// The edit version (ADR-0125) of each selected header as the client read it, keyed by
+    /// header id. In <c>"explicit"</c> mode on a versioned bulk route it must hold an entry for
+    /// every id in <see cref="HeaderIds"/> and for no other (<c>bulk-version-required</c>, 422);
+    /// when any entry differs from the stored version, the whole batch is refused with a 409
+    /// <c>bulk-version-conflict</c> and nothing is written. Select-all (<c>"all"</c>) is exempt:
+    /// its rows are resolved by a predicate at apply time, so no version a client could hold
+    /// describes them, and a refusal there would make a large selection unusable.
+    /// </summary>
+    public IReadOnlyDictionary<Guid, long>? HeaderVersions { get; init; }
 
     /// <summary>
     /// The register's account, required in both modes: a selection is made on
@@ -617,6 +650,121 @@ public sealed class BulkUnhideRequest
 public sealed record BulkUnhideResponse(int Unhidden);
 
 /// <summary>
+/// Request body for <c>POST /api/ledgers/{ledgerId}/transactions/bulk-approve</c>
+/// (FU-030). The selection is an explicit list of ids or a select-all over its view,
+/// usually the Needs review view. Only a selected row that still needs review is
+/// approved; an approved, hidden, unknown or merged-away id is left as it is.
+/// </summary>
+public sealed class BulkApproveRequest
+{
+    public SelectionRequest Selection { get; init; } = new();
+}
+
+/// <summary>Response for bulk-approve: the number of headers approved.</summary>
+public sealed record BulkApproveResponse(int Approved);
+
+/// <summary>
+/// Request body for <c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-payee</c>
+/// (FU-027). The selection is an explicit list of ids or a select-all over its view
+/// (ADR-0024). An empty payee clears it, as the editor's does; the field itself must be
+/// sent, so a body that names none changes nothing.
+/// </summary>
+public sealed class BulkSetPayeeRequest
+{
+    public SelectionRequest Selection { get; init; } = new();
+
+    private readonly string? _payee;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Payee
+    {
+        get => _payee;
+        init { _payee = value; HasPayee = true; }
+    }
+
+    /// <summary>True when the body carried <c>payee</c>, null included.</summary>
+    [JsonIgnore] public bool HasPayee { get; private init; }
+}
+
+/// <summary>
+/// Request body for <c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-memo</c>
+/// (FU-027). The memo is written on the side of the register the selection's account
+/// names; empty clears it. The field itself must be sent.
+/// </summary>
+public sealed class BulkSetMemoRequest
+{
+    public SelectionRequest Selection { get; init; } = new();
+
+    private readonly string? _memo;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Memo
+    {
+        get => _memo;
+        init { _memo = value; HasMemo = true; }
+    }
+
+    /// <summary>True when the body carried <c>memo</c>, null included.</summary>
+    [JsonIgnore] public bool HasMemo { get; private init; }
+}
+
+/// <summary>
+/// Request body for <c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-date</c>
+/// (FU-027): the posted date of every selected bank-shape row. The date column is NOT
+/// NULL, so an explicit null is refused (<c>transaction-date-null</c>), as the single
+/// edit refuses it.
+/// </summary>
+public sealed class BulkSetDateRequest
+{
+    public SelectionRequest Selection { get; init; } = new();
+
+    private readonly DateOnly? _date;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateOnly? Date
+    {
+        get => _date;
+        init { _date = value; HasDate = true; }
+    }
+
+    /// <summary>True when the body carried <c>date</c>, null included.</summary>
+    [JsonIgnore] public bool HasDate { get; private init; }
+}
+
+/// <summary>
+/// Request body for <c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-tags</c>
+/// (FU-027): the complete tag set each selected row's side gets (a replace-set; an empty
+/// list clears it), written from the register the selection's account names.
+/// </summary>
+public sealed class BulkSetTagsRequest
+{
+    public SelectionRequest Selection { get; init; } = new();
+    public IReadOnlyList<string> Tags { get; init; } = [];
+}
+
+/// <summary>
+/// Request body for <c>POST /api/ledgers/{ledgerId}/transactions/bulk-set-category</c>
+/// (FU-027): the category of every selected single-posting banking row.
+/// </summary>
+public sealed class BulkSetCategoryRequest
+{
+    public SelectionRequest Selection { get; init; } = new();
+    public Guid CategoryId { get; init; }
+}
+
+/// <summary>One reason a select-all left rows out of a bulk edit, with how many.</summary>
+public sealed record BulkEditExclusion(string Reason, int Count);
+
+/// <summary>
+/// Response for the bulk edits: <see cref="Changed"/> rows written, <see cref="Unchanged"/>
+/// rows that already held the value, and, for a select-all, <see cref="Excluded"/> rows
+/// that cannot take the edit and were left out, by reason. An explicit selection that names
+/// such a row is refused whole instead, so its <see cref="Excluded"/> is 0.
+/// </summary>
+public sealed record BulkEditResponse(
+    int Changed, int Unchanged, int Excluded, IReadOnlyList<BulkEditExclusion> ExcludedBy);
+
+/// <summary>
 /// Request body for
 /// <c>POST /api/ledgers/{ledgerId}/transactions/bulk-move-account</c>
 /// (ADR-0072 D3). The selection is account-scoped — its <c>AccountId</c> is the
@@ -723,7 +871,10 @@ public sealed record MergeCandidateDto(
     /// <c>online_import</c> or <c>file_import</c>. The chip's tooltip
     /// names the row a merge keeps by it: the person's own entry, or a
     /// row imported earlier.</summary>
-    string Origin);
+    string Origin,
+    /// <summary>The candidate's edit version (ADR-0125): the merge's
+    /// <c>fromVersion</c>, as the register row carries it.</summary>
+    long Version);
 
 /// <summary>
 /// One leg of a merge candidate's posting list: the candidate's

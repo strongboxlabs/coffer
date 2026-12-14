@@ -97,7 +97,7 @@ describe('Investments: the return block', () => {
             }
             return { scope: 'ledger', startDate: from, endDate: '2028-02-29T23:59:59.999999Z', startValue: 1_000, endValue: 1_100,
                 netContributions: 50, gain: 50, moneyWeightedReturn: 0.05, moneyWeightedUnavailableReason: null,
-                timeWeightedReturn: 0.04, timeWeightedUnavailableReason: null, timeWeightedCoveredYears: 1, timeWeightedCoveredDays: 365,
+                timeWeightedReturn: 0.04, timeWeightedCumulative: 0.04, timeWeightedUnavailableReason: null, timeWeightedCoveredYears: 1, timeWeightedCoveredDays: 365,
                 contributionsIn: 50, contributionsOut: 0, currencyCode: 'USD', rateUnavailable: [] };
         });
         renderHome();
@@ -139,7 +139,7 @@ describe('Investments: currency', () => {
             returns: {
                 gain: null, rateUnavailable: [missing],
                 // The returns report's reasons are prose, as the server sends them.
-                timeWeightedReturn: null, timeWeightedUnavailableReason: SERVER_RATE_REASON,
+                timeWeightedReturn: null, timeWeightedCumulative: null, timeWeightedUnavailableReason: SERVER_RATE_REASON,
                 moneyWeightedReturn: null, moneyWeightedUnavailableReason: SERVER_RATE_REASON,
             },
             allocation: {
@@ -173,7 +173,7 @@ describe('Investments: currency', () => {
             + 'sub-period between; this window has fewer.';
         stub({
             returns: {
-                timeWeightedReturn: null, timeWeightedUnavailableReason: reason,
+                timeWeightedReturn: null, timeWeightedCumulative: null, timeWeightedUnavailableReason: reason,
                 timeWeightedCoveredDays: null, timeWeightedCoveredYears: null, rateUnavailable: [],
             },
         });

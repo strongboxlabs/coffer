@@ -60,9 +60,32 @@ export function buildBankRowMenuItems(
          * is the other door into the same room.
          */
         noAuthoring?: boolean;
+        /**
+         * The target is one expanded LINE of a split on the account that owns
+         * it. A line names a category or an account and had no way to reach it;
+         * the menu is that one way and nothing else, because the line is not a
+         * transaction of its own: Edit, Duplicate and Delete belong to the whole
+         * split, on its parent row.
+         */
+        splitLine?: boolean;
     },
 ): ContextMenuItem[] {
     const items: ContextMenuItem[] = [];
+    // One item for every row that has a counterparty to go to: built once, so a
+    // split line and a plain row cannot come to disagree about it.
+    const showOtherSide: ContextMenuItem = {
+        id: 'show-other-side',
+        label: 'Show other side',
+        onSelect: () => {
+            if (target.counterpartyAccountId === null) return;
+            actions.onShowOtherSide(target.counterpartyAccountId, target.headerId);
+        },
+        disabled: target.counterpartyAccountId === null,
+    };
+    if (opts?.splitLine) {
+        items.push(showOtherSide);
+        return items;
+    }
     if (opts?.originatingSplit) {
         if (target.needsReview) {
             items.push({
@@ -155,15 +178,7 @@ export function buildBankRowMenuItems(
             onSelect: () => actions.onCreateReminder(target),
         });
     }
-    items.push({
-        id: 'show-other-side',
-        label: 'Show other side',
-        onSelect: () => {
-            if (target.counterpartyAccountId === null) return;
-            actions.onShowOtherSide(target.counterpartyAccountId, target.headerId);
-        },
-        disabled: target.counterpartyAccountId === null,
-    });
+    items.push(showOtherSide);
     // Diagnostic, and offered on EVERY row including the read-only ones — the
     // question it answers ("why did this import like this?") is asked most often
     // of a row you cannot edit from here. Same position as the investment

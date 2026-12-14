@@ -105,7 +105,9 @@ Providers translate; orchestrator writes the DB.
 `IngestOrchestrator` uses `sync_runs` (typed for ingest).
 `QuoteOrchestrator` does **not** get a parallel `quote_runs`
 table in v1. Audit needs surface only if real-world failure
-modes warrant it — start simple, add later.
+modes warrant it — start simple, add later. (Since replaced:
+quote runs are audited in `ledger_operations`,
+[ADR-0055](0055-generic-provider-run-audit.md).)
 
 (Ingest's `sync_runs` exists because partial-failure surfaces
 matter for bank syncs. Quote refreshes are simpler — if Yahoo
@@ -143,7 +145,10 @@ await _quoteOrchestrator.RunAllPullsAsync(ledgerId, cancellationToken);
 
 No event-bus, no plugin-registration "post-sync hook"
 abstraction. If a future family wants the same coupling, add
-two lines there too.
+two lines there too. (Today the coupling calls `RunPullAsync` on the
+simplefin-holdings provider only, not `RunAllPullsAsync`, so a bank sync
+causes no external market-data egress; see
+[ADR-0054](0054-market-data-quote-provider.md).)
 
 ### 6. Push/pull capability advertised by interface, not flag
 
@@ -212,11 +217,14 @@ not speculation now.
 * User-facing "Connections" / "Integrations" management page —
   lands with the Yahoo provider slice (configures API keys).
 * Yahoo Finance provider — separate slice; this ADR establishes
-  the family-level shape only.
+  the family-level shape only (since shipped, with the scheduled
+  refresh below: [ADR-0054](0054-market-data-quote-provider.md)).
 * Background scheduled refresh worker — deferred until SimpleFIN-
-  sync piggyback proves insufficient.
+  sync piggyback proves insufficient (since shipped:
+  ADR-0054).
 * Webhook-driven push providers (third-party callbacks) —
   deferred; same Push interface applies when needed, plus
   webhook auth + idempotency-key surface.
 * Audit log (`quote_runs` table) — add when partial-failure
-  surfaces matter in real data.
+  surfaces matter in real data (since replaced by `ledger_operations`,
+  [ADR-0055](0055-generic-provider-run-audit.md)).

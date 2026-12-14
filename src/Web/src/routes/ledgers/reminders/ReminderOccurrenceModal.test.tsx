@@ -78,7 +78,7 @@ const occ: UpcomingOccurrence = {
 };
 
 const baseDetail: ReminderDetail = {
-    id: 'r1', kind: 'bank', payee: 'Internet Provider', memo: null, tags: [], checkNumber: null, action: null,
+    id: 'r1', version: 4, kind: 'bank', payee: 'Internet Provider', memo: null, tags: [], checkNumber: null, action: null,
     rrule: 'FREQ=MONTHLY;BYMONTHDAY=2', startDate: '2026-01-02', endDate: null,
     nextDueDate: '2026-05-02', autoCommitDaysBefore: null, isActive: true,
     isLoanReminder: false, origin: 'manual', sourceAccountId: 'src',
@@ -266,7 +266,8 @@ describe('ReminderOccurrenceModal', () => {
         const editor = await screen.findByTestId('bank-editor');
         await userEvent.click(within(editor).getByRole('button', { name: 'Skip this occurrence' }));
         await waitFor(() => {
-            expect(skipReminder).toHaveBeenCalledWith(LEDGER, 'r1', { occurrenceDate: '2026-08-02' });
+            // The series' version, as the dialog's detail read it, rides along.
+            expect(skipReminder).toHaveBeenCalledWith(LEDGER, 'r1', { version: 4, occurrenceDate: '2026-08-02' });
         });
     });
 });

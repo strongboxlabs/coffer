@@ -41,7 +41,7 @@ This addresses threat (2) — backup leak.
 
 Bank-feed OAuth tokens (SimpleFIN, Plaid if ever added, MX-fronted brokerage) are encrypted by the .NET API before they hit the database. Concretely:
 
-- A **data encryption key** (DEK) is generated per record, used to encrypt the token with `AES-GCM-256` (`System.Security.Cryptography.AesGcm`).
+- A **data encryption key** (DEK) is generated per record, used to encrypt the token with `AES-GCM-256` (`System.Security.Cryptography.AesGcm`). (Since replaced: a per-ledger key wrapped by the master key, not a per-record DEK; see [ADR-0026](0026-per-ledger-encryption-key.md).)
 - The DEK is wrapped (encrypted) by a **key encryption key** (KEK) loaded from the runtime environment.
 - The DB stores: `(ciphertext, nonce, wrapped_dek, kek_id)`. Never the plaintext, never the KEK, never an unwrapped DEK.
 - KEK rotation is supported by tagging each row with `kek_id`; a new KEK can be introduced without a flag day, and re-wrapping is a background job.
@@ -56,7 +56,7 @@ This addresses threat (3) — DB compromise without API-process compromise. It d
 
 ### Layer 4 — KEK source (deployment-time choice)
 
-The KEK is loaded at API process startup. Three acceptable sources, in increasing security and friction:
+The KEK is loaded at API process startup. Three acceptable sources, in increasing security and friction. (Since amended: the master key is read from a key file, and there is no environment variable for it; see [ADR-0092](0092-kek-lifecycle-in-the-ui.md) and [ADR-0094](0094-restore-is-ui-only-and-the-kek-has-no-env-channel.md).)
 
 | Source | Trade-off |
 |---|---|

@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Routing;
 
 using Coffer.Api.Auth;
 using Coffer.Api.Contracts;
+using Coffer.Api.Db;
 using Coffer.Api.Db.Repositories;
 using Coffer.Api.Errors;
 
@@ -108,6 +109,10 @@ public static class BudgetEndpoints
         BudgetTargetsRepository targets,
         CancellationToken cancellationToken)
     {
+        // The cell's version is required (ADR-0126): 0 when the cell has no row yet.
+        if (EditVersionHeader.RequireBodyVersion(VersionedEntity.BudgetTargets, request.Version) is { } versionRequired)
+            return versionRequired;
+
         if (await ledgers.GetVisibleByIdAsync(currentUser.UserId, ledgerId, cancellationToken)
                 .ConfigureAwait(false) is null)
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
@@ -124,7 +129,7 @@ public static class BudgetEndpoints
                 "A target cannot be negative. Zero is allowed, and means spending nothing here.");
 
         var outcome = await targets
-            .SetAsync(ledgerId, request.CategoryId, month, request.Amount, cancellationToken)
+            .SetAsync(ledgerId, request.CategoryId, month, request.Amount, cancellationToken, request.Version)
             .ConfigureAwait(false);
 
         return outcome.Result switch
@@ -162,11 +167,16 @@ public static class BudgetEndpoints
         Guid ledgerId,
         Guid categoryId,
         string? month,
+        HttpRequest httpRequest,
         ICurrentUserAccessor currentUser,
         LedgersRepository ledgers,
         BudgetTargetsRepository targets,
         CancellationToken cancellationToken)
     {
+        // If-Match carries the cell's version as read (ADR-0126).
+        var (version, versionRefusal) = EditVersionHeader.ReadRequired(httpRequest, VersionedEntity.BudgetTargets);
+        if (versionRefusal is not null) return versionRefusal;
+
         if (await ledgers.GetVisibleByIdAsync(currentUser.UserId, ledgerId, cancellationToken)
                 .ConfigureAwait(false) is null)
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
@@ -176,7 +186,7 @@ public static class BudgetEndpoints
             return BusinessError.Problem(BusinessError.Codes.BudgetRangeInvalid,
                 "month must be formatted yyyy-MM.");
 
-        await targets.DeleteAsync(ledgerId, categoryId, parsed, cancellationToken)
+        await targets.DeleteAsync(ledgerId, categoryId, parsed, cancellationToken, version)
             .ConfigureAwait(false);
         return Results.NoContent();
     }
@@ -207,11 +217,43 @@ public static class BudgetEndpoints
             return BusinessError.Problem(BusinessError.Codes.LedgerNotVisible,
                 "Ledger not found or not visible to this user.");
 
-        if (!TryParseMonth(request.Month, out var month))
+        var entries = request.Entries ?? [];
+
+        // The version map must name every cell of the month the fill writes that already has
+        // a row, and no cell the fill does not write (ADR-0126 D3). The cells are known here
+        // (the entries, or the source month's categories for a copy); the check that counts
+        // is made again under the lock, so this read is for the 422 alone.
+        var monthOk = TryParseMonth(request.Month, out var month);
+        var touched = new List<Guid>();
+        if (monthOk)
+        {
+            if (request.CopyFromMonth is not null)
+            {
+                if (TryParseMonth(request.CopyFromMonth, out var copySource))
+                    touched.AddRange(await targets.CategoriesInMonthAsync(ledgerId, copySource, cancellationToken)
+                        .ConfigureAwait(false));
+            }
+            else
+                touched.AddRange(entries.Select(e => e.CategoryId));
+        }
+        var existing = monthOk
+            ? await targets.CategoriesWithCellAsync(ledgerId, month, touched, cancellationToken).ConfigureAwait(false)
+            : new HashSet<Guid>();
+        var versions = request.Versions ?? new Dictionary<string, long>();
+        // A copy that also lists entries, or names a source that is not a month, is refused as an
+        // invalid range below, whatever versions it sent: it names no set of cells to be versioned.
+        var copyMalformed = request.CopyFromMonth is not null
+            && (entries.Count > 0 || !TryParseMonth(request.CopyFromMonth, out _));
+        if (!copyMalformed && EditVersionHeader.RequireCellVersions(
+                monthOk ? touched.Select(c => BudgetCellKey.Format(c, month)).Distinct().ToList() : [],
+                existing.Select(c => BudgetCellKey.Format(c, month)).ToList(),
+                versions) is { } versionRefusal)
+            return versionRefusal;
+
+        if (!monthOk)
             return BusinessError.Problem(BusinessError.Codes.BudgetRangeInvalid,
                 "month must be formatted yyyy-MM.");
 
-        var entries = request.Entries ?? [];
         IReadOnlyList<BudgetTargetsRepository.BulkEntryOutcome> outcomes;
         if (request.CopyFromMonth is not null)
         {
@@ -223,7 +265,7 @@ public static class BudgetEndpoints
             if (!TryParseMonth(request.CopyFromMonth, out var source))
                 return BusinessError.Problem(BusinessError.Codes.BudgetRangeInvalid,
                     "copyFromMonth must be formatted yyyy-MM.");
-            outcomes = await targets.CopyMonthAsync(ledgerId, source, month, cancellationToken)
+            outcomes = await targets.CopyMonthAsync(ledgerId, source, month, cancellationToken, versions)
                 .ConfigureAwait(false);
         }
         else
@@ -240,7 +282,7 @@ public static class BudgetEndpoints
             outcomes = await targets.SetManyAsync(
                 ledgerId, month,
                 entries.Select(e => (e.CategoryId, e.Amount)).ToList(),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, versions).ConfigureAwait(false);
 
             // A typed amount that does not fit the reporting currency refuses the whole fill,
             // with nothing written (ADR-0114 D15). The refusal names the first such entry.

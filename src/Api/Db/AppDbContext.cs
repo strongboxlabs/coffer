@@ -762,6 +762,8 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.IsActive).HasColumnName("is_active");
             b.Property(x => x.TaxStatus).HasColumnName("tax_status");   // ADR-0066 / mig 149
             b.Property(x => x.CountsInNetWorth).HasColumnName("counts_in_net_worth"); // FU-113 / mig 308
+            b.Property(x => x.DefaultDividendCategoryId).HasColumnName("default_dividend_category_id"); // FU-055 / mig 315
+            b.Property(x => x.DefaultFeeCategoryId).HasColumnName("default_fee_category_id");           // FU-055 / mig 315
             b.Property(x => x.FeedConnectionId).HasColumnName("feed_connection_id");
             b.Property(x => x.ExternalId).HasColumnName("external_id");
             b.Property(x => x.ImportProviderKey).HasColumnName("import_provider_key");
@@ -777,6 +779,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.IsTradeCommission).HasColumnName("is_trade_commission");
             // Mig 110 / ADR-0035 §3: verbatim per-account provider JSON.
             b.Property(x => x.ProviderRawPayload).HasColumnName("provider_raw_payload").HasColumnType("jsonb");
+            b.Property(x => x.Version).HasColumnName("version"); // ADR-0126 / mig 317; not a concurrency token
 
             // accounts.ledger_id → ledgers(id) ON DELETE RESTRICT
             // (ADR-0020 Phase A anchor).
@@ -1132,6 +1135,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.CurrencyCode).HasColumnName("currency_code");
             b.Property(x => x.CreatedAt).HasColumnName("created_at");
             b.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            b.Property(x => x.Version).HasColumnName("version"); // ADR-0126 / mig 317; not a concurrency token
         });
 
         modelBuilder.Entity<LedgerNotificationSubscriberRow>(b =>
@@ -1185,6 +1189,7 @@ public sealed class AppDbContext : DbContext
             // ADR-0114 D5 (mig 300).
             b.Property(x => x.QuoteCurrencyConfirmedAt).HasColumnName("quote_currency_confirmed_at");
             b.Property(x => x.ShareDecimals).HasColumnName("share_decimals");
+            b.Property(x => x.Version).HasColumnName("version"); // ADR-0126 / mig 317; not a concurrency token
             b.Property(x => x.ExternalId).HasColumnName("external_id");
             b.Property(x => x.CreatedAt).HasColumnName("created_at").ValueGeneratedOnAdd();
 
@@ -1545,6 +1550,10 @@ public sealed class AppDbContext : DbContext
             // Migration 301 (ADR-0114 D15): why a promote-on-clear held the row for review.
             b.Property(x => x.ReviewClearedAmount).HasColumnName("review_cleared_amount").HasColumnType("numeric");
             b.Property(x => x.ReviewClearedByMatch).HasColumnName("review_cleared_by_match");
+            // Migration 316 (ADR-0125): the edit version. Deliberately NOT a concurrency token:
+            // the transaction repositories check it under the ledger write lock and bump it
+            // in the same save; system writers never touch it.
+            b.Property(x => x.Version).HasColumnName("version");
             // Migration 114 — OFX security ticker hint (provider_id
             // string used to record the provider_security_mapping
             // on Accept, so future ingests auto-resolve).
@@ -1627,6 +1636,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.IsActive).HasColumnName("is_active");
             b.Property(x => x.Origin).HasColumnName("origin");
             b.Property(x => x.CreatedAt).HasColumnName("created_at").ValueGeneratedOnAdd();
+            b.Property(x => x.Version).HasColumnName("version"); // ADR-0126 / mig 317; not a concurrency token
 
             b.HasOne<LedgerRow>().WithMany()
                 .HasForeignKey(x => x.LedgerId)
@@ -1852,6 +1862,7 @@ public sealed class AppDbContext : DbContext
             b.Property(x => x.Name).HasColumnName("name");
             b.Property(x => x.Color).HasColumnName("color");
             b.Property(x => x.CreatedAt).HasColumnName("created_at").ValueGeneratedOnAdd();
+            b.Property(x => x.Version).HasColumnName("version"); // ADR-0126 / mig 317; not a concurrency token
             // tags.ledger_id → ledgers(id) ON DELETE RESTRICT
             // (Phase A anchor per ADR-0020).
             b.HasOne<LedgerRow>().WithMany()
@@ -2102,6 +2113,8 @@ public sealed class AppDbContext : DbContext
             // Mig 301 (ADR-0114 D15): why a promote-on-clear held the header for review.
             b.Property(x => x.ReviewClearedAmount).HasColumnName("review_cleared_amount").HasColumnType("numeric");
             b.Property(x => x.ReviewClearedByMatch).HasColumnName("review_cleared_by_match");
+            // Mig 316 (ADR-0125): the header's edit version.
+            b.Property(x => x.HeaderVersion).HasColumnName("header_version");
         });
 
         // account_current_balances (migration 133): one row per account with

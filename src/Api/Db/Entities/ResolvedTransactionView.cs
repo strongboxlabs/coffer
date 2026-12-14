@@ -321,4 +321,8 @@ internal sealed class ResolvedTransactionView
 
     /// <summary>Mig 301 (ADR-0114 D15): <see cref="TxnHeaderRow.ReviewClearedByMatch"/>.</summary>
     public bool ReviewClearedByMatch { get; init; }
+
+    /// <summary>Mig 316 (ADR-0125): <see cref="TxnHeaderRow.Version"/>, the header's edit
+    /// version; the posting rows of one header share it.</summary>
+    public long HeaderVersion { get; init; }
 }

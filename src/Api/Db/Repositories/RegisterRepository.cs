@@ -281,6 +281,9 @@ public sealed class RegisterRepository
         CancellationToken cancellationToken = default)
     {
         var f = filter ?? RegisterFilter.None;
+        // One state for every statement below: the page and its rank and total are
+        // counted over the same committed rows.
+        await using var snapshot = await ReadSnapshot.BeginAsync(_db, cancellationToken).ConfigureAwait(false);
         // Resolved ONCE, before anything queries, because three separate
         // places have to agree about which accounts are in view: the cursor
         // resolution, the entry-key window, and the row fetch. They did not,
@@ -440,7 +443,15 @@ public sealed class RegisterRepository
                 : null;
         }
 
-        return new RegisterPage(entries, cursorForOlder, cursorForNewer);
+        // Where the page's first entry sits in the whole filtered list, read in the same
+        // state as the page (the snapshot above). Only a non-date order shows it: the date
+        // order has its own month rail, so its pages skip the extra count (0 and 0).
+        var place = s.Column == RegisterSort.Default.Column
+            ? default
+            : await RegisterQuery.RankAsync(
+                    _db, scope, ledgerId, entryKeys[0].EntryKey, entryKeys[0].Seq, hidden, f, TodayOf(f), s, cancellationToken)
+                .ConfigureAwait(false);
+        return new RegisterPage(entries, cursorForOlder, cursorForNewer, place.Rank, place.Total);
     }
 
     /// <summary>
@@ -1042,6 +1053,7 @@ public sealed class RegisterRepository
         RoundedAtImport = r.AmountRoundedAtImport,
         ReviewClearedAmount = AsSent(r.ReviewClearedAmount),
         ReviewClearedByMatch = r.ReviewClearedByMatch,
+        Version = r.HeaderVersion,
         ProviderRawPayload = r.ProviderRawPayload,
         HeaderAccountNetAmount = r.HeaderAccountNetAmount,
         ProviderKey = r.ProviderKey,
@@ -1088,6 +1100,7 @@ public sealed class RegisterRepository
         RoundedAtImport = r.AmountRoundedAtImport,
         ReviewClearedAmount = AsSent(r.ReviewClearedAmount),
         ReviewClearedByMatch = r.ReviewClearedByMatch,
+        Version = r.HeaderVersion,
         ProviderRawPayload = r.ProviderRawPayload,
         HeaderAccountNetAmount = r.HeaderAccountNetAmount,
         ProviderKey = r.ProviderKey,

@@ -1,0 +1,3 @@
+# Pending entity edit-version classifications (ADR-0126). One key per line; must be EMPTY at the end of the build.
+# A writer key is <file under src/Api>:<Member>; a route key is "<METHOD> <pattern>"; a tool key is mcp:<name>.
+# Every writer, route and tool is classified in the catalogs; a new one that is in neither the catalogs nor this file fails.

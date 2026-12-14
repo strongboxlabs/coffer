@@ -3,7 +3,10 @@
 Status: Accepted — the operator CLI
 (`coffer-api restore`) it introduced was removed by
 [ADR-0094](0094-restore-is-ui-only-and-the-kek-has-no-env-channel.md);
-restore is UI-only. Backup creation via the CLI is unchanged.
+restore is UI-only. Backup creation via the CLI is unchanged. The KEK is now
+the master key file, not an environment variable
+([ADR-0092](0092-kek-lifecycle-in-the-ui.md), ADR-0094). Drive sync (slice 4)
+shipped in [ADR-0062](0062-google-drive-backup-sync.md).
 
 ## Context
 
@@ -44,8 +47,8 @@ runtime stage gains `postgresql-client-16`.
 master KEK** (`LedgerKeyService.SealWithMasterKey`, AES-GCM; it isn't owned by
 any ledger) and stored in `global_scheduled_jobs.passphrase_ciphertext` — never
 in cleartext. Both manual and scheduled backups encrypt under it, so there is a
-**single restore secret**. The KEK lives only in `COFFER_MASTER_KEK_BASE64`
-(env), so a stolen artifact *or* a stolen DB row is inert without it. Rotating
+**single restore secret**. The KEK lives only in the master key file
+(originally the `COFFER_MASTER_KEK_BASE64` env var, removed by ADR-0094), so a stolen artifact *or* a stolen DB row is inert without it. Rotating
 the passphrase re-seals it for *future* backups; existing artifacts still need
 the previous passphrase (called out in the UI).
 
@@ -61,9 +64,10 @@ parallel scheduler).
 **Retention.** Backup artifacts are **retained server-side, encrypted**, under
 `data/backups/*.cofferbak` (the Docker volume), pruned after each create by a
 **tiered grandfather-father-son** policy: keep every backup for the last
-`RetentionDailyDays` days (default 7), then the newest of each ISO week for
-`RetentionWeeklyWeeks` weeks (default 8), then the newest of each month for
-`RetentionMonthlyMonths` months (default 12); older than that is dropped. The
+N days (the daily-days setting, default 7), then the newest of each ISO week for
+N weeks (the weekly-weeks setting, default 8), then the newest of each month for
+N months (the monthly-months setting, default 12); these live in `backup_settings` and are
+editable in the Backups panel (ADR-0074); older than that is dropped. The
 selection (`BackupStore.SelectForDeletion`) is pure + clock-injected so the
 bucketing is unit-tested without disk. Filenames are millisecond-stamped so the
 just-written artifact sorts unambiguously newest; ids are validated against a
@@ -87,7 +91,7 @@ auto-backup-daily toggle (the generalized `ScheduleControl`, gated until a
 passphrase is set), and the retention policy shown inline. System-wide, so it's
 distinct from the per-ledger Settings (snapshots/feeds/quotes/dashboard).
 
-**Restore.** An **operator CLI step**, not an authed UI action — restore runs on
+**Restore.** (Removed by ADR-0094; restore is UI-only.) An **operator CLI step**, not an authed UI action — restore runs on
 a *fresh* install before any admin exists (pre-auth). `coffer-api restore <file>
 --force` (reuses the `coffer-api` subcommand dispatch). Startup migrations are
 **skipped** for `restore` (it lands on an empty DB and rebuilds from the dump);
@@ -95,18 +99,18 @@ a *fresh* install before any admin exists (pre-auth). `coffer-api restore <file>
 would try to drop the install-managed extensions `pgcrypto`/`pg_trgm`, which
 `coffer_service` doesn't own — a residual non-zero exit is tolerated only when
 *every* error is benign extension-ownership). Bringing the **same
-`COFFER_MASTER_KEK_BASE64`** to the new host means `wrapped_lek` columns decrypt
+master key file** to the new host means `wrapped_lek` columns decrypt
 as-is (no re-wrap), and the sealed backup passphrase opens; WebAuthn login keeps
 working if the RP id/domain + authenticator are unchanged.
 
-**Google Drive (deferred Phase 2).** OAuth + a refresh token sealed under the
+**Google Drive (shipped, ADR-0062).** OAuth + a refresh token sealed under the
 LEK + scheduled push of the retained artifacts. Designed as a seam now; built
 later.
 
 ## Slices
 
 1. **Admin role** — `users.is_admin` + first-user-admin + `/me` surfaces it.
-2. **Backup engine + CLI** — `pg_dump`/`pg_restore` + chunked AEAD/Argon2id;
+2. **Backup engine + CLI** (the `restore` subcommand was removed by ADR-0094; restore is UI-only) — `pg_dump`/`pg_restore` + chunked AEAD/Argon2id;
    `coffer-api backup` / `restore` subcommands; `postgresql-client` in the image.
    Verified end-to-end with a live docker round-trip (backup → restore into a
    fresh DB; grants + the admin column restored; wrong-passphrase rejected).
@@ -116,7 +120,7 @@ later.
    - ③c retention store + admin endpoints (create/list/download/delete/passphrase/schedule).
    - ③d the daily backup job via the one `SchedulerService` (`IGlobalScheduledJobHandler`).
    - ③e web: admin sidebar section + `/admin/backups` panel (generalized `ScheduleControl`).
-4. **Google Drive sync.**
+4. **Google Drive sync** (shipped, ADR-0062).
 
 ## Consequences
 
@@ -126,7 +130,7 @@ later.
 - Identity (WebAuthn credentials) rides along in the dump; restore preserves
   login only when the domain/RP id + authenticator are unchanged — a *new*
   domain forces a passkey re-enroll (data intact).
-- Restore stays a CLI/operator action by necessity (pre-auth on a fresh box);
+- (Removed by ADR-0094; restore is UI-only.) Restore stays a CLI/operator action by necessity (pre-auth on a fresh box);
   the UI only creates/manages/downloads.
 - TBD (own ADRs when reached): cross-schema-version restore (refuse for now),
   Drive OAuth specifics.

@@ -52,11 +52,12 @@ names sharing their first 64 characters collapse into one tag, and rows carrying
 either land on it. `TagNameTruncationTests` pins that collapse so it stays a
 known consequence; if that test fails, the policy changed.
 
-Truncation happens in `TransactionMapper`, not in `TagsRepository`, and the
-difference is not stylistic. The import step resolves links with
-`tagIdByName.TryGetValue(name, …)` and ignores a miss, so truncating at the
-repository would key that dictionary by the short name while the caller asked
-with the long one: no exception, no log, the tag simply never attaches.
+Truncation happens in `TagName.Normalize`, applied both when tags are ensured
+(`TagsRepository`) and when names are extracted (`MoneydanceNotes`), so the
+dictionary key and the lookup agree. The import step resolves links with
+`tagIdByName.TryGetValue(name, …)` and ignores a miss, so a key and a lookup
+truncated differently would mean no exception, no log, and the tag simply
+never attaches.
 
 ## Amendment, 2026-10-27 — tags are per side (ADR-0108)
 

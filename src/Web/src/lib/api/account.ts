@@ -1,6 +1,6 @@
 // Account + account-folder endpoints, plus the per-account PATCH
 // surfaces that target an account resource (feed-mapping,
-// sync-from-date, trade-commission). Feed-connection management
+// sync-from-date, active). Feed-connection management
 // lives in [./feed.ts].
 
 import type {
@@ -24,6 +24,7 @@ import type {
 } from '../types/account';
 import { request } from './_request';
 import { todayQuery, withToday } from './_today';
+import { ENTITY_VERSION_MEMBER, ifMatchHeaders } from './entityVersion';
 
 /**
  * GET /api/ledgers/{id}/accounts — every active account in one
@@ -277,7 +278,7 @@ export function setAccountFolder(
 }
 
 // ----------------------------------------------------------------------
-// Per-account PATCH surfaces (feed-mapping, sync-from-date, trade-commission)
+// Per-account PATCH surfaces (feed-mapping, sync-from-date, active)
 // ----------------------------------------------------------------------
 
 /** PATCH /api/ledgers/{ledgerId}/accounts/{accountId}/feed-mapping —
@@ -310,10 +311,11 @@ export function mapAccountToFeed(
 export function unbindAccountFromFeed(
     ledgerId: string,
     accountId: string,
+    version: number,
 ): Promise<void> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/accounts/${encodeURIComponent(accountId)}/feed-mapping`,
-        { method: 'DELETE' },
+        { method: 'DELETE', headers: ifMatchHeaders(version) },
     );
 }
 
@@ -343,28 +345,6 @@ export function setAccountSyncFromDate(
 }
 
 /**
- * PATCH /api/ledgers/{ledgerId}/accounts/{accountId}/trade-commission
- * — slice A4.a. Flip the per-brokerage "treat in-transaction fees
- * as cost basis" flag. Server runs `recompute_holdings_cost_basis`
- * in the same transaction so the response returns with holdings
- * and lots already converged.
- *
- * Possible 422s:
- *   * `account-not-in-ledger`
- *   * `account-not-investment` — flag only meaningful on brokerages
- */
-export function setAccountTradeCommission(
-    ledgerId: string,
-    accountId: string,
-    enabled: boolean,
-): Promise<void> {
-    return request<void>(
-        `/api/ledgers/${encodeURIComponent(ledgerId)}/accounts/${encodeURIComponent(accountId)}/trade-commission`,
-        { method: 'PATCH', body: { enabled } },
-    );
-}
-
-/**
  * PATCH /api/ledgers/{ledgerId}/accounts/{accountId}/active —
  * inactive-account lifecycle slice. Flips the per-account
  * `is_active` flag. Symmetric: active=true reactivates a previously
@@ -383,10 +363,11 @@ export function setAccountActive(
     ledgerId: string,
     accountId: string,
     active: boolean,
+    version: number,
 ): Promise<void> {
     return request<void>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/accounts/${encodeURIComponent(accountId)}/active`,
-        { method: 'PATCH', body: { active } },
+        { method: 'PATCH', body: { active, [ENTITY_VERSION_MEMBER]: version } },
     );
 }
 

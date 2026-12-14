@@ -46,7 +46,7 @@ describe('the current month', () => {
         homeStub({
             budget: {
                 actualTotal: 1_660, scheduledTotal: 1_520, elapsedDays: 12, daysInMonth: 31,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 1_660, typical: 300, target: null, targetCurrencyCode: null, mark: 300 }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 1_660, typical: 300, target: null, targetCurrencyCode: null, mark: 300, targetVersion: 0 }],
                 dailyActual: [
                     { categoryId: 'cat-a', day: 2, amount: 140 },
                     { categoryId: 'cat-a', day: 20, amount: 1_520 },
@@ -79,7 +79,7 @@ describe('the current month', () => {
         homeStub({
             budget: {
                 actualTotal: SPENT, elapsedDays: TODAY, daysInMonth: DAYS, typicalTotal: CEILING,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: SPENT, typical: CEILING, target: null, targetCurrencyCode: null, mark: CEILING }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: SPENT, typical: CEILING, target: null, targetCurrencyCode: null, mark: CEILING, targetVersion: 0 }],
                 dailyActual: [{ categoryId: 'cat-a', day: 1, amount: MONTHLY }, ...days(2, TODAY)],
                 dailyNormal: [{ categoryId: 'cat-a', day: 1, amount: MONTHLY }, ...days(2, DAYS)],
             },
@@ -101,7 +101,7 @@ describe('the current month', () => {
         homeStub({
             budget: {
                 month: '2026-02', actualTotal: FIRST, elapsedDays: 12, daysInMonth: DAYS, typicalTotal: CEILING,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: FIRST, typical: CEILING, target: null, targetCurrencyCode: null, mark: CEILING }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: FIRST, typical: CEILING, target: null, targetCurrencyCode: null, mark: CEILING, targetVersion: 0 }],
                 dailyActual: [{ categoryId: 'cat-a', day: 1, amount: FIRST }],
                 dailyNormal: [{ categoryId: 'cat-a', day: 1, amount: FIRST }, { categoryId: 'cat-a', day: 30, amount: LATE }],
             },
@@ -116,7 +116,7 @@ describe('the current month', () => {
         const stub = (historyFrom: string | null) => homeStub({
             budget: {
                 actualTotal: 140, elapsedDays: 12, daysInMonth: 31, typicalTotal: 300, historyFrom,
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 140, typical: 300, target: null, targetCurrencyCode: null, mark: 300 }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 140, typical: 300, target: null, targetCurrencyCode: null, mark: 300, targetVersion: 0 }],
                 dailyActual: [{ categoryId: 'cat-a', day: 2, amount: 140 }],
                 dailyNormal: [{ categoryId: 'cat-a', day: 2, amount: 300 }],
             },
@@ -165,8 +165,8 @@ describe('the current month', () => {
             budget: {
                 actualTotal: null, typicalTotal: 80, scheduledTotal: 20, rateUnavailable: [missing],
                 rows: [
-                    { categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 70, typical: 40, target: null, targetCurrencyCode: null, mark: 40 },
-                    { categoryId: 'cat-b', name: 'Category B', parentId: null, actual: null, typical: 40, target: null, targetCurrencyCode: null, mark: 40, rateUnavailable: [missing] },
+                    { categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 70, typical: 40, target: null, targetCurrencyCode: null, mark: 40, targetVersion: 0 },
+                    { categoryId: 'cat-b', name: 'Category B', parentId: null, actual: null, typical: 40, target: null, targetCurrencyCode: null, mark: 40, targetVersion: 0, rateUnavailable: [missing] },
                 ],
                 dailyActual: [
                     { categoryId: 'cat-a', day: 2, amount: 50 },
@@ -199,7 +199,7 @@ describe('converted figures (ADR-0114 D7, D9)', () => {
         .then((h) => h.closest('header') as HTMLElement);
 
     it('says under the header that totals are converted, when an account is in another currency', async () => {
-        homeStub({ accounts: ACCOUNTS, budget: { actualTotal: 10, rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 10, typical: 20, target: null, targetCurrencyCode: null, mark: 20 }] } });
+        homeStub({ accounts: ACCOUNTS, budget: { actualTotal: 10, rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 10, typical: 20, target: null, targetCurrencyCode: null, mark: 20, targetVersion: 0 }] } });
         renderBudget();
 
         const note = await within(await header()).findByText(/^Totals are in USD, with CAD accounts converted at the rate for each figure's date \(the latest rate from today on\)\./);
@@ -207,7 +207,7 @@ describe('converted figures (ADR-0114 D7, D9)', () => {
     });
 
     it('carries no note when every account is in the reporting currency', async () => {
-        homeStub({ budget: { actualTotal: 10, rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 10, typical: 20, target: null, targetCurrencyCode: null, mark: 20 }] } });
+        homeStub({ budget: { actualTotal: 10, rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 10, typical: 20, target: null, targetCurrencyCode: null, mark: 20, targetVersion: 0 }] } });
         renderBudget();
 
         const head = await header();
@@ -224,7 +224,7 @@ describe('converted figures (ADR-0114 D7, D9)', () => {
             fxRates: { reportingCurrency: 'USD', pairs: [fxPair({ fetchedThroughDate: '2026-03-06' })] },
             budget: {
                 actualTotal: null, rateUnavailable: [missing],
-                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: null, typical: 20, target: null, targetCurrencyCode: null, mark: 20, rateUnavailable: [missing] }],
+                rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: null, typical: 20, target: null, targetCurrencyCode: null, mark: 20, targetVersion: 0, rateUnavailable: [missing] }],
                 dailyActual: [{ categoryId: 'cat-a', day: 8, amount: null, rateUnavailable: [missing] }],
             },
         });
@@ -246,7 +246,7 @@ describe('Copy last month', () => {
     // fill is pending from the press until it has answered: a press made meanwhile
     // sends no second fill.
     const FILL = /\/budget\/targets\/fill$/;
-    const ROW = { categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 10, typical: 30, mark: 30 };
+    const ROW = { categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 10, typical: 30, mark: 30, targetVersion: 0 };
 
     /** The page, this month holding `target`, with the fill held until `release` and then answered with `answer`. */
     function renderHeld(opts: { target: number | null; targetCurrencyCode?: string | null; answer?: unknown }) {
@@ -283,9 +283,10 @@ describe('Copy last month', () => {
         await waitFor(() => expect(copy).not.toHaveAttribute('aria-busy'));
         const fills = stub.callsTo('POST', FILL);
         expect(fills).toHaveLength(1);
-        expect(fills[0]!.body).toEqual({ month: '2026-03', copyFromMonth: '2026-02' });
-        // Last month is not read to build the copy.
-        expect(stub.calls.filter((c) => c.search.get('month') === '2026-02')).toHaveLength(0);
+        // Last month holds no stored target here, so the fill names no cell.
+        expect(fills[0]!.body).toEqual({ month: '2026-03', copyFromMonth: '2026-02', versions: {} });
+        // Last month is read once, to learn which cells the copy will write.
+        expect(stub.calls.filter((c) => c.search.get('month') === '2026-02')).toHaveLength(1);
     });
 
     it('sends one fill when the month already has targets and Replace is confirmed', async () => {
@@ -354,7 +355,7 @@ describe('by role (ADR-0023 §L)', () => {
     // One category with a target, so every write control the page has is drawn.
     const month = {
         actualTotal: 100,
-        rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 100, typical: 250, target: 300, targetCurrencyCode: 'USD', mark: 300 }],
+        rows: [{ categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 100, typical: 250, target: 300, targetCurrencyCode: 'USD', mark: 300, targetVersion: 3 }],
     };
     const settledRow = async () => {
         // The breadcrumb names the ledger from the read that also carries the role.
@@ -393,7 +394,7 @@ describe('targets at the reporting currency\'s places', () => {
     const FILL = /\/budget\/targets\/fill$/;
     const row = (over: Record<string, unknown> = {}) => ({
         categoryId: 'cat-a', name: 'Category A', parentId: null, actual: 10, typical: 30,
-        target: null, targetCurrencyCode: null, mark: 30, ...over,
+        target: null, targetCurrencyCode: null, mark: 30, targetVersion: 0, ...over,
     });
     const onWholeUnits = (rows = [row()]) => {
         const stub = homeStub({ reportingCurrency: 'JPY', budget: { currencyCode: 'JPY', rows } });

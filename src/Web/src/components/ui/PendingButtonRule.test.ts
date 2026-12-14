@@ -173,8 +173,12 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         reason: 'Hands the register\'s newDisabled on to New transaction: an editor is open, or the account has no currency.',
     }],
     ['routes/ledgers/register/shell/RegisterBulkActionBar.tsx', {
-        count: 3,
-        reason: 'Delete, Unhide and Move are unavailable for a selection with a row this account does not own; Unhide in flight is pending.',
+        count: 5,
+        reason: 'Approve, Delete, Unhide, Move and Edit are unavailable for a selection with a row this account does not own; Unhide in flight is pending.',
+    }],
+    ['routes/ledgers/register/shell/BulkEditDialog.tsx', {
+        count: 1,
+        reason: 'Apply needs a value: a date that was emptied, or no category picked yet; an edit in flight is pending.',
     }],
     ['routes/ledgers/reports/RangePicker.tsx', {
         count: 1,
@@ -292,16 +296,16 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         reason: 'Save is unavailable for invalid postings with no merge candidate chosen; a save in flight is pending.',
     }],
     ['routes/ledgers/register/bank/BankRegisterPage.tsx', {
-        count: 4,
-        reason: 'New while an editor is open or the account has no currency; Delete, Unhide and Move for a selection it does not own.',
+        count: 6,
+        reason: 'New while an editor is open or the account has no currency; Approve, Delete, Unhide, Move and Edit for a selection it does not own.',
     }],
     ['routes/ledgers/register/bank/bankRowMenu.ts', {
         count: 1,
         reason: 'Show other side on a row with no other side.',
     }],
     ['routes/ledgers/register/investment/InvestmentRegisterPage.tsx', {
-        count: 5,
-        reason: 'Show other side with no other side; New while an editor is open; Delete, Unhide, Move for rows it does not own.',
+        count: 7,
+        reason: 'Show other side with no other side; New while an editor is open; Approve, Delete, Unhide, Move and Edit for rows it does not own.',
     }],
     ['routes/ledgers/register/shell/CsvMappingStep.tsx', {
         count: 3,
