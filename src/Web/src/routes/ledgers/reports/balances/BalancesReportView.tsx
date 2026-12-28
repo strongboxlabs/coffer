@@ -1,33 +1,25 @@
-import { useMemo, useRef } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useRef } from 'react';
+import { Link } from '@tanstack/react-router';
 
 import { ExchangeRatesLink, MissingRateNote } from '@/components/ConversionNote';
 import { LedgerConversionNote } from '@/components/LedgerConversionNote';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
-import { fetchAccounts, fetchBalances, specToQuery } from '@/lib/api';
-import { todayInputValue } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import type { ReportGrouping, ReportSpec } from '@/types/report';
+import type { ReportGrouping } from '@/types/report';
 
 import { ListError } from '../../structure/StructureStates';
-import { resolveAsOf } from '../asOf';
 import { AsOfPicker } from '../AsOfPicker';
-import { BALANCES_REPORT_NAME } from '../catalog';
 import { describeSpec, GROUPING_LABELS } from '../describeSpec';
 import { ExportMenu } from '../ExportMenu';
 import { FiltersPrintLine } from '../FiltersPrintLine';
-import { GROUPINGS_BY_KIND, kindSpecFromSearch } from '../kindSpecs';
-import { exportFileName } from '../reportExport';
+import { GROUPINGS_BY_KIND } from '../kindSpecs';
 import { ReportFilterChips } from '../ReportFilterChips';
 import { ReportFilterControls } from '../ReportFilterControls';
-import { goneFilterMessage, type SpecNames } from '../reportFilters';
 import { ReportHeader } from '../ReportHeader';
 import { Select } from '../ReportSelect';
-import type { ReportSearch } from '../reportSpec';
 import { RunStatus } from '../RunStatus';
-import { balancesTableCsv, excludedTotalsNote, missingRatesOf } from './balancesModel';
+import { useBalancesReport } from '../useBalancesReport';
 import { BalancesTable } from './BalancesTable';
 
 const NOTE = 'mt-2 text-[0.6875rem] leading-[1.4] text-text-muted';
@@ -43,44 +35,11 @@ const NOTE = 'mt-2 text-[0.6875rem] leading-[1.4] text-text-muted';
  * Each balance opens the account's register at the date. Every figure is the server's.
  */
 export function BalancesReportView() {
-    const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
-    const search = useSearch({ strict: false }) as ReportSearch;
-    const navigate = useNavigate();
-    const queryClient = useQueryClient();
+    const {
+        ledgerId, search, spec, title, patch, today, asOfDay, query, result, running, note, listed, missing, names,
+        accounts, gone, exportQuestion, exportTable,
+    } = useBalancesReport();
     const filterRef = useRef<HTMLButtonElement>(null);
-
-    const spec = useMemo(() => kindSpecFromSearch(search), [search]);
-    const title = search.name ?? BALANCES_REPORT_NAME;
-    const today = todayInputValue();
-
-    // Replaces the history entry, as every report's controls do: Back leaves the report.
-    const patch = (next: Partial<ReportSpec>) => {
-        void navigate({
-            to: '/ledgers/$ledgerId/reports/view',
-            params: { ledgerId },
-            search: { ...search, kind: 'balances', ...next },
-            replace: true,
-        });
-    };
-
-    const balancesQuery = {
-        queryKey: ['balances-report', ledgerId, specToQuery(spec)],
-        queryFn: () => fetchBalances(ledgerId, spec),
-    };
-    const query = useQuery({ ...balancesQuery, placeholderData: keepPreviousData });
-    // What the account filter names: every account, closed ones included.
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: true }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
-    });
-    const names: SpecNames = { accounts: accountsQuery.data };
-    const gone = goneFilterMessage(spec, names);
-
-    const result = query.data;
-    const running = query.isPending || query.isPlaceholderData;
-    const asOfDay = resolveAsOf(spec.asOf, today);
-    const note = result ? excludedTotalsNote(result) : null;
-    const listed = result?.groups.some((g) => g.accounts.length > 0) ?? false;
 
     return (
         <MainArea>
@@ -110,14 +69,7 @@ export function BalancesReportView() {
                         exportMenu={(
                             // The table as CSV, built from the answer to the question on
                             // screen (the read in flight while a changed one runs).
-                            <ExportMenu
-                                ledgerId={ledgerId}
-                                question={specToQuery(spec)}
-                                table={result ? {
-                                    fileName: exportFileName(title, asOfDay),
-                                    build: async () => balancesTableCsv(await queryClient.ensureQueryData(balancesQuery)),
-                                } : undefined}
-                            />
+                            <ExportMenu ledgerId={ledgerId} question={exportQuestion} table={exportTable} />
                         )}
                     >
                         <p className="text-sm text-text-muted">{describeSpec(spec, names, today)}</p>
@@ -144,7 +96,7 @@ export function BalancesReportView() {
                             ledgerId={ledgerId}
                             spec={spec}
                             onChange={patch}
-                            accounts={accountsQuery.data}
+                            accounts={accounts}
                             amountCurrency={null}
                             severalCurrencies={false}
                             toggleRef={filterRef}
@@ -176,7 +128,7 @@ export function BalancesReportView() {
                             {note !== null ? <p className={NOTE}>{note}</p> : null}
                             <MissingRateNote
                                 className="mt-2"
-                                missing={missingRatesOf(result)}
+                                missing={missing}
                                 ratesLink={<ExchangeRatesLink ledgerId={ledgerId} />}
                             />
                         </>

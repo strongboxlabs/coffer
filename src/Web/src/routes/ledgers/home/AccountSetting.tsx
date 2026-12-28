@@ -1,6 +1,8 @@
 import { useId } from 'react';
 
 import type { ChoiceOption } from './dashboardCatalog';
+import { useHome } from './homeContext';
+import { PhoneAccountSetting } from './phone/PhoneSettingControls';
 
 /**
  * A widget setting that is one of the accounts the widget shows, or none (Cash
@@ -16,11 +18,15 @@ export function AccountSetting({ label, noneLabel, options, value, onChange }: {
     onChange: (id: string | null) => void;
 }) {
     const id = useId();
+    const phone = useHome().phone === true;
     const chosen = typeof value === 'string' ? value : null;
     // A choice that names no account offered is shown as none, which is how the
     // widget draws it.
     const shown = chosen !== null && options.some((o) => o.value === chosen) ? chosen : '';
 
+    if (phone) {
+        return <PhoneAccountSetting label={label} noneLabel={noneLabel} options={options} value={shown} onChange={onChange} />;
+    }
     return (
         <div className="flex flex-wrap items-center gap-2">
             <label htmlFor={id} className="text-xs font-medium text-text-muted">{label}</label>

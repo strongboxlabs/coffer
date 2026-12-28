@@ -5,7 +5,8 @@ import { cn } from '@/lib/cn';
 import type { RateUnavailable } from '@/lib/types';
 
 import { Money } from '../home/Money';
-import { crossingDay, hasScheduled, pastBy, PROJECTION_LEGEND, projectTo, type ScheduledDays } from './cumulative';
+import { budgetHeroFacts } from './budgetHeroFacts';
+import { PROJECTION_LEGEND, type ScheduledDays } from './cumulative';
 import { SpendCurve } from './SpendCurve';
 
 /**
@@ -66,9 +67,12 @@ export function BudgetHero({
     rateUnavailable,
     missingNote,
 }: BudgetHeroProps) {
+    const facts = budgetHeroFacts({
+        series, normal, scheduled, actualTotal, scheduledTotal, daysInMonth, elapsedDays, ceiling, currency, rateUnavailable,
+    });
     // A figure that needs a missing rate is not a figure (ADR-0114 D9): the totals
     // read "no rate", and nothing is drawn, projected or dated from them.
-    if (rateUnavailable.length > 0 || actualTotal === null || scheduledTotal === null) {
+    if (facts.kind === 'missing-rate') {
         return (
             <div className="grid gap-0 lg:grid-cols-[1fr_15rem]">
                 <div className="p-4">{missingNote}</div>
@@ -88,13 +92,6 @@ export function BudgetHero({
         );
     }
 
-    const projected = projectTo(series, elapsedDays, daysInMonth, scheduled, normal);
-    const crosses = ceiling === null ? null : crossingDay(series, elapsedDays, daysInMonth, ceiling, currency, scheduled, normal);
-    // As the two figures print: a projection at the ceiling is not past it.
-    const overBy = ceiling === null || projected === null ? null : pastBy(projected, ceiling, currency);
-    const monthIsOver = elapsedDays >= daysInMonth;
-    const incl = scheduledTotal !== 0 ? `incl. ${formatCurrency(scheduledTotal, currency)} scheduled` : null;
-
     return (
         <div className="grid gap-0 lg:grid-cols-[1fr_15rem]">
             <div className="p-4">
@@ -107,17 +104,17 @@ export function BudgetHero({
                     currency={currency}
                     scheduled={scheduled}
                     heightClass="h-fixed-176px"
-                    ceilingLabel={`ceiling ${formatCurrency(ceiling ?? 0, currency)}`}
-                    ariaLabel={summary(actualTotal, incl, ceiling, monthIsOver ? null : projected, crosses, currency)}
+                    ceilingLabel={facts.ceilingLabel}
+                    ariaLabel={facts.summary}
                 />
                 <div aria-hidden className="mt-1 flex justify-between text-[0.625rem] text-text-subtle">
                     <span>1</span>
-                    <span>{Math.round(daysInMonth / 2)}</span>
+                    <span>{facts.midDay}</span>
                     <span>{daysInMonth}</span>
                 </div>
                 {/* Only where the curve draws a projection: a month that has not
                     started has none, so it has no circles or dashed line to explain. */}
-                {hasScheduled(scheduled) && projected !== null && !monthIsOver ? (
+                {facts.showLegend ? (
                     <p className="mt-1 text-[0.6875rem] text-text-muted">
                         {PROJECTION_LEGEND}
                     </p>
@@ -127,26 +124,24 @@ export function BudgetHero({
             <div className="flex flex-col gap-3 border-t border-border p-4 lg:border-l lg:border-t-0">
                 <div>
                     <div className="font-mono text-2xl font-bold tabular-nums">
-                        {formatCurrency(actualTotal, currency)}
+                        {formatCurrency(facts.spent, currency)}
                     </div>
                     <div className="mt-1 text-[0.6875rem] text-text-muted">
-                        {ceiling === null
-                            ? (incl ? `spent ${incl}` : 'spent')
-                            : `of ${formatCurrency(ceiling, currency)}${incl ? ` · ${incl}` : ''}`}
+                        {facts.caption}
                     </div>
                 </div>
 
                 {/* A projection for a month that has already ended is just the
                     total again, printed twice. Suppress it. */}
-                {projected !== null && !monthIsOver ? (
+                {facts.projected !== null ? (
                     <div>
                         <div
                             className={cn(
                                 'font-mono text-base font-semibold tabular-nums',
-                                overBy !== null && overBy > 0 ? 'text-state-danger' : 'text-text',
+                                facts.projectedOver ? 'text-state-danger' : 'text-text',
                             )}
                         >
-                            {formatCurrency(projected, currency)}
+                            {formatCurrency(facts.projected, currency)}
                         </div>
                         <div className="mt-0.5 text-[0.6875rem] text-text-muted">
                             on track for, by month end
@@ -154,53 +149,17 @@ export function BudgetHero({
                     </div>
                 ) : null}
 
-                {crosses !== null ? (
-                    <p className="border-t border-border pt-3 text-[0.6875rem] leading-relaxed text-state-danger">
-                        {crosses <= elapsedDays
-                            ? `Past the ceiling since the ${ordinal(crosses)}.`
-                            : `If the rest of the month goes as usual, you cross it on the ${ordinal(crosses)}.`}
-                    </p>
-                ) : ceiling !== null && (monthIsOver || projected !== null) ? (
-                    <p className="border-t border-border pt-3 text-[0.6875rem] leading-relaxed text-text-muted">
-                        {/* "Finish", not "stay": with no crossing, a month that has
-                            values to judge ends inside the ceiling, though its path may
-                            pass it on the way. A month that has not started has none, so
-                            it gets no outlook at all. */}
-                        {monthIsOver ? 'Finished inside it.' : 'On track to finish inside it.'}
+                {facts.outlook !== null ? (
+                    <p
+                        className={cn(
+                            'border-t border-border pt-3 text-[0.6875rem] leading-relaxed',
+                            facts.outlook.tone === 'danger' ? 'text-state-danger' : 'text-text-muted',
+                        )}
+                    >
+                        {facts.outlook.text}
                     </p>
                 ) : null}
             </div>
         </div>
     );
-}
-
-/** The chart's only route to a screen reader, so it carries the conclusion. */
-function summary(
-    spent: number,
-    incl: string | null,
-    ceiling: number | null,
-    /** Null once the month is over: there is no rest of the month to project, as
-     *  the visible figure is hidden then too. */
-    projected: number | null,
-    crosses: number | null,
-    currency: string,
-): string {
-    const parts = [`${formatCurrency(spent, currency)} spent${incl ? ` ${incl}` : ''}`];
-    if (ceiling !== null) parts.push(`of ${formatCurrency(ceiling, currency)}`);
-    if (projected !== null) {
-        parts.push(`on track for ${formatCurrency(projected, currency)} if the rest of the month goes as usual`);
-    }
-    if (crosses !== null) parts.push(`crossing on the ${ordinal(crosses)}`);
-    return `${parts.join(', ')}.`;
-}
-
-function ordinal(n: number): string {
-    const rem100 = n % 100;
-    if (rem100 >= 11 && rem100 <= 13) return `${n}th`;
-    switch (n % 10) {
-        case 1: return `${n}st`;
-        case 2: return `${n}nd`;
-        case 3: return `${n}rd`;
-        default: return `${n}th`;
-    }
 }

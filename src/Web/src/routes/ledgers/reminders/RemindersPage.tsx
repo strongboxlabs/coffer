@@ -1,8 +1,7 @@
 import { useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useParams } from '@tanstack/react-router';
 
-import { fetchReminders, fetchSchedule, saveSchedule } from '@/lib/api';
+import { fetchSchedule, saveSchedule } from '@/lib/api';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { ScheduleControl } from '@/components/ScheduleControl';
@@ -11,8 +10,8 @@ import { ViewTab } from '@/components/ui/ViewTab';
 
 import { ReminderEditorDialog } from './ReminderEditorDialog';
 import { RemindersListPanel } from './RemindersListPanel';
-import type { RemindersSearch } from './remindersSearch';
 import { RemindersUpcomingPanel } from './RemindersUpcomingPanel';
+import { useRemindersDeepLink } from './useRemindersDeepLink';
 
 type ReminderView = 'upcoming' | 'list';
 
@@ -33,24 +32,8 @@ export function RemindersPage() {
 
     const [view, setView] = useState<ReminderView>('upcoming');
 
-    // `?reminder=<id>` opens that series' editor, as the list's Edit does: a link
-    // elsewhere (Cash ahead's footnote) names the reminder it is about. The param
-    // holds the dialog open, so closing it clears the param, and Back does not
-    // reopen it. An id that names no series opens nothing and says nothing. The
-    // editor writes, and nothing presents a series read-only, so for a viewer the
-    // param opens nothing either.
-    const search = useSearch({ strict: false }) as RemindersSearch;
-    const navigate = useNavigate();
-    const reminders = useQuery({
-        queryKey: ['reminders', ledgerId],
-        queryFn: () => fetchReminders(ledgerId),
-        enabled: canEdit && search.reminder !== undefined,
-    });
-    const linked = canEdit && search.reminder !== undefined && reminders.data?.some((r) => r.id === search.reminder)
-        ? search.reminder
-        : null;
-    // The page has no other search to keep, so clearing it is clearing the param.
-    const closeLinked = () => void navigate({ to: '.', search: {}, replace: true });
+    // `?reminder=<id>` opens that series' editor (useRemindersDeepLink).
+    const { linked, closeLinked } = useRemindersDeepLink(ledgerId, canEdit);
     // Nothing on the page opened the editor, so on close focus goes to the view
     // that is showing, never to the page.
     const selectedTab = useRef<HTMLButtonElement | null>(null);

@@ -4,7 +4,8 @@ Status: Accepted; D2 amended 2026-11-14 and D1, D2 and D3 amended 2026-11-16 by
 [ADR-0114](0114-benchmarks-and-currency-conversion.md) (the second amount is outside the recalc matrix; the price input shows
 the brokerage's currency; money is authoritative at its currency's ISO 4217 minor units,
 not at 2 decimals, and the 2-place CHECK of migration 159 is replaced by a 3-place
-ceiling)
+ceiling); D2 amended 2026-12-23 (an Amount the editor derived is not authoritative; a
+share count derived with none held takes its action's sign)
 Date: 2026-07-10
 Relates: [ADR-0027](0027-investment-action-catalog.md), [ADR-0029](0029-investment-transaction-editor.md), [ADR-0034](0034-header-walk-running-balance.md), [ADR-0064](0064-fifo-cost-basis.md)
 
@@ -141,6 +142,32 @@ Prices, share quantities and exchange rates are not money and do not follow this
   check lists the figures that do not fit and those codes as an advisory, as ADR-0084
   D6's unbacked-price advisory is: shown beside its verdict, not counted in it, and with
   no repair; the cure is an edit by an owner or editor (settled by Claude, 2026-11-16).
+
+### Amendment, 2026-12-23 — an Amount the editor derived is not authoritative
+
+D2's Price row held every non-zero Amount fixed. But the bootstrap that row describes
+produces an Amount itself, so a price typed one key at a time back-solved the share count
+from the Amount its own first key had just produced, and the count typed before the price
+was rewritten. The Price row now reads:
+
+| Edit   | Recomputed |
+|--------|------------|
+| Price  | shares = amount ÷ price (sign kept) when the Amount was typed or stored (a saved row, an import's total); amount = shares × price when there is none yet, or when the editor itself derived it |
+
+An Amount is "derived" from the moment a Shares or Price edit works it out until the
+Amount is typed; an Amount the editor opens with is not. So "N shares @ $P" works one key
+at a time, a typed or imported total still back-solves the share count, and a Shares edit
+on a saved row followed by a Price edit keeps the shares just typed. Nothing changes on the
+server, which never recomputes (settled by Claude, 2026-12-23).
+
+### Amendment, 2026-12-23 — the sign of a share count derived with none held
+
+"Sign kept" in the Price row means the sign of the count held. With none held (the field is
+empty, or zero, which has no sign) the derived count takes the sign its action requires
+(`SHARES_SIGN_RULE`): negative for a Sell and a SellXfr, positive for every other action. A
+sale typed as Amount then Price therefore reads as a sale, and passes the check that a
+sale's count is negative. A count the person has typed keeps its own sign, whatever the
+action requires.
 
 ## Consequences
 

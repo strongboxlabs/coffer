@@ -51,6 +51,51 @@ replaced, an edit of a saved transaction and a reminder's occurrence keep what t
 default whose category is inactive is not filled in. The server derives nothing from them: a
 dividend with no category is still refused.
 
+## Amendment, 2026-12-22 — Accept is one rule: the editor's
+
+The action is named **Accept** wherever it is shown (the bulk bar, its select-all confirm, the row
+menus, the editor's button already was). The API and code keep `approve`.
+
+**A1 — Accept is available exactly when the editor's Accept would be enabled.** A review row's
+editor opens on a draft and disables its Accept until that draft is valid (an action, its fields,
+the transfer's second amount, the tag limit, the share places). The row menu, the bulk bar and the
+editor now ask the same pure functions, over the same seed:
+`bank-edit/acceptGate.ts` (`validatePostings`, `notesIssues` over `bankEditSeed`) and
+`investment-edit/acceptGate.ts` (`validate` over `investmentEditContext`). A row whose editor would
+not accept it is not accepted by any of them. Before this, bulk Accept and the row menu cleared the
+flag whatever the row held, so a feed row that was only the classifier's hint left the queue with
+its action still unconfirmed (the amber "↗ Buy" chip).
+
+**A2 — What an Accept writes.** A feed row whose action is still only the hint is accepted through
+the editor's save (the PATCH the editor sends, with `approve`), which is what confirms the action,
+builds the legs and records the security mapping the next sync reads. Every other row is accepted by
+the plain approve of D1, which has the same outcome without writing back a reconstruction of the row
+(the investment menu's Accept was built to change nothing for that reason).
+
+**A3 — A bulk Accept judges every row, then writes.** It reads the selection's rows that still need
+review (a hand-picked selection from the loaded window; a select-all page by page under its own
+filter, status and cut-off), judges each (an investment row's full leg set is read, six at a time,
+and not kept in the cache, because the editor seeds its draft once from it), then sends the plain
+rows in one `bulk-approve` and the hint rows one at a time. A hand-picked selection names exactly the
+plain ids at the versions the window showed. A select-all stays a select-all, so the server's own
+predicate still leaves out a row the register shows read-only or one an in-kind transfer holds; it
+adds every judged row it is not to take (the skipped, and the rows saved on their own) to
+`excludeIds`. A row the register shows read-only is not judged or named. Rows left behind are named
+with the editor's own reason and stay in the Needs review view; they are not kept selected, because
+a select-all can leave rows the reloaded window does not hold and a selection naming an unloaded row is
+refused by every bulk action. A hint row the server refuses is named too and does not stop the
+others. The row menu's Accept of a hint row is a save: a refusal is shown as the editor shows it, and
+a version conflict names the fields it would overwrite.
+
+**A4 — The costs, accepted.** D1's "all-or-nothing" now holds for the plain rows only: a hint row's
+save is its own write, so a failure part-way leaves the earlier ones accepted, and the answer says
+which. A select-all reads every row of its view before it writes. The row menu's Accept on an
+investment row reads the row's legs while the menu is open and is shown disabled, with the reason on
+hover, until it knows.
+
+**A5 — D3's confirm** now reads "Each leaves the review queue if its editor would accept it. Any that
+are not ready stay, and are listed."
+
 ## Consequences
 
 - One migration, additive; a rehearsal on an existing install is part of the release.

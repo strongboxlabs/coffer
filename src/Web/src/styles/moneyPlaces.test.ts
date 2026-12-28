@@ -63,8 +63,8 @@ const NOT_MONEY = 'not money';
 const ALLOWED: ReadonlyArray<Allowed> = [
     // Not money: these are percentages, byte sizes and progress, which keep their own places.
     { file: 'lib/format.ts', fragment: '(bytes / (1024 * 1024 * 1024)).toFixed(2)', reason: `${NOT_MONEY}: a size in gigabytes` },
-    { file: 'routes/ledgers/HoldingsPanel.tsx', fragment: 'const shown = value.toFixed(2)', reason: `${NOT_MONEY}: a percentage` },
-    { file: 'routes/ledgers/HoldingsPanel.tsx', fragment: 'return Number(value.toFixed(2))', reason: `${NOT_MONEY}: a percentage, at the places fmtPercent prints it` },
+    { file: 'routes/ledgers/holdingsFigures.ts', fragment: 'const shown = value.toFixed(2)', reason: `${NOT_MONEY}: a percentage` },
+    { file: 'routes/ledgers/holdingsFigures.ts', fragment: 'return Number(value.toFixed(2))', reason: `${NOT_MONEY}: a percentage, at the places fmtPercent prints it` },
     { file: 'routes/ledgers/home/widgets/InvestmentsWidget.tsx', fragment: 'percentAsPrinted(p.percentChange).toFixed(2)', reason: `${NOT_MONEY}: a percentage` },
     { file: 'routes/ledgers/home/widgets/InvestmentsWidget.tsx', fragment: '(shown === 0 ? 0 : shown).toFixed(2)', reason: `${NOT_MONEY}: a percentage` },
     { file: 'routes/ledgers/home/widgets/InvestmentsWidget.tsx', fragment: 'Math.round(Math.abs(percent) * 100)) / 100', reason: `${NOT_MONEY}: a percentage` },

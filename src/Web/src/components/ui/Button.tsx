@@ -49,6 +49,9 @@ const buttonVariants = cva(
                 md: 'h-control-40px px-4 py-2',
                 sm: 'h-control-36px px-3',
                 lg: 'h-control-44px px-8',
+                // The phone's primary targets (the sheet footers, the bulk bar): the height of
+                // a thumb, at the register's weight.
+                touch: 'h-control-48px px-6 text-base',
                 // In-row actions (Post or skip…, Review…): the register's 28px
                 // control height, so a row does not grow to fit its button.
                 xs: 'h-control-28px px-2 text-xs',

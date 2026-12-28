@@ -29,7 +29,9 @@
   arrived, as the net-worth history's point does, and the history's point at the end of
   today holds every account, so it is still the headline; allocation's reconciliation
   with returns has one exception, a brokerage whose funded opening balance has not
-  arrived by now, until it arrives)
+  arrived by now, until it arrives); amended 2026-12-23 by
+  [ADR-0132](0132-phone-layout-by-device.md) (the Overview stays the desktop drawing on a
+  phone; Review… on an investment row opens the phone editor sheet when the layout is phone); amended 2026-12-24 by [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md) (the Overview is a phone page: one column of the saved layout, a Menu button and a Go to sheet in place of the rail, two-line rows, and Review… opens the phone sheet for a bank row too)
 * Date: 2026-10-31
 * Related: [0021](0021-ui-layout-and-principles.md) (layout and chrome),
   [0023](0023-ui-ux-interaction-conventions.md) (§H, sign colour),
@@ -442,7 +444,10 @@ Each has a style-guide section and renders offline there:
   version 2.
 - **A standing problem sits at the top of the page until it is fixed.** That is
   accepted; acknowledging one would be its own ADR-0102 amendment.
-- **Phone width assumes the collapsed rail.** There is no phone drawer.
+- **Phone width assumes the collapsed rail.** There is no phone drawer. *(2026-12-23,
+  ADR-0132: still so. The Overview has no phone design and is the desktop drawing on a
+  phone; only Review… on an investment row changes, below. 2026-12-24, [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md): the Overview now has a phone design, below. 2026-12-27, [ADR-0135](0135-phone-layout-for-the-remaining-pages.md):
+the pages the Overview's widgets link to (Settings, System, Budget, the reports) are phone pages too.)*
 - **What remains is FU-005**: the To review list with its review dialog, recent
   transactions, a watchlist and gain including income; then report tiles and a cash
   projection. *(Amended 2026-11-03: the first four shipped, as the amendment below
@@ -552,9 +557,11 @@ that account's currency. A To review row leads with the provenance icon; a Recen
 transactions row with the register's status badge, by its status rule (pending
 included). A Recent transactions row awaiting review keeps the register's needs-review
 chrome, with words for a screen reader; a To review row, which always awaits review,
-leads with its provenance icon instead. Below `@xs/panel` a
-row takes two lines, as Bills rows do. The category column is 128px, and 224px from a
-42rem panel in Recent transactions; in To review it stays 128px at every width,
+leads with its provenance icon instead. A row takes two lines, as Bills rows do (a Bills & income row
+below `@xl/panel`, ADR-0134 named change 10; it was `@xs/panel`), below
+`@xl/panel` (36rem) in Recent transactions and below `@2xl/panel` (42rem) in To review, whose row also
+carries Review… and the row menu (ADR-0134 named change 9; both were `@xs/panel`). The category column
+is 128px, and 224px from a 42rem panel in Recent transactions; in To review it stays 128px at every width,
 because Review… and the row menu would otherwise leave the payee too narrow to read on
 a desktop panel, and the payee is what identifies a row to review. A category that does
 not fit is cut, with its full name in the chip's title.
@@ -1315,3 +1322,37 @@ nothing. An opening balance with no start date is held at every instant, as befo
   the last point is still the headline. With no date (MCP) the end of the server's UTC
   today takes that place: a point there or later holds every account, as MCP `net_worth`
   does, and earlier points apply the rule (ADR-0063, item 10).
+
+## Amendment, 2026-12-23 — Review on a phone opens the phone editor sheet (ADR-0132)
+
+*(Superseded in part 2026-12-24 by [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md), the amendment at the end of this record: the Overview is now a phone page, and Review… opens the phone sheet for a bank row too. Below is what 0132 set.)*
+
+The Overview is not redrawn for a phone: it stays this ADR's desktop drawing, with its container-query
+breakpoints and the reader's collapsed rail. What changes is the editor Review… opens. When the layout is phone
+(a phone device on Automatic, or Phone chosen in System, Appearance) and the listed row is an investment
+one, Review… opens the phone editor sheet over the same editor hook the dialog draws, so what it sends is
+unchanged; a bank row, and every desktop path, keep the dialog. The sheet's states without an editor
+(reading, a failed read with Retry, a row gone, a row read-only here with its link) are sheets in its frame.
+The same holds for Post or skip on a due reminder's investment occurrence (ADR-0047, ADR-0097).
+
+## Amendment, 2026-12-24 — the Overview is a phone page (ADR-0134)
+
+A phone device on Automatic, or Phone chosen in System, Appearance, draws `HomePhone` in place of this ADR's
+page. It hides the rail and puts a Menu button at the left of its title bar, which opens a Go to sheet. The
+sheet lists the rail's entries in the rail's order, so the phone reaches every destination, the account list
+and System without the rail. Under the bar the page keeps the desktop header's order: the heading, a View only
+chip for a viewer, the attention sentence, then the ledger-conversion note. The attention sentence is always
+its narrow form (a day line, then 44 px rows with →; a "Couldn't check X" row with a Retry for a source that
+failed, and no count row for it; the quiet line when nothing needs the reader), and the widgets are the
+saved layout in one column, main stack then side stack, visible ones only. Panels keep their container-query
+forms; where a row is dense the phone draws its own two-line form at any width, with 44 px action buttons, and
+every widget menu and row kebab opens an actions sheet. Customise is not drawn on a phone, and the page ends
+with a line that points to the desktop layout. A widget's own failure state, its empty line and its settings
+keep the desktop's words. Review… on a bank row opens the phone editor sheet, as it does on an investment
+row. What the page sends is unchanged. The container-query breakpoints and the desktop drawing are this
+ADR's, as before; the changes to them are four: the narrow quiet line begins its second sentence with a
+capital letter, the Recent transactions rows draw their one-line form from `@xl/panel` and the To review
+rows from `@2xl/panel`, with the Recent transactions category widening at `@2xl/panel`, as before (ADR-0134
+F3, named change 9), the Bills & income one-line row begins at `@xl/panel` (ADR-0134 named change 10), and
+To review's two-line form keeps Review… and the row menu on its second line, with the rounded-at-import note
+running the full width (ADR-0134 named change 11).

@@ -60,6 +60,8 @@ public sealed class SecurityMergeSavedReportsTests : DatabaseTest
             // The same uuid in upper case.
             [await ReportAsync(a, a.UserId, "private", "investment-income", $"[\"{source.ToString().ToUpperInvariant()}\"]")] = [target],
             [await ReportAsync(a, editor, "private", "portfolio", Ids(source))] = [target],
+            // Holdings performance filters on securities too: the repoint is no kind's alone.
+            [await ReportAsync(a, member, "ledger", "holdings-performance", Ids(source, other))] = [target, other],
         };
         var untouched = new List<Guid>
         {

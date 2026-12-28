@@ -608,11 +608,23 @@ The holders are things a host fills or starts and the framework or a library nev
 
 The framework builds a host's minimal-API endpoints twice: once for the DI composite, which `UseAuthorization`'s policy cache reads as the pipeline is built, and again for the routing middleware's own composite on the first request. Each build is about a second, mostly JIT, and the suite boots a host per test. `ApiFactory` registers a test-only startup filter, ahead of every other, that wraps each of the app's top-level endpoint sources in a source that builds once (`SharedEndpointBuild`), so both composites read one build and routing matches the instances the DI composite holds; authorization decides for the endpoint routing matched, as in production. Production code is unchanged and the host runs production's routing and authorization. The filter fails the host's start when it cannot wrap the sources, or when the DI composite holds one it did not wrap.
 
-`SharedEndpointBuildTests` holds it: routing matches the DI composite's instances, every source builds once, and the endpoint list (routes, methods, authorization metadata) equals that of a host without the filter (`ApiFactory.WithoutSharedEndpointBuild`, for that comparison only). `HOST TIMINGS` prints each shard's first-request seconds beside its boot seconds, so CI shows what the first request still costs.
+`SharedEndpointBuildTests` holds it: routing matches the DI composite's instances, every source builds once, and the endpoint list (routes, methods, authorization metadata) equals that of a host without the filter (`ApiFactory.WithoutSharedEndpointBuild`, for that comparison only). `HOST TIMINGS` prints each shard's (or queue worker's) first-request seconds beside its boot seconds, so CI shows what the first request still costs.
 
 ### 5.2.4 The scheduler's boot tick is waited for, not raced
 
 Every host's `SchedulerService` runs one tick as it starts, on a background thread: due jobs, the backup-age and Drive-sync monitors, the upgrade-notice clearing, the WebAuthn challenge sweep and a consistency pass over every ledger. A test that sets up or asserts what that tick writes calls `await factory.WaitForBootPassAsync()` first; the next tick is 15 minutes away, so from then on that state is the test's. The wait ends when the tick's DI scope is disposed, which a test-only job handler reports (`BootPassSignal`), and fails the test, naming the cause, when the tick does not finish. A test never depends on the tick having happened, or not, by the time its first request returns.
+
+### 5.2.5 A host-side connect to a fixture container is retried, boundedly
+
+A connect from the test host to a freshly started fixture container can stall for reasons outside the code under test: the connect phase times out while many test processes start at once. So every connect the harness opens itself (not the app code it calls, such as the migration runner and the first-boot settle) during fixture setup and teardown (`TestDatabaseCluster`, and the API and importer `PostgresFixture` classes) goes through `HarnessConnect.OpenAsync`, never a bare `OpenAsync()`. The test-facing connects (`OpenConnection()`, a test's own `TestDatabase` connection) are not part of this and stay as they are.
+
+- **Only the timeout signature is retried:** a bare timeout, an Npgsql failure whose inner exception is a timeout, and a socket error of `TimedOut`. Every other failure fails on the first attempt, unwrapped: a refused connection, an unknown host, an unreachable network, a reset, wrong credentials, a missing database, a protocol error, and pool exhaustion (the driver reports it as a timeout, but it is a connection leak in the harness). A real fault is never delayed or hidden by a retry. Cancellation propagates at once.
+- **The retry is bounded per connect:** a fresh connection per attempt, a fixed one-second backoff, no attempt starts at or after the 90 s deadline, and each attempt is bounded only by the driver's own 15 s connect timeout. The worst case of a retried connect is therefore about the deadline plus one driver connect timeout (15 s), more if the host delays the backoff.
+- **After one connect has exhausted its retries, the rest of the process's connects fail fast:** each makes a single attempt and, if that fails with a timeout signature, throws at once with a message naming the first failure. A single attempt that succeeds is returned; it does not reset the state. A connect that is already retrying when another one trips the state stops at its next failure. A container that has gone away costs one deadline, then at most one attempt per remaining connect, not a deadline per connect. Once tripped, a later stall in the same process is not ridden out; each later connect can still take up to one driver connect timeout (15 s).
+- **A recovered retry is reported, not silent:** the run's diagnostics carry a `FIXTURE CONNECT RETRIED` message with one line per failed attempt (elapsed time, exception type, and a host snapshot of load average, thread-pool state and GC pause). A connect that never recovers throws a `TimeoutException` whose message holds that same log and whose inner exception is the last original failure. A drop failure's message carries only the first and last line of that log. No connect log and no message HarnessConnect itself throws carries an exception message or a connection string (the drop failure's one-line form returns a non-marker exception's message unchanged, as before).
+- A refusal test, one that expects the connect to fail, does not use the helper.
+
+`HarnessConnectTests` holds the semantics (what is retried and what is not, the deadline boundary, the fail-fast state, reporting, cancellation, no connection string in the log).
 
 ---
 
@@ -777,7 +789,7 @@ Four jobs in `ci.yml`:
 2. **`api-no-raw-sql-audit`** — runs `scripts/audit-no-raw-sql.sh`, which fails on
    unsanctioned raw SQL in `src/Api/`. The data-access rules in §4 are enforced,
    not merely written down.
-3. **`dotnet-test`** — builds the solution and runs the suite, sharded (see §9.1).
+3. **`dotnet-test`** — builds the solution and runs the suite on a shared class queue (see §9.1).
 4. **`web-build-test`** — builds the frontend and runs Vitest.
 
 Plus two workflows of their own:
@@ -795,20 +807,44 @@ A red CI never merges. If CI is flaky, fix the flake — don't retry.
 
 ### 9.1 Sharding: build once, and don't assume a matrix helps
 
-The .NET suite is sharded by test class, packed into the shards by measured cost. The
-partition is data, `scripts/dotnet-shard-assignment.tsv`, and the filters are derived
-from it once, in `scripts/dotnet-shard-filters.sh`, and never copied into a workflow:
-a copy would desync silently. The last shard is the COMPLEMENT of the others, so
-coverage is provably total and a newly added class can never be skipped. Every test
-class still needs a line in the assignment (`ShardAssignmentTests` fails until it has
-one), because a class without one lands on the complement shard whatever it costs, and
-the job takes as long as its slowest shard.
+The .NET suite is split by test class and run as parallel processes, each with its own
+Postgres container. There are two topologies, and both read one data file,
+`scripts/dotnet-shard-assignment.tsv` (shard, measured seconds, class), whose filters are
+derived once in `scripts/dotnet-shard-filters.sh` and never copied into a workflow: a copy
+would desync silently.
 
-Whether to fan those shards across *processes* or across *jobs* depends on the
-executor: one large machine wants a single job that builds once and runs the shards
-in parallel across its cores (`ci-dotnet-shards.sh` with no arguments); several
-smaller machines want one shard each (`--shard <name>`). Neither is universally
-right, so pick from the runner topology rather than by habit.
+**The class queue** (`ci-dotnet-shards.sh --queue`, the topology for a full run on one
+large machine; a local full-suite gate runs the same functions, `scripts/dotnet-queue.sh`;
+[ADR-0128](decisions/0128-the-test-class-queue.md)): eight
+`Api.Tests` workers take test classes from a shared queue as they finish, longest first by
+the assignment's seconds, so the job costs about the total divided by the workers plus the
+last class, not the slowest of eight fixed lists. A class is claimed by creating a file, so
+exactly one worker runs it. A green exit from every worker does not say the suite ran, so
+the run is then reconciled and fails closed (`scripts/dotnet-queue-reconcile.sh`): every
+discovered class claimed and finished, results per class equal to what the worker recorded,
+nothing run twice, and a run id that refuses a queue directory left from an earlier run. A
+crashed worker fails the job; nothing is requeued. The importer project stays one static
+process. The hook is inert unless `COFFER_TEST_QUEUE_DIR` is set, so a plain `dotnet test`
+is unchanged.
+
+**The static shards** (`ci-dotnet-shards.sh` with no argument, or `--shard <name>`): the
+last shard is the COMPLEMENT of the others, so coverage is provably total and a newly added
+class can never be skipped. This is the rollback for the queue (drop `--queue` from the
+workflow) and what the public mirror runs, one shard per runner. The job takes as long as
+its slowest shard.
+
+Either way, every test class needs a line in the assignment (`ShardAssignmentTests` fails
+until it has one): in the queue it supplies the class's order, in the static shards it
+places the class, and a class without one lands on the complement shard whatever it costs.
+A coverage check proves the shards cover every test once and that the queue's filter
+selects the same set.
+
+Whether to fan the work across *processes* or across *jobs* depends on the executor: one
+large machine wants a single job that builds once and runs the processes in parallel
+across its cores (the queue, or `ci-dotnet-shards.sh` with no arguments); several smaller
+machines want one shard each (`--shard <name>`), where a shared queue has nothing to
+share. Neither is universally right, so pick from the runner topology rather than by
+habit.
 
 **Rejected: a pre-migrated Postgres image** (the migrations baked into the fixture
 image). It saves only DbUp's run against a fresh empty container, which is short

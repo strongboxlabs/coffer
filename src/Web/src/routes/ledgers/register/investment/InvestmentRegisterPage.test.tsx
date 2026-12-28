@@ -1886,12 +1886,17 @@ describe('InvestmentRegisterPage', () => {
             .spyOn(apiModule, 'patchInvestmentTransaction')
             .mockResolvedValue([]);
         const invalidateSpy = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
+        // The menu offers Accept once the row's legs are read and the editor would accept
+        // it: a buy with its security and shares.
+        vi.spyOn(apiModule, 'fetchHeaderLegs').mockResolvedValue([txn]);
 
         renderPage();
 
         const cell = await screen.findByText(txn.payee!);
         fireEvent.contextMenu(cell.closest('[role="row"]') as HTMLElement);
-        fireEvent.click(await screen.findByRole('menuitem', { name: /^Accept$/ }));
+        const accept = await screen.findByRole('menuitem', { name: /^Accept$/ });
+        await waitFor(() => expect(accept).toBeEnabled());
+        fireEvent.click(accept);
 
         await waitFor(() => {
             expect(approveSpy).toHaveBeenCalledWith(

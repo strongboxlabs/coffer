@@ -12,11 +12,13 @@ import {
 } from '@/lib/ledgerOperationDisplay';
 
 import { useHome, useWidgetFrame } from '../homeContext';
+import { PhoneActivityRow } from '../phone/PhoneActivityRow';
 import { WidgetError, WidgetPanel } from '../WidgetPanel';
 
 /**
  * The latest imports, syncs and price refreshes. Read-only, like the Activity panel
- * it summarises: a log reports what ran and does not act on it.
+ * it summarises: a log reports what ran and does not act on it. On the phone's Overview
+ * (`home.phone`) each run is a two-line 44px link to that panel.
  */
 export function ActivityWidget() {
     const home = useHome();
@@ -53,7 +55,7 @@ export function ActivityWidget() {
                 <p className="p-4 text-sm text-text-muted">No imports or refreshes in the last 30 days.</p>
             ) : (
                 <ul className="divide-y divide-border/60">
-                    {items.map((run) => (
+                    {items.map((run) => (home.phone ? <PhoneActivityRow key={run.id} run={run} ledgerId={home.ledgerId} /> : (
                         <li key={run.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-1.5 text-sm">
                             <span className="flex min-w-0 items-center gap-2">
                                 <span className={`rounded px-1.5 py-0.5 text-[0.625rem] font-semibold uppercase tracking-wider ${familyClass(run.family)}`}>
@@ -69,7 +71,7 @@ export function ActivityWidget() {
                                 <span className="text-text-subtle">{formatRelative(run.startedAt)}</span>
                             </span>
                         </li>
-                    ))}
+                    )))}
                 </ul>
             )}
         </WidgetPanel>

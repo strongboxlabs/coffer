@@ -1,17 +1,10 @@
-import { type MouseEvent, useId, useMemo, useState } from 'react';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type MouseEvent, useId } from 'react';
 import { Link } from '@tanstack/react-router';
 
-import { ApiError, addFxRate, fetchFxRatePage, fetchQuotesPrefs } from '@/lib/api';
-import { NO_RATE_LABEL } from '@/lib/conversion';
-import { formatLedgerDateCompact, formatLedgerDateLong, shiftDateInputValue } from '@/lib/dates';
+import { formatLedgerDateLong } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import { useFxRatesView } from '@/lib/marketSeriesQueries';
 import { formatFxRate } from '@/lib/money';
-import { useMutation } from '@/lib/mutation';
-import { invalidateConvertedReads } from '@/lib/registerInvalidation';
-import type { FxMissingSpan, FxPair, FxPairSource, FxRate } from '@/lib/types';
-import { useLedgerRole } from '@/lib/useLedgerRole';
+import type { FxPair, FxPairSource, FxRate } from '@/lib/types';
 import { LedgerHubSection } from '@/components/LedgerHubSection';
 import { ActionFooter } from '@/components/ui/ActionFooter';
 import { Chip } from '@/components/ui/Chip';
@@ -20,30 +13,24 @@ import { Panel, PanelBody } from '@/components/ui/Panel';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { pendingTextProps, usePendingButtonProps } from '@/components/ui/pending';
 
-/** How many of a pair's stored rates one page lists. */
-const PAGE_SIZE = 50;
+import {
+    coverageSentence,
+    coveredThrough,
+    missingDaysModel,
+    missingSummary,
+    neededByLine,
+    pairKey,
+    pairName,
+    rateSourceOf,
+    sourceOfPair,
+} from './exchangeRatesModel';
+import { useAddRate, useExchangeRates, usePairLatest, usePairRates } from './useExchangeRates';
 
 const CAPTION = 'text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted';
 // A pending field (aria-disabled, pending.ts) looks as a disabled one does.
 const FIELD = 'w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
-/** The server's day (UTC), as `yyyy-MM-dd`: no rate can be stored for a later day
- *  (ADR-0114 D9), so the date field stops there. */
-function utcToday(): string {
-    return new Date().toISOString().slice(0, 10);
-}
-
-const pairKey = (p: { fromCurrency: string; toCurrency: string }) => `${p.fromCurrency}-${p.toCurrency}`;
-const pairName = (p: { fromCurrency: string; toCurrency: string }) => `${p.fromCurrency} → ${p.toCurrency}`;
-
-/** A security's or a benchmark's name with its symbol, once when they are the same. */
-const withSymbol = (name: string, symbol: string | null) =>
-    symbol && symbol !== name ? `${name} (${symbol})` : name;
-
 const LINK = 'text-accent hover:underline';
-
-/** Frankfurter's key: the exchange-rate provider (ADR-0114 D4, D8). */
-const FRANKFURTER = 'frankfurter';
 
 /**
  * One thing that needs a pair, named and linked (RATES-1b): an account with its
@@ -53,21 +40,21 @@ const FRANKFURTER = 'frankfurter';
  */
 function NeededBy({ ledgerId, pair, source }: { ledgerId: string; pair: FxPair; source: FxPairSource }) {
     const keep = (e: MouseEvent) => e.stopPropagation();
-    switch (source.neededFor) {
+    const line = neededByLine(pair, source);
+    switch (line.kind) {
         case 'position':
             return (
                 <span className="block">
                     <Link
                         to="/ledgers/$ledgerId/securities/$securityId"
-                        params={{ ledgerId, securityId: source.id }}
+                        params={{ ledgerId, securityId: line.id }}
                         onClick={keep}
                         className={LINK}
                     >
-                        {withSymbol(source.name, source.symbol)}
+                        {line.label}
                     </Link>
                     <span className="block text-[0.6875rem] text-text-subtle">
-                        priced in {pair.fromCurrency}
-                        {source.accountName !== null ? `, held in ${source.accountName} (${pair.toCurrency})` : ''}
+                        {line.note}
                     </span>
                 </span>
             );
@@ -81,10 +68,10 @@ function NeededBy({ ledgerId, pair, source }: { ledgerId: string; pair: FxPair; 
                         onClick={keep}
                         className={LINK}
                     >
-                        {withSymbol(source.name, source.symbol)}
+                        {line.label}
                     </Link>
                     <span className="block text-[0.6875rem] text-text-subtle">
-                        benchmark, drawn against {pair.toCurrency} returns
+                        {line.note}
                     </span>
                 </span>
             );
@@ -93,55 +80,35 @@ function NeededBy({ ledgerId, pair, source }: { ledgerId: string; pair: FxPair; 
                 <span className="block">
                     <Link
                         to="/ledgers/$ledgerId/accounts/$accountId"
-                        params={{ ledgerId, accountId: source.id }}
+                        params={{ ledgerId, accountId: line.id }}
                         onClick={keep}
                         className={LINK}
                     >
-                        {source.name} ({pair.fromCurrency})
+                        {line.label}
                     </Link>
                 </span>
             );
     }
 }
 
-/** How many days a span holds, both ends included. */
-function spanDays(span: FxMissingSpan): number {
-    return Math.round((Date.parse(span.throughDate) - Date.parse(span.fromDate)) / 86_400_000) + 1;
-}
-
-/** A span in words: `Nov 6, 2026`, `Oct 31 to Nov 10, 2026`, or both years when it
- *  crosses one. */
-function spanText(span: FxMissingSpan): string {
-    if (span.fromDate === span.throughDate) return formatLedgerDateLong(span.fromDate);
-    const from = span.fromDate.slice(0, 4) === span.throughDate.slice(0, 4)
-        ? formatLedgerDateCompact(span.fromDate)
-        : formatLedgerDateLong(span.fromDate);
-    return `${from} to ${formatLedgerDateLong(span.throughDate)}`;
-}
-
 /** The Missing days cell (ADR-0114 D9): none; every needed day, when no rate is stored;
  *  or how many days and which. */
 function MissingDays({ pair }: { pair: FxPair }) {
-    const spans = pair.missingDays;
-    if (spans.length === 0) return <span className="text-text-muted">None</span>;
-    if (pair.firstRateDate === null) {
+    const model = missingDaysModel(pair);
+    if (model.kind === 'none') return <span className="text-text-muted">None</span>;
+    if (model.kind === 'nothing-stored') {
         return (
             <>
-                <span className="font-medium">{pair.neededFrom === null ? 'Today' : 'Every day'}</span>
-                <span className="block text-[0.6875rem]">
-                    {pair.neededFrom === null
-                        ? 'only the latest rate is needed'
-                        : `from ${formatLedgerDateLong(spans[0]!.fromDate)}`}
-                </span>
+                <span className="font-medium">{model.headline}</span>
+                <span className="block text-[0.6875rem]">{model.note}</span>
             </>
         );
     }
-    const days = spans.reduce((n, s) => n + spanDays(s), 0);
     return (
         <>
-            <span className="font-medium">{days === 1 ? '1 day' : `${days} days`}</span>
-            {spans.map((s) => (
-                <span key={s.fromDate} className="block text-[0.6875rem]">{spanText(s)}</span>
+            <span className="font-medium">{model.headline}</span>
+            {model.spans.map((s) => (
+                <span key={s.key} className="block text-[0.6875rem]">{s.text}</span>
             ))}
         </>
     );
@@ -149,9 +116,10 @@ function MissingDays({ pair }: { pair: FxPair }) {
 
 /** A stored rate's source, as the rates table names it. */
 function SourceCell({ rate }: { rate: FxRate }) {
-    return rate.source === 'manual'
+    const source = rateSourceOf(rate);
+    return source.manual
         ? <Chip>Manual</Chip>
-        : <span title={rate.upstream ? `Frankfurter names ${rate.upstream} as its source.` : undefined}>Frankfurter</span>;
+        : <span title={source.title}>Frankfurter</span>;
 }
 
 /**
@@ -162,28 +130,9 @@ function SourceCell({ rate }: { rate: FxRate }) {
  * rate is never changed, so no row has an edit control.
  */
 export function ExchangeRatesPanel({ ledgerId }: { ledgerId: string }) {
-    const { canEdit } = useLedgerRole(ledgerId);
-    const viewQuery = useFxRatesView(ledgerId);
-    // The reader's own Frankfurter switch (ADR-0114 D8), which a fetch of rates needs;
-    // the Quotes tab's read, so a change there shows here.
-    const prefsQuery = useQuery({
-        queryKey: ['quotes-prefs', ledgerId],
-        queryFn: () => fetchQuotesPrefs(ledgerId),
-    });
-    const fetching = prefsQuery.data ? prefsQuery.data.enabledProviders.includes(FRANKFURTER) : undefined;
-    // The pairs whose stored rates are open below the table, by key.
-    const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-    const [adding, setAdding] = useState<FxPair | null>(null);
-
-    const toggle = (p: FxPair) =>
-        setOpen((was) => {
-            const next = new Set(was);
-            if (next.has(pairKey(p))) next.delete(pairKey(p));
-            else next.add(pairKey(p));
-            return next;
-        });
-
-    const view = viewQuery.data;
+    const {
+        canEdit, viewQuery, view, fetching, toggle, isOpen, adding, startAdding, stopAdding,
+    } = useExchangeRates(ledgerId);
 
     return (
         <div className="space-y-4">
@@ -245,7 +194,7 @@ export function ExchangeRatesPanel({ ledgerId }: { ledgerId: string }) {
                                         key={pairKey(p)}
                                         ledgerId={ledgerId}
                                         pair={p}
-                                        expanded={open.has(pairKey(p))}
+                                        expanded={isOpen(p)}
                                         onToggle={() => toggle(p)}
                                     />
                                 ))}
@@ -262,19 +211,19 @@ export function ExchangeRatesPanel({ ledgerId }: { ledgerId: string }) {
                         </div>
                     </Panel>
 
-                    {view!.pairs.filter((p) => open.has(pairKey(p))).map((p) => (
+                    {view!.pairs.filter((p) => isOpen(p)).map((p) => (
                         <PairRates
                             key={pairKey(p)}
                             ledgerId={ledgerId}
                             pair={p}
-                            onAdd={canEdit ? () => setAdding(p) : undefined}
+                            onAdd={canEdit ? () => startAdding(p) : undefined}
                         />
                     ))}
                 </>
             )}
 
-            {adding !== null && canEdit ? (
-                <AddRateDialog ledgerId={ledgerId} pair={adding} onClose={() => setAdding(null)} />
+            {adding !== null ? (
+                <AddRateDialog ledgerId={ledgerId} pair={adding} onClose={stopAdding} />
             ) : null}
         </div>
     );
@@ -290,25 +239,12 @@ function MissingSummary({ pairs, canEdit, fetching }: {
     /** Whether Frankfurter is on for the reader; undefined until that is read. */
     fetching: boolean | undefined;
 }) {
-    const short = pairs.filter((p) => p.missingDays.length > 0).length;
-    if (short === 0) return null;
-    const fill = canEdit
-        ? (fetching ? 'Add a rate for a missing day, or wait for the next fetch.' : 'Add a rate for a missing day.')
-        : (fetching
-            ? 'Wait for the next fetch, or ask an owner or editor to add a rate for a missing day.'
-            : 'An owner or editor can add a rate for a missing day.');
+    const summary = missingSummary(pairs, canEdit, fetching);
+    if (summary === null) return null;
     return (
         <div role="status" className="rounded border border-state-warning/40 bg-state-warning-soft p-3 text-sm text-state-warning">
-            <p className="font-medium">
-                {pairs.length === 1
-                    ? 'The pair has days with no rate.'
-                    : `${short} of ${pairs.length} pairs ${short === 1 ? 'has' : 'have'} days with no rate.`}
-            </p>
-            <p className="mt-1 text-xs">
-                On those days a total that combines the pair&apos;s currencies reads &quot;{NO_RATE_LABEL}&quot;
-                instead of a figure. {fill}
-                {fetching === false ? ' Frankfurter is off for you on this ledger, so nothing fetches them.' : null}
-            </p>
+            <p className="font-medium">{summary.headline}</p>
+            <p className="mt-1 text-xs">{summary.detail}</p>
         </div>
     );
 }
@@ -321,48 +257,44 @@ function PairRow({ ledgerId, pair, expanded, onToggle }: {
     expanded: boolean;
     onToggle: () => void;
 }) {
-    const fetched = pair.fetchedThroughDate !== null;
-    const manual = pair.latestManualDate !== null;
+    const source = sourceOfPair(pair);
+    const covered = coveredThrough(pair);
     // The newest stored rate, one row of the pair's first page.
-    const latestQuery = useQuery({
-        queryKey: ['fx-rates', ledgerId, pair.fromCurrency, pair.toCurrency, 'latest'],
-        queryFn: () => fetchFxRatePage(ledgerId, pair.fromCurrency, pair.toCurrency, { limit: 1 }),
-    });
-    const latest = latestQuery.data?.rates[0] ?? null;
+    const { query: latestQuery, latest } = usePairLatest(ledgerId, pair);
 
     return (
         <tr className="cursor-pointer hover:bg-surface-hover" onClick={onToggle}>
             <td className="whitespace-nowrap px-4 py-2 font-mono font-medium">{pairName(pair)}</td>
             <td className="px-4 py-2">
-                {pair.neededBy.map((source) => (
+                {pair.neededBy.map((s) => (
                     <NeededBy
-                        key={`${source.neededFor}-${source.id}-${source.accountId ?? ''}`}
+                        key={`${s.neededFor}-${s.id}-${s.accountId ?? ''}`}
                         ledgerId={ledgerId}
                         pair={pair}
-                        source={source}
+                        source={s}
                     />
                 ))}
             </td>
             <td className="px-4 py-2 text-left text-[0.6875rem] text-text-muted">
-                {fetched ? (
+                {source.kind === 'fetched' ? (
                     <>
                         Frankfurter{' '}
-                        {manual ? <Chip title="Some days were entered by hand.">Manual</Chip> : null}
+                        {source.manual ? <Chip title="Some days were entered by hand.">Manual</Chip> : null}
                     </>
-                ) : manual ? (
+                ) : source.kind === 'manual' ? (
                     <Chip>Manual</Chip>
                 ) : (
                     'Not fetched yet'
                 )}
             </td>
             <td className="whitespace-nowrap px-4 py-2">
-                {pair.coveredThroughDate !== null ? (
+                {covered !== null ? (
                     <>
                         <span className="font-mono text-[0.75rem] tabular-nums">
-                            {formatLedgerDateLong(pair.coveredThroughDate)}
+                            {formatLedgerDateLong(covered.date)}
                         </span>
                         <span className="block text-[0.6875rem] text-text-subtle">
-                            {pair.coveredThroughDate === pair.fetchedThroughDate ? 'fetched through' : 'latest entry'}
+                            {covered.caption}
                         </span>
                     </>
                 ) : (
@@ -409,23 +341,6 @@ function PairRow({ ledgerId, pair, expanded, onToggle }: {
     );
 }
 
-/** How far a pair is covered, in a sentence, from the fields the rates view gives. */
-function coverageSentence(pair: FxPair): string {
-    const parts: string[] = [];
-    if (pair.fetchedFromDate !== null && pair.fetchedThroughDate !== null) {
-        parts.push(`Fetched from Frankfurter for ${formatLedgerDateLong(pair.fetchedFromDate)} through ${formatLedgerDateLong(pair.fetchedThroughDate)}.`);
-    } else {
-        parts.push('Not fetched from Frankfurter yet.');
-    }
-    if (pair.latestManualDate !== null) {
-        parts.push(`Latest rate entered by hand: ${formatLedgerDateLong(pair.latestManualDate)}.`);
-    }
-    parts.push(pair.neededFrom !== null
-        ? `Needed from ${formatLedgerDateLong(pair.neededFrom)}.`
-        : 'Only the latest rate is needed.');
-    return parts.join(' ');
-}
-
 /** One pair's stored rates, newest first, a page at a time (RATES-2). */
 function PairRates({ ledgerId, pair, onAdd }: {
     ledgerId: string;
@@ -434,17 +349,7 @@ function PairRates({ ledgerId, pair, onAdd }: {
     onAdd?: () => void;
 }) {
     const pendingProps = usePendingButtonProps();
-    const ratesQuery = useInfiniteQuery({
-        queryKey: ['fx-rates', ledgerId, pair.fromCurrency, pair.toCurrency, 'pages'],
-        queryFn: ({ pageParam }) =>
-            fetchFxRatePage(ledgerId, pair.fromCurrency, pair.toCurrency, {
-                before: pageParam ?? undefined,
-                limit: PAGE_SIZE,
-            }),
-        initialPageParam: null as string | null,
-        getNextPageParam: (last) => last.nextBefore,
-    });
-    const rates = useMemo(() => ratesQuery.data?.pages.flatMap((p) => p.rates) ?? [], [ratesQuery.data]);
+    const { ratesQuery, rates, hasMore, loadingMore, loadMore } = usePairRates(ledgerId, pair);
 
     return (
         <LedgerHubSection
@@ -507,14 +412,14 @@ function PairRates({ ledgerId, pair, onAdd }: {
                             ))}
                         </tbody>
                     </table>
-                    {ratesQuery.hasNextPage ? (
+                    {hasMore ? (
                         <div className="border-t border-border/60 px-4 py-2 text-center">
                             <button
                                 type="button"
-                                {...pendingProps(ratesQuery.isFetchingNextPage, () => void ratesQuery.fetchNextPage())}
+                                {...pendingProps(loadingMore, loadMore)}
                                 className="text-xs font-medium text-accent hover:underline disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                             >
-                                <PendingLabel pending={ratesQuery.isFetchingNextPage} label="Load more" pendingLabel="Loading…" />
+                                <PendingLabel pending={loadingMore} label="Load more" pendingLabel="Loading…" />
                             </button>
                         </div>
                     ) : null}
@@ -530,28 +435,6 @@ function PairRates({ ledgerId, pair, onAdd }: {
     );
 }
 
-/** A refused rate in plain words (ADR-0114 D9, D10). */
-function addRateRefusal(error: unknown, pair: FxPair, date: string): string {
-    const code = error instanceof ApiError ? error.code : undefined;
-    const day = date.length > 0 ? formatLedgerDateLong(date) : 'That day';
-    switch (code) {
-        case 'fx-rate-day-taken':
-            return `${day} already has a ${pair.fromCurrency} to ${pair.toCurrency} rate. A stored rate is never changed or replaced, so pick a day with no rate.`;
-        case 'fx-rate-date-in-future':
-            return `${day} has not begun yet in UTC, the server's day. A rate can be entered only for today or an earlier day.`;
-        case 'fx-rate-date-invalid':
-            return 'Enter the day the rate is for as a date.';
-        case 'fx-rate-invalid':
-            return `A rate is a positive number: how much one ${pair.fromCurrency} is worth in ${pair.toCurrency}. This one is zero, negative or too large to store.`;
-        case 'fx-pair-not-needed':
-            return `This ledger no longer converts ${pair.fromCurrency} into ${pair.toCurrency}, so it takes no rate for it. Close this and the list shows the pairs it needs.`;
-        case 'fx-rate-currency-invalid':
-            return 'A rate converts one 3-letter currency into a different one.';
-        default:
-            return errorMessage(error, 'Could not save the rate.');
-    }
-}
-
 /**
  * Type a rate for a day with none (RATES-3, RATES-4). The pair is fixed; the day must
  * have begun on the server (UTC) and hold no stored rate, which the dialog looks up as
@@ -563,53 +446,20 @@ function AddRateDialog({ ledgerId, pair, onClose }: {
     pair: FxPair;
     onClose: () => void;
 }) {
-    const queryClient = useQueryClient();
     const dateId = useId();
     const rateId = useId();
     const hintId = useId();
-    const [date, setDate] = useState('');
-    const [rateText, setRateText] = useState('');
-    const today = utcToday();
-    const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(date);
-
-    // What is stored on the day picked: the newest rate before the day after it.
-    const dayQuery = useQuery({
-        queryKey: ['fx-rates', ledgerId, pair.fromCurrency, pair.toCurrency, 'day', date],
-        queryFn: () => fetchFxRatePage(ledgerId, pair.fromCurrency, pair.toCurrency, {
-            before: shiftDateInputValue(date, 1),
-            limit: 1,
-        }),
-        enabled: dateValid,
-    });
-    const stored = dayQuery.data?.rates[0];
-    const taken = stored !== undefined && stored.date === date ? stored : null;
-    const inFuture = dateValid && date > today;
-
-    const addMutation = useMutation({
-        mutationFn: (entry: { date: string; rate: number }) => addFxRate(ledgerId, {
-            fromCurrency: pair.fromCurrency,
-            toCurrency: pair.toCurrency,
-            date: entry.date,
-            rate: entry.rate,
-        }),
-        onSuccess: () => {
-            // A new rate can turn a "no rate" figure into a number anywhere the
-            // ledger converts, and fills the pair's coverage.
-            invalidateConvertedReads(queryClient, ledgerId);
-            onClose();
-        },
-    });
-
-    const rate = Number(rateText);
-    const rateValid = rateText.trim().length > 0 && Number.isFinite(rate) && rate > 0;
-    const unavailable = !dateValid || !rateValid || taken !== null || inFuture;
+    const {
+        date, setDate, rateText, setRateText, today, taken, inFuture, hint, unavailable, addMutation,
+        submit, refusal,
+    } = useAddRate(ledgerId, pair, onClose);
 
     return (
         <Modal open onClose={onClose} titleId="add-rate-title" className="max-w-md">
             <form
                 onSubmit={(e) => {
                     e.preventDefault();
-                    if (!unavailable) addMutation.mutate({ date, rate });
+                    submit();
                 }}
             >
                 <header className="border-b border-border px-4 py-3">
@@ -637,19 +487,19 @@ function AddRateDialog({ ledgerId, pair, onClose }: {
                             // (ADR-0023 §L), so the hint keeps describing that day.
                             {...pendingTextProps<HTMLInputElement>(addMutation.isPending)}
                         />
-                        {taken !== null ? (
+                        {hint.kind === 'taken' && taken !== null ? (
                             <p id={hintId} role="alert" className="text-xs text-state-danger">
                                 {formatLedgerDateLong(date)} already has a rate:{' '}
                                 {formatFxRate(taken.rate, pair.fromCurrency, pair.toCurrency)}, from{' '}
                                 {taken.source === 'manual' ? 'an entry by hand' : 'Frankfurter'}. A stored
                                 rate is never changed or replaced, so pick a day with no rate.
                             </p>
-                        ) : inFuture ? (
+                        ) : hint.kind === 'future' ? (
                             <p id={hintId} role="alert" className="text-xs text-state-danger">
                                 {formatLedgerDateLong(date)} has not begun yet in UTC, the server&apos;s
                                 day. A rate can be entered only for today or an earlier day.
                             </p>
-                        ) : dateValid && dayQuery.isSuccess ? (
+                        ) : hint.kind === 'free' ? (
                             <p id={hintId} className="text-xs text-text-subtle">
                                 No rate is stored for {formatLedgerDateLong(date)}.
                             </p>
@@ -681,9 +531,9 @@ function AddRateDialog({ ledgerId, pair, onClose }: {
                         Saved as Manual. Once saved, a rate is never changed, and a later fetch
                         leaves this day alone, so check the figure first.
                     </p>
-                    {addMutation.isError ? (
+                    {refusal !== null ? (
                         <p role="alert" className="text-xs text-state-danger">
-                            {addRateRefusal(addMutation.error, pair, addMutation.variables?.date ?? date)}
+                            {refusal}
                         </p>
                     ) : null}
                 </div>

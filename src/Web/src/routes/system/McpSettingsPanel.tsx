@@ -1,14 +1,11 @@
 import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
 
-import { fetchMcpSetting, setMcpSetting } from '@/lib/api';
 import { errorMessage } from '@/lib/errorMessage';
 import { Button } from '@/components/ui/Button';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import { PendingScope } from '@/components/ui/pending';
 
-const MCP_SETTING_KEY = ['admin-mcp-setting'] as const;
+import { useMcpSetting } from './useMcpSetting';
 
 /**
  * Admin MCP toggle (ADR-0063 §D8). Enables/disables the MCP server (the AI
@@ -18,17 +15,8 @@ const MCP_SETTING_KEY = ['admin-mcp-setting'] as const;
  * Admin-only; the endpoint is the boundary, this panel is UX.
  */
 export function McpSettingsPanel() {
-    const queryClient = useQueryClient();
     const [copyState, setCopyState] = useState<'idle' | 'copied' | 'unsupported'>('idle');
-    const query = useQuery({ queryKey: MCP_SETTING_KEY, queryFn: fetchMcpSetting });
-    const mutation = useMutation({
-        mutationFn: (next: { enabled: boolean; writesEnabled: boolean }) =>
-            setMcpSetting(next.enabled, next.writesEnabled),
-        onSuccess: (saved) => queryClient.setQueryData(MCP_SETTING_KEY, saved),
-    });
-
-    const setting = query.data;
-    const pendingRestart = setting ? setting.enabled !== setting.active : false;
+    const { query, mutation, setting, pendingRestart, toggleMcp, toggleWrites } = useMcpSetting();
 
     return (
         <section className="space-y-3">
@@ -68,11 +56,7 @@ export function McpSettingsPanel() {
                                     ) : null}
                                 </div>
                                 <Button
-                                    onClick={() => mutation.mutate({
-                                        enabled: !setting.enabled,
-                                        // Disabling MCP also turns writes off (writes imply MCP on).
-                                        writesEnabled: setting.enabled ? false : setting.writesEnabled,
-                                    })}
+                                    onClick={toggleMcp}
                                     disabled={setting.configForced}
                                     pending={mutation.isPending}
                                 >
@@ -140,10 +124,7 @@ export function McpSettingsPanel() {
                                         </div>
                                         <Button
                                             variant={setting.writesEnabled ? 'secondary' : 'primary'}
-                                            onClick={() => mutation.mutate({
-                                                enabled: setting.enabled,
-                                                writesEnabled: !setting.writesEnabled,
-                                            })}
+                                            onClick={toggleWrites}
                                             disabled={setting.writesConfigForced}
                                             pending={mutation.isPending}
                                         >

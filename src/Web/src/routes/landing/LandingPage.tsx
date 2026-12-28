@@ -1,13 +1,11 @@
-import { useId, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useId } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { AlertTriangle, Building2, FileUp, FlaskConical, Plus } from 'lucide-react';
 
-import { createLedger, fetchVisibleLedgers } from '@/lib/api';
+import { fetchVisibleLedgers } from '@/lib/api';
 import type { LedgerSummary } from '@/lib/types';
 import { CURRENCIES } from '@/lib/currencies';
-import { errorMessage } from '@/lib/errorMessage';
 import { AttentionCount } from '@/components/AttentionDot';
 import { useLedgerAttention } from '@/lib/useLedgerAttention';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
@@ -28,6 +26,7 @@ import {
 
 import { DemoBuildRow } from './DemoBuildRow';
 import { demoExamplesMissingText, type DemoRow } from './demoBuild';
+import { useCreateLedger } from './useCreateLedger';
 import { useDemoBuild } from './useDemoBuild';
 
 const ROW_LINK = 'flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1';
@@ -53,7 +52,6 @@ const CHOICE = 'w-full rounded border border-border bg-surface px-4 py-3 text-le
  * stays put. ADR-0021 D.2.
  */
 export function LandingPage() {
-    const queryClient = useQueryClient();
     const navigate = useNavigate();
     const pendingProps = usePendingButtonProps();
     const ledgersQuery = useQuery({
@@ -65,28 +63,7 @@ export function LandingPage() {
     const nameId = useId();
     const currencyId = useId();
     const currencyHintId = useId();
-    const [creating, setCreating] = useState(false);
-    const [newName, setNewName] = useState('');
-    const [seedCategories, setSeedCategories] = useState(true);
-    // The reporting currency (ADR-0114 D7): USD unless changed, the account editor's
-    // default too.
-    const [currency, setCurrency] = useState('USD');
-
-    const createMutation = useMutation({
-        mutationFn: (vars: { name: string; seed: boolean; currency: string }) =>
-            createLedger(vars.name, vars.seed, vars.currency),
-        onSuccess: async (ledger) => {
-            await queryClient.invalidateQueries({ queryKey: ['ledgers'] });
-            setCreating(false);
-            setNewName('');
-            setSeedCategories(true);
-            setCurrency('USD');
-            navigate({ to: '/ledgers/$ledgerId', params: { ledgerId: ledger.id } });
-        },
-    });
-    const createError = createMutation.error
-        ? errorMessage(createMutation.error, 'Could not create the ledger.')
-        : null;
+    const create = useCreateLedger();
 
     // A Demo still adding its examples is listed once, as its preparing row.
     const listed = ledgersQuery.data?.filter((l) => l.id !== demo.hiddenLedgerId) ?? [];
@@ -134,7 +111,7 @@ export function LandingPage() {
                             <Button
                                 type="button"
                                 variant="secondary"
-                                onClick={() => setCreating(true)}
+                                onClick={() => create.open()}
                             >
                                 <Plus className="mr-1 size-icon-md" aria-hidden />
                                 New ledger
@@ -160,8 +137,8 @@ export function LandingPage() {
                                     role="alert"
                                     className="text-sm text-state-danger"
                                 >
-                                    Could not load your ledgers. Try refreshing
-                                    the page.
+                                    Could not load your ledgers. Try reloading
+                                    Coffer.
                                 </p>
                             </PanelBody>
                         </Panel>
@@ -174,7 +151,7 @@ export function LandingPage() {
                                     <div className="grid w-full max-w-xl grid-cols-2 gap-3">
                                         <button
                                             type="button"
-                                            onClick={() => setCreating(true)}
+                                            onClick={() => create.open()}
                                             className={CHOICE}
                                         >
                                             <span className="flex items-center gap-2 text-sm font-medium text-text">
@@ -213,20 +190,14 @@ export function LandingPage() {
             </MainPane>
 
             <Modal
-                open={creating}
-                onClose={() => setCreating(false)}
+                open={create.creating}
+                onClose={create.close}
                 titleId="create-ledger-title"
                 className="max-w-md"
             >
                 <form
                     className="flex flex-col gap-4 p-5"
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        const name = newName.trim();
-                        if (name.length > 0 && !createMutation.isPending) {
-                            createMutation.mutate({ name, seed: seedCategories, currency });
-                        }
-                    }}
+                    onSubmit={create.submit}
                 >
                     <h2 id="create-ledger-title" className="text-base font-semibold">
                         Create a ledger
@@ -237,9 +208,9 @@ export function LandingPage() {
                             id={nameId}
                             autoFocus
                             placeholder="e.g. Personal"
-                            value={newName}
-                            pending={createMutation.isPending}
-                            onChange={(e) => setNewName(e.target.value)}
+                            value={create.newName}
+                            pending={create.isPending}
+                            onChange={(e) => create.setNewName(e.target.value)}
                         />
                     </div>
                     <div className="space-y-1.5">
@@ -247,9 +218,9 @@ export function LandingPage() {
                         <select
                             id={currencyId}
                             aria-describedby={currencyHintId}
-                            value={currency}
-                            {...pendingChoiceProps<HTMLSelectElement>(createMutation.isPending, {
-                                onChange: (e) => setCurrency(e.target.value),
+                            value={create.currency}
+                            {...pendingChoiceProps<HTMLSelectElement>(create.isPending, {
+                                onChange: (e) => create.setCurrency(e.target.value),
                             })}
                             className="flex h-control-40px w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                         >
@@ -262,13 +233,13 @@ export function LandingPage() {
                     </div>
                     <Checkbox
                         label="Start with default categories"
-                        checked={seedCategories}
-                        pending={createMutation.isPending}
-                        onChange={(e) => setSeedCategories(e.target.checked)}
+                        checked={create.seedCategories}
+                        pending={create.isPending}
+                        onChange={(e) => create.setSeedCategories(e.target.checked)}
                     />
-                    {createError ? (
+                    {create.error ? (
                         <p role="alert" className="text-sm text-state-danger">
-                            {createError}
+                            {create.error}
                         </p>
                     ) : null}
                     <div className="flex justify-end gap-2">
@@ -276,15 +247,15 @@ export function LandingPage() {
                             type="button"
                             variant="secondary"
                             size="sm"
-                            onClick={() => setCreating(false)}
+                            onClick={() => create.close()}
                         >
                             Cancel
                         </Button>
                         <Button
                             type="submit"
                             size="sm"
-                            disabled={newName.trim().length === 0}
-                            pending={createMutation.isPending}
+                            disabled={create.submitDisabled}
+                            pending={create.isPending}
                             pendingLabel="Creating…"
                         >
                             Create

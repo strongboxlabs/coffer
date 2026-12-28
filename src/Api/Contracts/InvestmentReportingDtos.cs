@@ -558,6 +558,11 @@ public sealed record ReturnsResult(
 /// sibling, which is inside the perimeter, so an account trading a hundred times
 /// a day adds nothing here.
 /// </para>
+/// <para>
+/// It is a lower bound: a sub-period whose earnings reach its base is also cut at each
+/// earnings instant and valued there (ADR-0129 D3), and which ones those are is known only
+/// once valued.
+/// </para>
 /// </summary>
 public sealed record ReturnsCostEstimate(
     string Scope,

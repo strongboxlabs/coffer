@@ -469,6 +469,8 @@ public sealed class McpSavedReportToolsTests : DatabaseTest
         var firstLoan = await SaveAsync(ledger, ledger.UserId, "First loan", """{"kind":"loan-schedule"}""");
         var returns = await SaveAsync(ledger, ledger.UserId, "Both brokerages",
             $$"""{"kind":"returns","accountIds":["{{h.Brokerage.Id}}","{{h.Retirement.Id}}"],"showEachAccount":true}""");
+        var holdingsPerformance = await SaveAsync(ledger, ledger.UserId, "Holdings",
+            $$"""{"kind":"holdings-performance","bucket":"Quarter","accountIds":["{{h.Brokerage.Id}}","{{h.Retirement.Id}}"],"securityIds":["{{h.UsTotal}}"]}""");
 
         await using var factory = new ApiFactory(Db).WithoutDevAuth();
         using var client = await HoldingsReportSeed.ClientAsync(factory, ledger);
@@ -541,6 +543,38 @@ public sealed class McpSavedReportToolsTests : DatabaseTest
         Assert.Equal([h.Brokerage.Id, h.Retirement.Id], group.Returns.Series[0].AccountIds!);
         Assert.Equal("accounts", group.Returns.Summary!.Scope);
         Assert.Equal("Returns · Brokerage and Retirement Account · monthly · since inception", group.Subtitle);
+
+        var performance = await caller.RunAsync(id, holdingsPerformance);
+        Assert.Equal("holdings-performance", performance.Kind);
+        Assert.Equal(
+            Comparable(await EndpointAsync<HoldingsPerformanceResult>(client, id,
+                $"holdings-performance?interval=Quarter&accountIds={h.Brokerage.Id}&accountIds={h.Retirement.Id}&securityIds={h.UsTotal}")),
+            Comparable(Assert.IsType<HoldingsPerformanceResult>(performance.HoldingsPerformance)));
+        // The one security asked for, as a group's holding; no other kind's answer rides along.
+        Assert.Equal("accounts", performance.HoldingsPerformance!.Scope);
+        Assert.Equal(h.UsTotal, Assert.Single(performance.HoldingsPerformance.Holdings).SecurityId);
+        Assert.Null(performance.Returns);
+        Assert.Null(performance.Summary);
+        Assert.Equal(
+            "Holdings performance · Brokerage and Retirement Account · US Total Market Index · quarterly · since inception",
+            performance.Subtitle);
+
+        // ADR-0127: a saved showInactive=false hides an inactive security exactly as the endpoint
+        // does for the same key, and the card says so; the report saved without it still shows it.
+        await ledger.SetSecurityActiveAsync(h.UsTotal, isActive: false);
+        var hiding = await SaveAsync(ledger, ledger.UserId, "Holdings, active only",
+            $$"""{"kind":"holdings-performance","bucket":"Quarter","accountIds":["{{h.Brokerage.Id}}","{{h.Retirement.Id}}"],"securityIds":["{{h.UsTotal}}"],"showInactive":false}""");
+        var hidden = await caller.RunAsync(id, hiding);
+        Assert.Equal(
+            Comparable(await EndpointAsync<HoldingsPerformanceResult>(client, id,
+                $"holdings-performance?interval=Quarter&accountIds={h.Brokerage.Id}&accountIds={h.Retirement.Id}&securityIds={h.UsTotal}&showInactive=false")),
+            Comparable(Assert.IsType<HoldingsPerformanceResult>(hidden.HoldingsPerformance)));
+        Assert.Empty(hidden.HoldingsPerformance!.Holdings);
+        Assert.Equal(
+            "Holdings performance · Brokerage and Retirement Account · US Total Market Index · quarterly · since inception · inactive securities hidden",
+            hidden.Subtitle);
+        var shown = await caller.RunAsync(id, holdingsPerformance);
+        Assert.Equal(h.UsTotal, Assert.Single(shown.HoldingsPerformance!.Holdings).SecurityId);
     }
 
     /// <summary>
@@ -562,6 +596,8 @@ public sealed class McpSavedReportToolsTests : DatabaseTest
             $$"""{"kind":"gains","taxTreatments":["NotSet","Taxable"],"securityIds":["{{h.International}}"]}""");
         await SaveAsync(ledger, ledger.UserId, "D loan", $$"""{"kind":"loan-schedule","loanAccountId":"{{w.Loan}}"}""");
         await SaveAsync(ledger, ledger.UserId, "E balances", """{"kind":"balances","asOf":"2026-10-31"}""");
+        await SaveAsync(ledger, ledger.UserId, "F holdings",
+            $$"""{"kind":"holdings-performance","accountIds":["{{h.Retirement.Id}}"],"securityIds":["{{h.International}}"],"benchmark":"VT"}""");
 
         await using var caller = new SavedReportToolsCaller(Db, ledger.UserId);
         var listed = await caller.ListAsync(ledger.LedgerId);
@@ -574,6 +610,7 @@ public sealed class McpSavedReportToolsTests : DatabaseTest
                 ("gains", "Capital gains · taxable or unset accounts · International Index · by security · last 12 months"),
                 ("loan-schedule", "Loan schedule · Home Mortgage"),
                 ("balances", "Account balances · by type · as of 2026-10-31"),
+                ("holdings-performance", "Holdings performance · Retirement Account · International Index · monthly · since inception · vs VT"),
             ],
             listed.Select(r => (r.Kind, r.Subtitle!)));
     }

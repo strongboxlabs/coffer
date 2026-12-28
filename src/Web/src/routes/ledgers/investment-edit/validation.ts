@@ -3,9 +3,10 @@ import type {
     LedgerInvestmentAction,
     PatchInvestmentTransactionRequest,
 } from '@/lib/types';
-import { normalizeMemo, sameTagSet } from '@/lib/annotations/notes';
+import { normalizeMemo, sameTagSet, TAG_LIMIT } from '@/lib/annotations/notes';
 import { seedTaxDate, taxDateToRequest } from '@/lib/taxDate';
 import { fromNumber, placesOf } from '@/lib/decimal';
+import { postedDateIssue } from '../bank-edit/validation';
 import { ACTION_LAYOUTS, SHARES_SIGN_RULE, type FieldKey } from './actionLayout';
 
 /**
@@ -87,10 +88,12 @@ export type ValidationErrors = Partial<Record<ValidationKey, string>>;
  * Keys the validator emits errors for. Maps 1:1 to the field
  * components plus a few synthetic keys (`action`, `brokerageAccount`)
  * that don't have a dedicated field component but still need an
- * error surface (rendered in the form's header strip).
+ * error surface (rendered in the form's header strip). `postedAt` is the
+ * header's Date, which the form shows under its field.
  */
 export type ValidationKey =
     | 'action'
+    | 'postedAt'
     | 'brokerageAccount'
     | FieldKey
     | 'feeAmount'
@@ -99,8 +102,34 @@ export type ValidationKey =
     | 'transferAmount';
 
 /**
+ * The draft as its action shows it: every field the action's layout does not show is
+ * emptied. Switching the action keeps the other fields in the draft, so switching back
+ * restores them, but a value no field shows is neither judged nor sent: a fee typed on a
+ * Buy and then hidden by switching to Xfr would otherwise be refused by the server, with
+ * no field left to clear it from. Validation and the save both read this.
+ */
+export function shownFieldsOnly(draft: InvestmentTxnDraft): InvestmentTxnDraft {
+    if (!draft.action) return draft;
+    const shown = new Set<FieldKey>(ACTION_LAYOUTS[draft.action]);
+    return {
+        ...draft,
+        securityId: shown.has('security') ? draft.securityId : null,
+        shares: shown.has('shares') ? draft.shares : null,
+        sharesDerived: shown.has('shares') ? draft.sharesDerived : undefined,
+        price: shown.has('price') ? draft.price : null,
+        amount: shown.has('amount') ? draft.amount : null,
+        categoryAccountId: shown.has('category') ? draft.categoryAccountId : null,
+        transferAccountId: shown.has('transfer') ? draft.transferAccountId : null,
+        transferAmount: shown.has('transfer') ? draft.transferAmount : null,
+        feeAccountId: shown.has('fee') ? draft.feeAccountId : null,
+        feeAmount: shown.has('fee') ? draft.feeAmount : null,
+    };
+}
+
+/**
  * Pure validation function: given an action and a draft, return the
- * per-field error map. No React deps. The orchestrator calls this on
+ * per-field error map. Judges only the fields the action shows
+ * (`shownFieldsOnly`). No React deps. The orchestrator calls this on
  * every change and uses the result to:
  *   - decorate each field's error display
  *   - disable Save when any entry is non-null
@@ -108,13 +137,16 @@ export type ValidationKey =
  * Mirrors the server's action × field matrix from ADR-0029. Tests
  * exercise this directly without rendering.
  */
-export function validate(draft: InvestmentTxnDraft): ValidationErrors {
+export function validate(held: InvestmentTxnDraft): ValidationErrors {
+    const draft = shownFieldsOnly(held);
     const errors: ValidationErrors = {};
 
-    if (!draft.action) {
-        errors.action = 'Pick an action.';
-        return errors;
-    }
+    if (!draft.action) errors.action = 'Pick an action.';
+    // The date every request is stamped with: a blank one cannot be saved. Reported with
+    // the action, so a form missing both says both.
+    const dateIssue = postedDateIssue(draft.postedAt);
+    if (dateIssue !== null) errors.postedAt = dateIssue;
+    if (!draft.action) return errors;
     if (!draft.brokerageAccountId) {
         errors.brokerageAccount = 'Brokerage account is required.';
     }
@@ -152,6 +184,16 @@ export function exceedsSharePlaces(shares: number | null, allowed: number): bool
 export function sharePlacesRefusalTail(allowed: number): string {
     return ` allows ${allowed} decimal ${allowed === 1 ? 'place' : 'places'} in shares. `
         + "Change it on the security's page.";
+}
+
+/** The refusal as one sentence: the field draws the name as a link, the list of reasons as text. */
+export function sharePlacesSentence(securityName: string, allowed: number): string {
+    return `${securityName}${sharePlacesRefusalTail(allowed)}`;
+}
+
+/** The refusal of a tag set past the limit, under the Tags field and among the reasons Save is blocked. */
+export function tagLimitSentence(): string {
+    return `This tag set can't grow past ${TAG_LIMIT} tags.`;
 }
 
 function validateField(

@@ -7,6 +7,8 @@ import type { RateUnavailable } from '@/lib/types';
 import type { PortfolioFigures, PortfolioGroup, PortfolioResult, PortfolioRow } from '@/types/report';
 
 import { NoRate } from '../../home/Money';
+import { TouchFrame } from '../phone/PhoneDataTable';
+import { TOUCH_FIGURE, TOUCH_FIRST_CELL, TOUCH_FIRST_HEAD, TOUCH_ROW } from '../phone/touchTable';
 import { formatChangePercent, formatShare } from '../reportTableModel';
 import { holdingKey, priceMark, rowLabel } from './portfolioModel';
 
@@ -54,14 +56,19 @@ function share(f: PortfolioFigures, missing: readonly RateUnavailable[]): ReactN
  *
  * A price that is not the day's close is marked "last trade" or "at cost". A holding's
  * value opens its lots (ADR-0118 D4). Every figure is the server's.
+ *
+ * `touch` is the phone's drawing (ADR-0135 D2): 44px rows, the Security column held at the left, the
+ * table in a sideways scroller of its own (`PhoneDataTable`) and no hover hint. `scrollClassName` is
+ * the desktop's scroll box and is not used with it.
  */
-export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName }: {
+export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName, touch = false }: {
     result: PortfolioResult;
     label: string;
     /** The open holding's key (holdingKey). */
     drilled: string | null;
     onOpen: (group: PortfolioGroup, row: PortfolioRow) => void;
     scrollClassName?: string;
+    touch?: boolean;
 }) {
     const hintId = useId();
     const [hinted, setHinted] = useState<string | null>(null);
@@ -80,8 +87,8 @@ export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName
         // Shares and the price print as the Holdings view prints them; the price is in the
         // row's currency, the value's (value / shares).
         return (
-            <tr key={`${row.kind}:${key}`}>
-                <th scope="row" className={cn('whitespace-nowrap border-b border-border py-1 pr-2 text-left font-normal text-text', byAccount && 'pl-4')}>
+            <tr key={`${row.kind}:${key}`} className={touch ? TOUCH_ROW : undefined}>
+                <th scope="row" className={cn('whitespace-nowrap border-b border-border py-1 pr-2 text-left font-normal text-text', touch && TOUCH_FIRST_CELL, byAccount && 'pl-4')}>
                     {rowLabel(row, result.grouping)}
                 </th>
                 <td className={CELL}>{formatShares(row.quantity)}</td>
@@ -97,10 +104,10 @@ export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName
                     <td className={cn(CELL, 'relative p-0')}>
                         <button
                             type="button"
-                            aria-describedby={hinted === key ? hintId : undefined}
+                            aria-describedby={hinted === key && !touch ? hintId : undefined}
                             aria-current={open ? 'true' : undefined}
                             className={cn(
-                                'block w-full rounded-sm px-2 py-1 text-right',
+                                touch ? TOUCH_FIGURE : 'block w-full rounded-sm px-2 py-1 text-right',
                                 'hover:outline-2 hover:-outline-offset-2 hover:outline-accent',
                                 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                                 open && 'bg-accent-soft font-semibold text-accent-soft-text outline-2 -outline-offset-2 outline-accent',
@@ -113,7 +120,7 @@ export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName
                         >
                             {value}
                         </button>
-                        {hinted === key ? (
+                        {hinted === key && !touch ? (
                             <span
                                 id={hintId}
                                 role="tooltip"
@@ -133,11 +140,12 @@ export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName
     };
 
     return (
-        <div className={cn('relative', scrollClassName)}>
+        <TouchFrame touch={touch} label={label} watch={result.groups.length + result.groups.reduce((n, g) => n + g.rows.length, 0)}>
+        <div className={cn('relative', touch ? undefined : scrollClassName)}>
             <table aria-label={label} className="w-full border-collapse text-xs">
                 <thead>
-                    <tr>
-                        <th scope="col" className={cn(HEAD, 'w-full text-left')}>Security</th>
+                    <tr className={touch ? TOUCH_ROW : undefined}>
+                        <th scope="col" className={cn(HEAD, 'w-full text-left', touch && TOUCH_FIRST_HEAD)}>Security</th>
                         <th scope="col" className={HEAD}>Shares</th>
                         <th scope="col" className={HEAD}>Price</th>
                         <th scope="col" aria-sort="descending" className={cn(HEAD, 'text-text')}>
@@ -156,8 +164,8 @@ export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName
                     {result.groups.map((group) => (
                         <Fragment key={group.groupId ?? 'all'}>
                             {byAccount ? (
-                                <tr>
-                                    <th scope="row" className="whitespace-nowrap border-b border-border py-1 pr-2 text-left font-semibold text-text">
+                                <tr className={touch ? TOUCH_ROW : undefined}>
+                                    <th scope="row" className={cn('whitespace-nowrap border-b border-border py-1 pr-2 text-left font-semibold text-text', touch && TOUCH_FIRST_CELL)}>
                                         {group.groupName}
                                     </th>
                                     <td className={CELL} />
@@ -184,8 +192,8 @@ export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName
                             {group.rows.map((row) => holdingRow(group, row))}
                         </Fragment>
                     ))}
-                    <tr>
-                        <th scope="row" className="whitespace-nowrap border-t border-border-strong py-1 pr-2 text-left font-semibold text-text">Total</th>
+                    <tr className={touch ? TOUCH_ROW : undefined}>
+                        <th scope="row" className={cn('whitespace-nowrap border-t border-border-strong py-1 pr-2 text-left font-semibold text-text', touch && TOUCH_FIRST_CELL)}>Total</th>
                         <td className={TOTAL} />
                         <td className={TOTAL} />
                         <td className={TOTAL}>{money(result.total.value, result.currencyCode, resultMissing)}</td>
@@ -197,5 +205,6 @@ export function PortfolioTable({ result, label, drilled, onOpen, scrollClassName
                 </tbody>
             </table>
         </div>
+        </TouchFrame>
     );
 }

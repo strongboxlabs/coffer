@@ -16,6 +16,10 @@ export interface InvestmentEditContext {
     providerSecurityHint?: { providerKey: string; providerSecurityId: string };
     needsReview: boolean;
     inherited: InvestmentInheritedNotes;
+    /** The row is a feed row that landed bank-shape, its action still only the
+     *  classifier's hint (or none): saving it is what makes it an investment
+     *  transaction. False for a row whose legs already carry an action. */
+    fromFeed: boolean;
 }
 
 /**
@@ -121,6 +125,7 @@ export function investmentEditContext(
             providerSecurityHint,
             needsReview: canonical.needsReview,
             inherited,
+            fromFeed: true,
         };
     }
 
@@ -136,5 +141,6 @@ export function investmentEditContext(
         initialDraft: draft,
         needsReview: canonical.needsReview,
         inherited,
+        fromFeed: false,
     };
 }

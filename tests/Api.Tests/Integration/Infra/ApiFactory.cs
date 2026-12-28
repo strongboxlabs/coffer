@@ -292,9 +292,9 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
     /// must resolve the same key — but scoped PER PROCESS by pid.
     /// </summary>
     /// <remarks>
-    /// The pid matters: the suite is sharded across N parallel
-    /// <c>dotnet test</c> processes precisely because this class mutates
-    /// process-global env vars. A single shared filename would have those shards
+    /// The pid matters: the suite is spread across N parallel
+    /// <c>dotnet test</c> processes (shards, or queue workers) precisely because this class mutates
+    /// process-global env vars. A single shared filename would have those processes
     /// writing one file concurrently, so a reader could catch a half-written key —
     /// a rare, ugly flake. Per-pid files cost nothing and cannot race.
     /// </remarks>
@@ -351,7 +351,7 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
                 // (DbUp's journal would make an app-boot run a no-op), so skip
                 // migrations on boot. Crucially this ALSO disables the Program.cs
                 // bootstrap-restore block (gated on !Migrations:Skip, ADR-0061):
-                // test shards share this bin's data/restore-staging dir, so a
+                // test processes (shards or queue workers) share this bin's data/restore-staging dir, so a
                 // restore-endpoint test's staged .cofferbak must never trip a
                 // clean-restore during another test's host startup — which
                 // raced to a FileNotFound host crash (and, post-#326, would run
@@ -368,8 +368,8 @@ public sealed class ApiFactory : WebApplicationFactory<Program>
                 // DCR rate limit likewise lifted so the shared loopback partition
                 // can't trip across cases; a dedicated test sets its own low value.
                 ["Api:Mcp:DcrRateLimitPerMinute"] = "100000",
-                // Every test server boots as a server, and the shards share this machine's
-                // temp: a boot sweep would delete another shard's upload mid-request.
+                // Every test server boots as a server, and the test processes share this machine's
+                // temp: a boot sweep would delete another process's upload mid-request.
                 ["Api:Backup:SweepTempAtBoot"] = "false",
                 // Boot moves OAuth key files into the database and deletes them (FU-069);
                 // the content root is src/Api, where a developer's native run keeps its own.
@@ -526,7 +526,7 @@ internal sealed class FirstRequestTimer : IStartupFilter
 /// request and the seconds those first requests took (<see cref="FirstRequestTimer"/>), and how
 /// many factories were disposed and the seconds that took. Summed across the process and
 /// written as one line at the end of the run (<see cref="PostgresFixture.DisposeAsync"/>), which
-/// scripts/ci-dotnet-shards.sh prints for each shard.
+/// scripts/ci-dotnet-shards.sh prints for each shard or queue worker.
 /// </summary>
 /// <remarks>A measurement only: no test reads it, and recording never throws.</remarks>
 internal static class HostTimings

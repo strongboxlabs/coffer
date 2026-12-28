@@ -18,7 +18,7 @@ public sealed class DotnetTestsIgnoreWebManifestTests
     [
         "Coffer.slnx", "global.json", "Directory.Build.props", "Directory.Build.targets",
         "Directory.Packages.props", "scripts/ci-dotnet-shards.sh", "scripts/dotnet-shard-filters.sh",
-        "scripts/test-class-timings.sh",
+        "scripts/test-class-timings.sh", "scripts/dotnet-queue.sh", "scripts/dotnet-queue-reconcile.sh",
     ];
 
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)

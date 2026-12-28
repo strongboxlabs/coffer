@@ -12,8 +12,8 @@ import {
 import type { ReportSpec } from '@/types/report';
 
 import {
-    AS_OF_PRESETS, AS_OF_PRESET_LABELS, asOfLabel, isAsOfDay, isFixedAsOf, resolveAsOf,
-} from './asOf';
+    AS_OF_HINT, asOfButtonText, asOfDayUsable, asOfPatch, asOfPresetRows, initialAsOfDay,
+} from './asOfModel';
 
 /**
  * The As of control of Account balances, Portfolio and Asset allocation (ADR-0118
@@ -60,10 +60,10 @@ export function AsOfPicker({
     useReturnFocusOnClose(open, toggleRef);
 
     const choose = (asOf: string) => {
-        onChange({ asOf });
+        onChange(asOfPatch(asOf));
         setOpen(false);
     };
-    const label = asOfLabel(spec.asOf);
+    const label = asOfButtonText(spec);
 
     return (
         <div
@@ -106,12 +106,10 @@ function AsOfList({ id, spec, today, choose }: {
     today: string;
     choose: (asOf: string) => void;
 }) {
-    const fixed = isFixedAsOf(spec.asOf);
-    const current = spec.asOf ?? 'Today';
     // The field opens on the day the report holds when it holds one.
-    const [day, setDay] = useState(fixed ? current : '');
+    const [day, setDay] = useState(() => initialAsOfDay(spec));
     // A whole day on the calendar, no later than today: what the server takes.
-    const usable = isAsOfDay(day) && day <= today;
+    const usable = asOfDayUsable(day, today);
     const apply = () => { if (usable) choose(day); };
 
     return (
@@ -122,28 +120,25 @@ function AsOfList({ id, spec, today, choose }: {
             className="absolute top-full left-0 z-50 mt-1 w-fixed-288px overflow-hidden rounded border border-border-strong bg-surface shadow-lg"
         >
             <ul className="py-1">
-                {AS_OF_PRESETS.map((preset) => {
-                    const on = !fixed && current === preset;
-                    return (
-                        <li key={preset}>
-                            <button
-                                type="button"
-                                aria-current={on ? 'true' : undefined}
-                                onClick={() => choose(preset)}
-                                className={cn(
-                                    'flex w-full items-center justify-between gap-2 px-2.5 py-1 text-left text-xs hover:bg-surface-hover',
-                                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
-                                    on ? 'bg-accent-soft text-accent-soft-text' : 'text-text',
-                                )}
-                            >
-                                {AS_OF_PRESET_LABELS[preset]}
-                                <span className={cn('font-mono tabular-nums', on ? null : 'text-text-subtle')}>
-                                    {resolveAsOf(preset, today)}
-                                </span>
-                            </button>
-                        </li>
-                    );
-                })}
+                {asOfPresetRows(spec, today).map(({ preset, label, day: presetDay, active: on }) => (
+                    <li key={preset}>
+                        <button
+                            type="button"
+                            aria-current={on ? 'true' : undefined}
+                            onClick={() => choose(preset)}
+                            className={cn(
+                                'flex w-full items-center justify-between gap-2 px-2.5 py-1 text-left text-xs hover:bg-surface-hover',
+                                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+                                on ? 'bg-accent-soft text-accent-soft-text' : 'text-text',
+                            )}
+                        >
+                            {label}
+                            <span className={cn('font-mono tabular-nums', on ? null : 'text-text-subtle')}>
+                                {presetDay}
+                            </span>
+                        </button>
+                    </li>
+                ))}
             </ul>
             <div className="border-t border-border px-2.5 pt-1.5 pb-2">
                 <label htmlFor={`${id}-date`} className="mb-1.5 block text-xs text-text">On a date…</label>
@@ -166,7 +161,7 @@ function AsOfList({ id, spec, today, choose }: {
                 </div>
             </div>
             <p className="border-t border-border px-2.5 pt-1.5 pb-2 text-[0.6875rem] leading-[1.4] text-text-muted">
-                A preset moves with the calendar when the report is saved. A date stays fixed.
+                {AS_OF_HINT}
             </p>
         </div>
     );

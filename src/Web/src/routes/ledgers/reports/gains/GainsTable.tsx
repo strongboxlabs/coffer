@@ -6,6 +6,8 @@ import type { RateUnavailable } from '@/lib/types';
 import type { GainsResult, ReportGrouping } from '@/types/report';
 
 import { NoRate } from '../../home/Money';
+import { TouchFrame } from '../phone/PhoneDataTable';
+import { TOUCH_FIGURE, TOUCH_FIRST_CELL, TOUCH_FIRST_HEAD, TOUCH_ROW } from '../phone/touchTable';
 import {
     GAINS_COLUMN_LABELS, GAINS_COLUMNS, gainsGroupHeader, gainsTableRows, isGainColumn, sameGainsFigure,
     type GainsColumn, type GainsFigureTarget, type GainsTableRow,
@@ -16,8 +18,15 @@ const HEAD = 'sticky top-0 z-10 whitespace-nowrap border-b border-border bg-surf
 const CELL = 'whitespace-nowrap border-b border-border px-2 py-1 text-right font-mono tabular-nums text-text';
 const TOTAL = 'whitespace-nowrap border-t border-border-strong px-2 py-1 text-right font-mono tabular-nums text-text';
 
+/**
+ * The touch variant's first column, header, period rows, group rows and Total alike: a width of its own, since left
+ * to the figures' columns the held column shrinks to its widest word and a period label ("2026-Q1") breaks
+ * at its hyphen. The same width the other report tables hold their first column at.
+ */
+const TOUCH_FIRST_COLUMN = 'min-w-fixed-128px max-w-fixed-176px';
+
 /** What a figure opens, said beside it while pointed at or focused. */
-const SALES_HINT = 'Click for sales';
+export const SALES_HINT = 'Click for sales';
 
 /**
  * The Capital gains report's table (ADR-0118 D8): a row per group with its proceeds, cost,
@@ -31,8 +40,12 @@ const SALES_HINT = 'Click for sales';
  * block's period (or the whole range), a period's row every sale in that period, the
  * Total every sale. A period with no sales opens nothing. One tab stop for the
  * figures: the arrow keys move between them, Home and End along a row, Enter opens.
+ *
+ * `touch` is the phone's drawing (ADR-0135 D2): 44px rows, the first column held at the left at a width of its own, the table
+ * in a sideways scroller of its own (`PhoneDataTable`) and no hover hint. `scrollClassName` is the
+ * desktop's scroll box and is not used with it.
  */
-export function GainsTable({ result, grouping, label, drilled, onOpen, scrollClassName }: {
+export function GainsTable({ result, grouping, label, drilled, onOpen, scrollClassName, touch = false }: {
     result: GainsResult;
     grouping: ReportGrouping;
     label: string;
@@ -40,6 +53,7 @@ export function GainsTable({ result, grouping, label, drilled, onOpen, scrollCla
     /** Opens a figure's sales. Absent, the figures are plain text (a tile). */
     onOpen?: (target: GainsFigureTarget) => void;
     scrollClassName?: string;
+    touch?: boolean;
 }) {
     const rows = gainsTableRows(result);
     const resultMissing = result.rateUnavailable ?? [];
@@ -109,16 +123,18 @@ export function GainsTable({ result, grouping, label, drilled, onOpen, scrollCla
         const id = `${ri}:${ci}`;
         const isStop = tabStop !== null && tabStop.ri === ri && tabStop.ci === ci;
         const open = sameGainsFigure(drilled, t);
+        // Under a finger there is no hover to say what a figure opens, so a touch table draws no hint.
+        const hint = !touch && hinted === id;
         return (
             <td key={column} className={cn(base, 'relative p-0')}>
                 <button
                     type="button"
                     data-figure={id}
                     tabIndex={isStop ? 0 : -1}
-                    aria-describedby={hinted === id ? hintId : undefined}
+                    aria-describedby={hint ? hintId : undefined}
                     aria-current={open ? 'true' : undefined}
                     className={cn(
-                        'block w-full rounded-sm px-2 py-1 text-right',
+                        touch ? TOUCH_FIGURE : 'block w-full rounded-sm px-2 py-1 text-right',
                         'hover:outline-2 hover:-outline-offset-2 hover:outline-accent',
                         'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                         open && 'bg-accent-soft font-semibold text-accent-soft-text outline-2 -outline-offset-2 outline-accent',
@@ -132,7 +148,7 @@ export function GainsTable({ result, grouping, label, drilled, onOpen, scrollCla
                 >
                     {content}
                 </button>
-                {hinted === id ? (
+                {hint ? (
                     <span
                         id={hintId}
                         role="tooltip"
@@ -147,11 +163,12 @@ export function GainsTable({ result, grouping, label, drilled, onOpen, scrollCla
 
     const bucketed = result.periodTotals.length > 0;
     return (
-        <div className={cn('relative', scrollClassName)}>
+        <TouchFrame touch={touch} label={label} watch={rows.length}>
+        <div className={cn('relative', touch ? undefined : scrollClassName)}>
             <table ref={tableRef} aria-label={label} className="w-full border-collapse text-xs">
                 <thead>
-                    <tr>
-                        <th scope="col" className={cn(HEAD, 'w-full text-left')}>{gainsGroupHeader(grouping)}</th>
+                    <tr className={touch ? TOUCH_ROW : undefined}>
+                        <th scope="col" className={cn(HEAD, 'w-full text-left', touch && cn(TOUCH_FIRST_HEAD, TOUCH_FIRST_COLUMN))}>{gainsGroupHeader(grouping)}</th>
                         {GAINS_COLUMNS.map((c) => <th key={c} scope="col" className={HEAD}>{GAINS_COLUMN_LABELS[c]}</th>)}
                     </tr>
                 </thead>
@@ -161,13 +178,14 @@ export function GainsTable({ result, grouping, label, drilled, onOpen, scrollCla
                         const period = row.kind === 'period';
                         const base = total ? TOTAL : cn(CELL, period && 'font-semibold');
                         return (
-                            <tr key={row.key}>
+                            <tr key={row.key} className={touch ? TOUCH_ROW : undefined}>
                                 <th
                                     scope="row"
                                     className={cn(
                                         'py-1 pr-2 text-left text-text',
                                         total ? 'border-t border-border-strong font-semibold' : 'border-b border-border',
                                         period ? 'font-semibold' : !total && 'font-normal',
+                                        touch && cn(TOUCH_FIRST_CELL, TOUCH_FIRST_COLUMN),
                                         bucketed && row.kind === 'group' && 'pl-4',
                                     )}
                                 >
@@ -180,5 +198,6 @@ export function GainsTable({ result, grouping, label, drilled, onOpen, scrollCla
                 </tbody>
             </table>
         </div>
+        </TouchFrame>
     );
 }

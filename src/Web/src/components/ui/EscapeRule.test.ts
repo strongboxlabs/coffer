@@ -80,6 +80,11 @@ const ROLES: ReadonlyMap<string, { role: Role; checks: number; reason: string }>
         checks: 1,
         reason: 'The register filter\'s tag autocomplete: closes its suggestions while they show.',
     }],
+    ['routes/ledgers/register/investment/phone/editor/PhonePayeeField.tsx', {
+        role: 'list',
+        checks: 1,
+        reason: 'The phone editor\'s payee suggestions: the first Escape puts the list away and the sheet stays.',
+    }],
     ['components/ui/ContextMenu.tsx', {
         role: 'both',
         checks: 1,
@@ -116,7 +121,7 @@ const ROLES: ReadonlyMap<string, { role: Role; checks: number; reason: string }>
         checks: 1,
         reason: 'The home screen\'s edit-mode Escape, which ends the layout edit around the settings panels.',
     }],
-    ['routes/ledgers/home/WidgetPanel.tsx', {
+    ['routes/ledgers/home/SettingsPanel.tsx', {
         role: 'consumer',
         checks: 1,
         reason: 'A widget settings panel\'s Cancel, around the pickers some settings use.',

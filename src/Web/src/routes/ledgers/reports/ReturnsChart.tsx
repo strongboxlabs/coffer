@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useState, type MouseEvent, type ReactNode } from 'react';
 
 import { AxisLabels, ChartFrame, ValueAxis, VIEWBOX, ZeroRule } from '@/components/chart/ChartFrame';
 import { Line, pointsAttr, type Point } from '@/components/chart/Series';
@@ -7,7 +7,8 @@ import { cn } from '@/lib/cn';
 import { formatCurrency } from '@/lib/money';
 import type { ReturnsBenchmark, ReturnsSeries, ReturnsShow } from '@/types/report';
 
-import { CHART_HUES, type ChartHue } from './chartSeries';
+import { nearestEligible, TouchSelectLayer } from './chartTouchSelect';
+import { BENCHMARK_COLOURS, hueColours, LEDGER_COLOURS, runsOf, type Colours } from './lineColours';
 import { axisMoneyFor, LegendChip, LegendEntry } from './ReportChart';
 import {
     axisLabelsFor, benchmarkAnchor, benchmarkLabel, drawableBenchmark, formatIndex, isCombined, seriesName, valueOf,
@@ -56,49 +57,8 @@ import {
 
 const { width: VB_W, height: VB_H } = VIEWBOX;
 
-/**
- * Written out, because Tailwind reads class names off the source text and
- * could not see one assembled from a hue at run time.
- */
-const STROKE: Readonly<Record<ChartHue, string>> = {
-    groc: 'stroke-cat-groc-chart', din: 'stroke-cat-din-chart', house: 'stroke-cat-house-chart',
-    util: 'stroke-cat-util-chart', sub: 'stroke-cat-sub-chart', tran: 'stroke-cat-tran-chart',
-    sal: 'stroke-cat-sal-chart', phone: 'stroke-cat-phone-chart', rec: 'stroke-cat-rec-chart',
-};
-const FILL: Readonly<Record<ChartHue, string>> = {
-    groc: 'fill-cat-groc-chart', din: 'fill-cat-din-chart', house: 'fill-cat-house-chart',
-    util: 'fill-cat-util-chart', sub: 'fill-cat-sub-chart', tran: 'fill-cat-tran-chart',
-    sal: 'fill-cat-sal-chart', phone: 'fill-cat-phone-chart', rec: 'fill-cat-rec-chart',
-};
-const BG: Readonly<Record<ChartHue, string>> = {
-    groc: 'bg-cat-groc-chart', din: 'bg-cat-din-chart', house: 'bg-cat-house-chart',
-    util: 'bg-cat-util-chart', sub: 'bg-cat-sub-chart', tran: 'bg-cat-tran-chart',
-    sal: 'bg-cat-sal-chart', phone: 'bg-cat-phone-chart', rec: 'bg-cat-rec-chart',
-};
-const BORDER: Readonly<Record<ChartHue, string>> = {
-    groc: 'border-cat-groc-chart', din: 'border-cat-din-chart', house: 'border-cat-house-chart',
-    util: 'border-cat-util-chart', sub: 'border-cat-sub-chart', tran: 'border-cat-tran-chart',
-    sal: 'border-cat-sal-chart', phone: 'border-cat-phone-chart', rec: 'border-cat-rec-chart',
-};
-
-interface Colours { stroke: string; fill: string; bg: string; border: string }
-
-const LEDGER_COLOURS: Colours = {
-    stroke: 'stroke-accent', fill: 'fill-accent', bg: 'bg-accent', border: 'border-accent',
-};
-
-/**
- * The benchmark's slate: the one neutral no series takes (chartSeries.ts keeps it
- * out of the nine hues), in the -text shade, which holds its contrast as a line.
- */
-const BENCHMARK_COLOURS: Colours = {
-    stroke: 'stroke-cat-xfer-text', fill: 'fill-cat-xfer-text', bg: 'bg-cat-xfer-text', border: 'border-cat-xfer-text',
-};
-
 function coloursFor(s: ReturnsSeries, accountRank: number): Colours {
-    if (isCombined(s)) return LEDGER_COLOURS;
-    const hue = CHART_HUES[accountRank % CHART_HUES.length]!;
-    return { stroke: STROKE[hue], fill: FILL[hue], bg: BG[hue], border: BORDER[hue] };
+    return isCombined(s) ? LEDGER_COLOURS : hueColours(accountRank);
 }
 
 interface Drawn {
@@ -112,22 +72,6 @@ interface Drawn {
     colours: Colours;
     /** Per period; null breaks the line. */
     values: (number | null)[];
-}
-
-/** The unbroken runs of a series, as index ranges, and the gaps between them. */
-function runsOf(values: readonly (number | null)[]): { start: number; end: number }[] {
-    const runs: { start: number; end: number }[] = [];
-    let start = -1;
-    values.forEach((v, i) => {
-        if (v === null) {
-            if (start >= 0) runs.push({ start, end: i - 1 });
-            start = -1;
-        } else if (start < 0) {
-            start = i;
-        }
-    });
-    if (start >= 0) runs.push({ start, end: values.length - 1 });
-    return runs;
 }
 
 /** The accessible name: what the picture shows, not what it is. */
@@ -157,7 +101,7 @@ function finding(drawn: readonly Drawn[], show: ReturnsShow, periods: number, in
 }
 
 export function ReturnsChart({
-    series, show, interval, benchmark = null, fit = false,
+    series, show, interval, benchmark = null, fit = false, selectedKey = null, onSelect, afterPlot,
 }: {
     series: readonly ReturnsSeries[];
     show: ReturnsShow;
@@ -166,6 +110,20 @@ export function ReturnsChart({
     benchmark?: ReturnsBenchmark | null;
     /** Fill a box of fixed height (a home tile) rather than the chart's own height. */
     fit?: boolean;
+    /**
+     * The period end a tap selected, as its `periodEnd` text (ADR-0135): a rule through it and a dot on
+     * each line that has a value there. The chart draws the selection and says nothing of it.
+     */
+    selectedKey?: string | null;
+    /**
+     * A tap or a click anywhere on the plot selects the period end nearest it that some line has
+     * a value at (the one the hover probe would have lit), or clears the selection when it is the one
+     * already selected. Given, the chart draws no hover probe: under a finger it would only ever be the
+     * leftover of a tap, and a mouse selects by click. Absent, the chart is the desktop's.
+     */
+    onSelect?: (key: string | null) => void;
+    /** Phone: what is drawn between the plot with its axis labels and the legend (the selection line, ADR-0135). */
+    afterPlot?: ReactNode;
 }) {
     // The line under the pointer, from the plot or the legend, or the one whose
     // legend entry has focus; the rest dim, so a colour another line shares stops
@@ -298,7 +256,7 @@ export function ReturnsChart({
         setProbe(null);
     };
 
-    const dot = (key: string, i: number, v: number, d: Drawn, kind: 'gap-edge' | 'late-start' | 'end' | 'probe') => (
+    const dot = (key: string, i: number, v: number, d: Drawn, kind: 'gap-edge' | 'late-start' | 'end' | 'probe' | 'selected') => (
         <span
             key={key}
             aria-hidden
@@ -309,7 +267,7 @@ export function ReturnsChart({
                 d.colours.border,
                 // An open marker: an 8px dot with a 2px ring in the line's colour on the surface.
                 kind === 'end' ? cn('size-fixed-6px border', d.colours.bg)
-                    : kind === 'probe' ? cn('size-icon-2xs border-2', d.colours.bg)
+                    : kind === 'probe' || kind === 'selected' ? cn('size-icon-2xs border-2', d.colours.bg)
                         : 'size-icon-2xs border-2 bg-surface',
                 dim(d) && 'opacity-25',
             )}
@@ -317,11 +275,25 @@ export function ReturnsChart({
         />
     );
 
+    // A tap's period end: the nearest one any line has a value at; the one already selected clears.
+    const selectedAt = selectedKey === null ? -1 : periodEnds.indexOf(selectedKey);
+    const tap = (at: number) => {
+        const i = nearestEligible(at, n, columns.center, (k) => drawn.some((d) => d.values[k] != null));
+        if (i === null) return;
+        onSelect!(periodEnds[i] === selectedKey ? null : periodEnds[i]!);
+    };
+
+    // The lines, wrapped in the tap layer only where taps select; else as the desktop draws them.
+    const withTouchSelect = (marks: ReactNode) => (
+        onSelect ? <TouchSelectLayer onTap={tap}>{marks}</TouchSelectLayer> : marks
+    );
+
     const probed = probe ? drawn.find((d) => d.key === probe.key) : undefined;
     const probedValue = probed && probe ? probed.values[probe.i] : null;
 
     return (
-        <figure className={cn('m-0 flex min-h-0 flex-col', fit && 'h-full')}>
+        // Where taps select, the plot, the selection line and the key are one bordered card.
+        <figure className={cn('m-0 flex min-h-0 flex-col', fit && 'h-full', onSelect && 'rounded border border-border bg-surface p-3')}>
             {/* Leaving the plot lets go of any line, whatever a band heard. */}
             <div className={cn('relative', fit ? 'min-h-fixed-64px flex-1' : 'h-fixed-384px')} onMouseLeave={leave}>
                 <ChartFrame
@@ -372,9 +344,22 @@ export function ReturnsChart({
                                     </span>
                                 </>
                             ) : null}
+                            {selectedAt >= 0 ? (
+                                <>
+                                    <span
+                                        aria-hidden
+                                        data-selected-rule={periodEnds[selectedAt]}
+                                        className="pointer-events-none absolute inset-y-0 border-l border-text-muted"
+                                        style={{ left: `${xPct(selectedAt)}%` }}
+                                    />
+                                    {drawn.flatMap((d) => (d.values[selectedAt] == null ? []
+                                        : [dot(`${d.key}:selected`, selectedAt, d.values[selectedAt]!, d, 'selected')]))}
+                                </>
+                            ) : null}
                         </>
                     }
                 >
+                    {withTouchSelect(<>
                     {paintOrder.flatMap((d) => runsOf(d.values).map((r) => {
                         const points = pointsOf(d, r);
                         return (
@@ -389,12 +374,14 @@ export function ReturnsChart({
                                     strokeWidth={10}
                                     vectorEffect="non-scaling-stroke"
                                     pointerEvents="stroke"
-                                    onMouseEnter={() => setLit(d.key)}
-                                    onMouseMove={(e) => {
-                                        const i = nearest(d, e);
-                                        setProbe(i === null ? null : { key: d.key, i });
-                                    }}
-                                    onMouseLeave={leave}
+                                    {...(onSelect ? {} : {
+                                        onMouseEnter: () => setLit(d.key),
+                                        onMouseMove: (e: MouseEvent<SVGElement>) => {
+                                            const i = nearest(d, e);
+                                            setProbe(i === null ? null : { key: d.key, i });
+                                        },
+                                        onMouseLeave: leave,
+                                    })}
                                 />
                             </g>
                         );
@@ -404,13 +391,22 @@ export function ReturnsChart({
                             {runsOf(litLine.values).map((r) => strokeOf(litLine, pointsOf(litLine, r), `lit:${r.start}`))}
                         </g>
                     ) : null}
+                    </>)}
                 </ChartFrame>
             </div>
             <AxisLabels labels={labels} gutter />
+            {afterPlot}
             <figcaption
                 data-returns-legend
                 className={cn(
-                    'mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] leading-[1rem] text-text-muted',
+                    'mt-2 flex text-text-muted',
+                    // A touch chart's key is a column of whole-width rows (swatch and name at the left,
+                    // the figure at the right), as every other report's touch key is; the desktop's runs
+                    // its entries along a wrapping line. A key row is read, not pressed, so it is as tall as
+                    // its text needs and no taller (36px).
+                    onSelect
+                        ? 'flex-col text-[0.8125rem] leading-[1rem]'
+                        : 'flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] leading-[1rem]',
                     // In a tile the legend gives way to the plot's floor and scrolls, rather
                     // than running out of the tile's fixed height.
                     fit && 'min-h-0 shrink overflow-y-auto',
@@ -424,12 +420,24 @@ export function ReturnsChart({
                             key={d.key}
                             dim={dim(d)}
                             onLit={(on) => setLit(on ? d.key : null)}
+                            className={onSelect
+                                ? 'min-h-control-36px w-full flex-nowrap justify-between gap-x-3 border-b border-border last:border-b-0'
+                                : undefined}
                         >
                             <span className="inline-flex min-w-0 max-w-full items-center gap-1" data-swatch={d.kind}>
                                 <LegendChip fill={d.colours.fill} />
-                                <span className="min-w-0 truncate" title={name}>{name}</span>
+                                <span
+                                    className={cn('min-w-0', onSelect ? 'break-words' : 'truncate', onSelect && d.kind === 'ledger' && 'font-semibold text-text')}
+                                    title={name}
+                                >
+                                    {name}
+                                </span>
                             </span>
-                            <span className="font-mono tabular-nums text-text-subtle" data-legend-value>
+                            {/* On a touch key the combined line's row, the first, is the one in bold. */}
+                            <span
+                                className={cn('font-mono tabular-nums', onSelect && d.kind === 'ledger' ? 'font-semibold text-text' : 'text-text-subtle')}
+                                data-legend-value
+                            >
                                 {valueText(d, end.v)}
                             </span>
                         </LegendEntry>

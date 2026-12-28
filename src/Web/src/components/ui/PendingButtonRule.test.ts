@@ -105,7 +105,7 @@ const FIELDS: ReadonlyMap<string, string> = new Map([
     ['DateField', 'A date input with its keyboard shortcuts.'],
     ['AccountCategoryPicker', 'The account and category picker, a field with its list.'],
     ['RetentionInput', 'A number field for how long backups are kept.'],
-    ['SettingRow', 'A checkbox row in the upgrade settings.'],
+    ['UpgradeSettingRow', 'A checkbox row in the upgrade settings.'],
     ['RegisterLeadHeaderCells', 'The register header\'s select-all checkbox.'],
     ['SecurityField', 'The investment editor\'s security search.'],
     ['SharesField', 'The investment editor\'s shares input.'],
@@ -235,6 +235,26 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 3,
         reason: 'Remove is unavailable for the last passkey with no recovery codes; Add and Generate until a name is typed.',
     }],
+    ['routes/account/phone/AddPasskeySheet.tsx', {
+        count: 1,
+        reason: 'Add is unavailable until a nickname is typed; a request in flight is its pending.',
+    }],
+    ['routes/account/phone/ConnectedAppsPhone.tsx', {
+        count: 1,
+        reason: 'Generate is unavailable until a name is typed; a request in flight is its pending.',
+    }],
+    ['routes/account/phone/PasskeysPhone.tsx', {
+        count: 1,
+        reason: 'Remove is unavailable for the last passkey with no recovery codes, with the reason printed under it.',
+    }],
+    ['routes/account/phone/RecoveryCodesPhone.tsx', {
+        count: 1,
+        reason: 'Continue is unavailable until the reader has said the codes are saved.',
+    }],
+    ['routes/account/phone/RenameConnectionSheet.tsx', {
+        count: 1,
+        reason: 'Save needs a name typed, except for an app, whose blank name clears it.',
+    }],
     ['routes/imports/ImportLedgerPage.tsx', {
         count: 2,
         reason: 'Analyze needs a file chosen, and Create ledger a name typed.',
@@ -255,6 +275,22 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'The toolbar is unavailable when the accounts failed to load; while they load it is pending.',
     }],
+    ['routes/ledgers/accounts/phone/AccountLoanTermsFields.tsx', {
+        count: 1,
+        reason: 'Set up scheduled payment is unavailable until the Pays from account and the first payment date are given; a request in flight is its pending (setupReminderPending).',
+    }],
+    ['routes/ledgers/accounts/phone/AccountsPhone.tsx', {
+        count: 2,
+        reason: 'The search strip and the floating New account pill are unavailable while the accounts read has failed (`disabled={failed}`); while it is still loading they are pending, never disabled.',
+    }],
+    ['routes/ledgers/structure/phone/PhoneGroupHeading.tsx', {
+        count: 1,
+        reason: 'A group\'s fold toggle is unavailable while a search holds the group open (the caller\'s disclosure.disabled); it writes nothing, so there is no request in flight.',
+    }],
+    ['routes/ledgers/structure/phone/StructurePill.tsx', {
+        count: 1,
+        reason: 'Hands on the disabled its leaf sets for an unavailable New (the list failed to read); a request in flight is the pill\'s own pending prop.',
+    }],
     ['routes/ledgers/bank-edit/fields/PostingRowEditor.tsx', {
         count: 3,
         reason: 'The leg menu\'s Move up and Move down at the ends of the list, and Remove on the last leg it cannot lose.',
@@ -263,9 +299,23 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'This month is unavailable when this month is already shown.',
     }],
+    ['routes/ledgers/budget/phone/BudgetPhone.tsx', {
+        count: 1,
+        reason: 'This month on the month control, unavailable while the month shown is already the current one.',
+    }],
+    ['routes/ledgers/budget/phone/TargetEditor.tsx', {
+        count: 1,
+        reason: 'Save target while the figure typed is not a new valid one (empty, equal to the stored target, negative or not a number); '
+            + 'a write in flight is `pending` on the same button, not this disabled.',
+    }],
     ['routes/ledgers/components/AddSecurityDialog.tsx', {
         count: 1,
         reason: 'Save is unavailable until the security form is valid.',
+    }],
+    ['routes/ledgers/components/SecurityForm.tsx', {
+        count: 2,
+        reason: 'The two checkbox rows the form hands to its row helper: a quote option that needs a quote symbol typed first, '
+            + 'and one that needs the security to have a symbol; the form holds no request.',
     }],
     ['routes/ledgers/home/HomePage.tsx', {
         count: 4,
@@ -278,10 +328,28 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 2,
         reason: 'Move up on the first widget of a column and Move down on the last.',
     }],
+    ['routes/ledgers/home/phone/PhoneChoiceSheet.tsx', {
+        count: 0,
+        marks: 1,
+        reason: 'A choice-sheet option the caller marks as unavailable (a compare option this period cannot take), drawn refused with its reason under it; '
+            + 'no caller marks one for a request in flight.',
+    }],
+    ['routes/ledgers/home/phone/PhoneWidgetPanel.tsx', {
+        count: 3,
+        reason: 'A widget\'s actions-sheet items (Settings…, Hide, Move to other column) after the stored layout failed to load; '
+            + 'no widget is drawn while it loads.',
+    }],
     ['routes/ledgers/home/WidgetPanel.tsx', {
-        count: 5,
-        reason: 'A widget\'s menu items after the stored layout failed to load (no widget is drawn while it loads), '
-            + 'and Save while a setting is incomplete.',
+        count: 4,
+        reason: 'A widget\'s menu items after the stored layout failed to load (no widget is drawn while it loads).',
+    }],
+    ['routes/ledgers/home/SettingsPanel.tsx', {
+        count: 1,
+        reason: 'Save while a setting is incomplete (a widget whose subject is a list of categories has nothing to keep until one is chosen).',
+    }],
+    ['routes/ledgers/register/bank/phone/editor/SplitLineSheet.tsx', {
+        count: 2,
+        reason: 'Move up is unavailable on the first line and Move down on the last; a save in flight is pending.',
     }],
     ['routes/ledgers/home/widgets/WatchlistWidget.tsx', {
         count: 1,
@@ -290,6 +358,14 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     ['routes/ledgers/investment-edit/InvestmentTxnRowEdit.tsx', {
         count: 1,
         reason: 'Save is unavailable for an invalid draft with no merge candidate chosen; a save in flight is pending.',
+    }],
+    ['routes/ledgers/register/investment/phone/editor/AddSecuritySheet.tsx', {
+        count: 1,
+        reason: 'Save is unavailable until the security form is valid; a create in flight is pending.',
+    }],
+    ['routes/ledgers/register/investment/phone/editor/EditorFooter.tsx', {
+        count: 1,
+        reason: 'Save is unavailable for an invalid draft; a save in flight is pending.',
     }],
     ['routes/ledgers/TxnRowEdit.tsx', {
         count: 1,
@@ -300,12 +376,44 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         reason: 'New while an editor is open or the account has no currency; Approve, Delete, Unhide, Move and Edit for a selection it does not own.',
     }],
     ['routes/ledgers/register/bank/bankRowMenu.ts', {
-        count: 1,
-        reason: 'Show other side on a row with no other side.',
+        count: 2,
+        reason: 'Show other side on a row with no other side; Accept on a row whose editor would not accept it.',
     }],
     ['routes/ledgers/register/investment/InvestmentRegisterPage.tsx', {
-        count: 7,
-        reason: 'Show other side with no other side; New while an editor is open; Approve, Delete, Unhide, Move and Edit for rows it does not own.',
+        count: 6,
+        reason: 'New while an editor is open; Accept, Delete, Unhide, Move and Edit for rows it does not own.',
+    }],
+    ['routes/ledgers/register/investment/useInvestmentRowMenu.ts', {
+        count: 3,
+        reason: 'Show other side with no other side; Accept in the row menu while its row is being read, and on a row whose editor would not accept it.',
+    }],
+    ['routes/ledgers/register/investment/phone/BulkBar.tsx', {
+        count: 0,
+        marks: 5,
+        reason: 'Accept, Delete, Unhide, Move and Edit for a selection that includes a row this register does not own: drawn refused, '
+            + 'but they take the tap, which says why in a toast. A request in flight is `pending` on its own button.',
+    }],
+    ['routes/ledgers/register/investment/phone/FilterSheet.tsx', {
+        count: 1,
+        reason: 'Clear all with no filter applied; it writes nothing until pressed, and does not wait on a request.',
+    }],
+    ['routes/ledgers/phone/FilterListPage.tsx', {
+        count: 2,
+        reason: 'Select all and Clear in a list page with no row shown; neither writes anything until pressed, and neither waits on a request.',
+    }],
+    ['routes/ledgers/phone/TableFilterSheet.tsx', {
+        count: 1,
+        reason: 'Clear filters while the draft filters nothing; it empties the draft only, and nothing waits on a request.',
+    }],
+    ['routes/ledgers/phone/OnceShownSecretSheet.tsx', {
+        count: 1,
+        reason: 'The docked Done is unavailable until the caller says the secret is saved (the recovery codes\' acknowledgement, '
+            + 'doneDisabled); nothing is in flight while it waits, and a request the Done starts is the caller\'s own pending.',
+    }],
+    ['routes/ledgers/register/investment/phone/RowSheet.tsx', {
+        count: 0,
+        marks: 1,
+        reason: 'A row-sheet item its menu marks as not applying to the row (Show other side with no other side); no menu marks one for a request in flight.',
     }],
     ['routes/ledgers/register/shell/CsvMappingStep.tsx', {
         count: 3,
@@ -323,21 +431,78 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'Save is unavailable until the report has a name.',
     }],
+    ['routes/ledgers/reports/phone/EditDetailsSheet.tsx', {
+        count: 1,
+        reason: 'Save is unavailable while the name is empty: a report needs a name. A name the owner already uses leaves Save pressable, since changing a word is the fix; the save in flight is the footer slot\'s pending, not a disabled.',
+    }],
+    ['routes/ledgers/reports/phone/AsOfSheet.tsx', {
+        count: 1,
+        reason: 'Done while the date field holds no day, or a day after today, which the server refuses; the sheet writes nothing itself (it stages into the Settings draft).',
+    }],
+    ['routes/ledgers/reports/phone/BenchmarkSheet.tsx', {
+        count: 0,
+        marks: 2,
+        reason: 'A saved benchmark pick the ledger no longer holds, and a benchmark that cannot be drawn for this '
+            + 'reader (no history with Yahoo off, or no rate into the line\'s currency), are listed as options that '
+            + 'cannot be picked, focusable so the reason is heard (ADR-0114 D1); neither reads a request.',
+    }],
+    ['routes/ledgers/reports/phone/reportSettingsModel.ts', {
+        count: 1,
+        reason: 'Data, not a button: a choice the draft cannot take now (Day on a range too long for it, a comparison on a range with no start) is listed as disabled with its reason; no request is read.',
+    }],
+    ['routes/ledgers/reports/phone/SaveAsSheet.tsx', {
+        count: 1,
+        reason: 'Save is unavailable until the report has a name; a name already taken leaves it pressable, and a save in flight is `pending` on the same button, not this disabled.',
+    }],
     ['routes/ledgers/reports/EditDetailsDialog.tsx', {
         count: 1,
         reason: 'Save is unavailable while the name is empty; a name already taken leaves it pressable.',
     }],
     ['routes/ledgers/SecurityDetailPage.tsx', {
         count: 2,
-        reason: 'Save is unavailable for an invalid security, and for a price with no valid amount or date.',
+        reason: 'Save is unavailable for an invalid security, and for a multi-asset security until its look-through sleeves have been read, and for a price with no valid amount or date.',
+    }],
+    ['routes/ledgers/settings/phone/AddRateSheet.tsx', {
+        count: 1,
+        reason: 'Save is unavailable until a valid day and a positive rate are given, and for a day that already holds a rate or has not begun (UTC).',
+    }],
+    ['routes/ledgers/settings/phone/ConnectionSheets.tsx', {
+        count: 1,
+        reason: 'Save is unavailable while the connection\'s name is blank. A rename in flight does not hold the sheet: it closes on Save and the card says what the server answered.',
+    }],
+    ['routes/ledgers/settings/phone/GeneralPhone.tsx', {
+        count: 2,
+        reason: 'Rename until the name typed is a new, non-empty one; Change currency until a currency other than the stored one is picked. '
+            + 'A save in flight is `pending` on the same button, not this disabled.',
+    }],
+    ['routes/ledgers/settings/phone/MembersPhone.tsx', {
+        count: 1,
+        reason: 'The only owner\'s Role and Remove in the member actions sheet: a ledger must keep at least one owner, and the item says so under itself. '
+            + 'One expression, applied to both items; a role change or removal in flight holds the card taps through `busy`, not this disabled.',
+    }],
+    ['routes/ledgers/settings/phone/QuotesPhone.tsx', {
+        count: 1,
+        reason: 'Add is unavailable with three benchmarks, with the reader\'s Yahoo opt-in off or not yet read, and until a symbol is typed.',
+    }],
+    ['routes/ledgers/settings/phone/SnapshotSheets.tsx', {
+        count: 1,
+        reason: 'Restore is unavailable until the reader confirms the ledger data will be replaced.',
+    }],
+    ['routes/ledgers/settings/phone/SnapshotsPhone.tsx', {
+        count: 1,
+        reason: 'A new snapshot is unavailable once the ledger holds the most it keeps.',
     }],
     ['routes/ledgers/settings/BenchmarksSection.tsx', {
         count: 1,
         reason: 'Add is unavailable with three benchmarks, with the reader\'s Yahoo opt-in off or not yet read, and until a symbol is typed.',
     }],
+    ['routes/ledgers/settings/categoryRowMenu.ts', {
+        count: 1,
+        reason: 'Merge is unavailable where the category has nothing to merge into.',
+    }],
     ['routes/ledgers/settings/CategoriesPanel.tsx', {
-        count: 3,
-        reason: 'Merge where the category cannot merge away, folding a group while a search is open, and the toolbar after a failed load.',
+        count: 2,
+        reason: 'Folding a group while a search is open, and the toolbar after a failed load.',
     }],
     ['routes/ledgers/settings/CategoryDialogs.tsx', {
         count: 2,
@@ -363,6 +528,10 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'Remove is unavailable for the sole owner of the ledger.',
     }],
+    ['routes/ledgers/phone/NotificationTargetParts.tsx', {
+        count: 1,
+        reason: 'Add target is unavailable until a provider and a URL are given.',
+    }],
     ['routes/ledgers/settings/NotificationsPanel.tsx', {
         count: 1,
         reason: 'Add target is unavailable until a subscriber and a URL are given.',
@@ -379,9 +548,26 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'Merge is unavailable until a target tag is chosen.',
     }],
+    ['routes/ledgers/settings/tagRowMenu.ts', {
+        count: 1,
+        reason: 'Merge needs another tag to merge into, so it is unavailable while the ledger holds one tag.',
+    }],
     ['routes/ledgers/settings/TagsPanel.tsx', {
+        count: 1,
+        reason: 'The toolbar is unavailable after a failed load.',
+    }],
+    ['routes/ledgers/settings/phone/CategoriesPhone.tsx', {
+        count: 3,
+        reason: 'The section heading\'s toggle while a search is open (the search opens every section, so there is nothing to toggle); '
+            + 'and the search row\'s controls and the New category pill while the list failed to load (nothing to search or add to).',
+    }],
+    ['routes/ledgers/settings/phone/CategorySheets.tsx', {
+        count: 1,
+        reason: 'Move\'s confirm until the parent is changed from where it already is (an unchanged move is refused, the same rule as the desktop dialog\'s); a save in flight is the footer\'s pending.',
+    }],
+    ['routes/ledgers/settings/phone/TagsPhone.tsx', {
         count: 2,
-        reason: 'Merge needs another tag to merge into, and the toolbar is unavailable after a failed load.',
+        reason: 'The search strip and the floating New tag pill are unavailable while the tags read has failed; while it is still loading they are pending, never disabled.',
     }],
     ['routes/login/LoginPage.tsx', {
         count: 1,
@@ -415,6 +601,35 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     ['routes/system/components/SetBackupPassphraseDialog.tsx', {
         count: 1,
         reason: 'Set needs a long enough passphrase, typed the same twice.',
+    }],
+    ['routes/system/phone/BackupsPhone.tsx', {
+        count: 2,
+        reason: 'Create backup is unavailable once the schedule has been read with no passphrase set, or failed to be read; '
+            + 'retention Save needs a value that differs from the one the server holds.',
+    }],
+    ['routes/system/phone/PassphraseSheets.tsx', {
+        count: 1,
+        reason: 'Set or Change needs a long enough passphrase, typed the same twice.',
+    }],
+    ['routes/system/phone/McpRenameSheet.tsx', {
+        count: 1,
+        reason: 'Save is unavailable for a blank name on a personal token, which has no other name to fall back to.',
+    }],
+    ['routes/system/phone/McpSettingsPhone.tsx', {
+        count: 2,
+        reason: 'MCP and AI writes cannot be switched here when the server\'s configuration forces them.',
+    }],
+    ['routes/system/phone/userActions.ts', {
+        count: 2,
+        reason: 'The sole enabled admin keeps their admin and their account, so those two actions are unavailable, with the reason printed beneath them.',
+    }],
+    ['routes/system/phone/UsersPhone.tsx', {
+        count: 1,
+        reason: 'The account flag sent to the server (an object-literal property named disabled), not a disabled button.',
+    }],
+    ['routes/system/useUsers.ts', {
+        count: 1,
+        reason: 'The mutation returned under the name disabled (a shorthand property), not a disabled button.',
     }],
     ['routes/system/MasterKeyPanel.tsx', {
         count: 1,
@@ -1889,6 +2104,11 @@ describe('the change of a choice that writes', () => {
  * listed with who sets that prop.
  */
 const FIELD_REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
+    ['routes/ledgers/phone/SwitchRow.tsx', {
+        count: 1,
+        reason: 'The box handed on from the caller\'s disabled: a row unavailable for another reason (no permission, nothing to '
+            + 'change); a write the box started is its pending, which keeps focus.',
+    }],
     // The field components: each hands on a disabled its caller sets, and this rule checks the caller.
     ['components/register/AccountCategoryPicker.tsx', {
         count: 1,
@@ -1928,15 +2148,23 @@ const FIELD_REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 2,
         reason: 'Two computed values shown in field form, which are never typed in.',
     }],
+    ['routes/ledgers/accounts/phone/AccountEditorParts.tsx', {
+        count: 1,
+        reason: 'The read-only Type and Kind fields: fixed once the account exists, so they are unavailable by design and never busy.',
+    }],
     ['routes/ledgers/components/SecurityForm.tsx', {
         count: 2,
         reason: 'A quote option that needs a quote symbol typed first, and one that needs the security to have a symbol.',
+    }],
+    ['routes/ledgers/register/investment/phone/editor/TagsSheet.tsx', {
+        count: 1,
+        reason: 'A tag that is not on the transaction, once the transaction carries the most tags it may; the sheet holds no request.',
     }],
     ['routes/ledgers/home/CategoriesSetting.tsx', {
         count: 1,
         reason: 'The category picker before the categories have loaded or failed to, and once the most it may hold are chosen.',
     }],
-    ['routes/ledgers/home/WidgetPanel.tsx', {
+    ['routes/ledgers/home/SettingsPanel.tsx', {
         count: 1,
         reason: 'The last option of a set still chosen: a set showing nothing has no visible effect.',
     }],
@@ -1956,10 +2184,23 @@ const FIELD_REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         count: 1,
         reason: 'The day of the month while Last day is chosen instead.',
     }],
+    ['routes/ledgers/reminders/phone/RecurrenceFields.tsx', {
+        count: 1,
+        reason: 'The day of the month while Last day is chosen instead.',
+    }],
+    ['routes/ledgers/reports/holdings-performance/HoldingsPerformanceTable.tsx', {
+        count: 2,
+        reason: 'The plot checkboxes: the header one is unavailable when no holding has a line to draw, and a row\'s is '
+            + 'unavailable when nothing was held at a period end. Ticking is browser-only, so no request is ever in flight.',
+    }],
     ['routes/ledgers/reports/ReportSelect.tsx', {
         count: 2,
         reason: 'A report setting the range rules out, each with its hint: Compare for a range with no start, and '
             + 'Day as a period for a range longer than three months.',
+    }],
+    ['routes/ledgers/settings/phone/QuotesPhone.tsx', {
+        count: 1,
+        reason: 'The symbol field is off with three benchmarks, and with the reader\'s Yahoo opt-in off or not yet read.',
     }],
     ['routes/ledgers/settings/BenchmarksSection.tsx', {
         count: 1,
@@ -1976,6 +2217,10 @@ const FIELD_REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
     ['routes/ledgers/structure/StructureToolbar.tsx', {
         count: 2,
         reason: 'Search and Show inactive after the list failed to load; while it loads they are pending.',
+    }],
+    ['routes/ledgers/structure/phone/StructureSearch.tsx', {
+        count: 2,
+        reason: 'The search box and Show inactive are unavailable while the list has failed to read (`disabled`); while it is loading they are pending, never disabled.',
     }],
 ]);
 

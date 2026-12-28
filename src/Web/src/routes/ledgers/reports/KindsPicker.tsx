@@ -9,18 +9,15 @@ import {
 } from '@/components/ui/popoverDismissal';
 import type { ReportTransactionKind } from '@/types/report';
 
-/** The kinds in the order the control lists them. */
-const TRANSACTION_KINDS: readonly ReportTransactionKind[] = ['Expense', 'Income', 'Transfer'];
+import { KINDS_HINT, TRANSACTION_KINDS, kindOn, kindsLabel, toggleKind } from './kindsModel';
 
 /**
  * The Transactions report's Kinds (ADR-0117 D5): which lines it lists, by
  * the other side of each one: an expense category, an income category, or another
  * real account (a transfer). All three by default.
  *
- * ALL IS THE ABSENCE OF A CHOICE, and it also lists the adjustment lines no kind
- * names (ADR-0117 D5), so ticking the third kind back on returns to it rather than
- * to the three kinds without adjustments. At least one stays ticked: a list of no
- * kind is no report.
+ * The kinds and the rule that all is the absence of a choice and at least one stays
+ * ticked are kindsModel's, which the phone's settings row reads too.
  */
 export function KindsPicker({ kinds, onChange }: {
     /** Absent: all three, adjustments included. */
@@ -45,13 +42,12 @@ export function KindsPicker({ kinds, onChange }: {
     useDismissOnPageEscape(open, () => setOpen(false));
     useReturnFocusOnClose(open, toggleRef);
 
-    const on = (k: ReportTransactionKind) => kinds === undefined || kinds.includes(k);
+    const on = (k: ReportTransactionKind) => kindOn(kinds, k);
     const toggle = (k: ReportTransactionKind) => {
-        const next = TRANSACTION_KINDS.filter((x) => (x === k ? !on(x) : on(x)));
-        if (next.length === 0) return;
-        onChange(next.length === TRANSACTION_KINDS.length ? undefined : next);
+        const next = toggleKind(kinds, k);
+        if (next !== null) onChange(next.kinds);
     };
-    const label = kinds === undefined ? 'All' : TRANSACTION_KINDS.filter(on).join(', ');
+    const label = kindsLabel(kinds);
 
     return (
         <div
@@ -87,7 +83,7 @@ export function KindsPicker({ kinds, onChange }: {
                         />
                     ))}
                     <p className="text-[0.6875rem] leading-[1.4] text-text-subtle">
-                        All three also lists adjustments. At least one stays on.
+                        {KINDS_HINT}
                     </p>
                 </div>
             ) : null}

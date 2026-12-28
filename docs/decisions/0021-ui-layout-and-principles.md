@@ -1,6 +1,6 @@
 # 0021 — UI layout and visual principles: workflow-dense sidebar + slate teal, light only
 
-* Status: Accepted; amended 2026-10-20 by [ADR-0106](0106-folders-replace-tabs.md) (the rail collapses, resizes and shows balances; tabs are gone); amended 2026-10-31 by [ADR-0109](0109-overview-is-an-attention-first-home.md) (page widths; the Overview's side column is page content); amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md) (an account is deactivated from its row menu or the sidebar, not from the editor); amended 2026-11-03 with [ADR-0109](0109-overview-is-an-attention-first-home.md)'s second slice (Rule 5: the system Uncategorized category is always the neutral chip and dot); amended 2026-11-04 (Rule 1: every scroll area that holds page content is the containing block of what it scrolls, so the document never scrolls); amended 2026-11-06 with [ADR-0109](0109-overview-is-an-attention-first-home.md)'s third slice (Rule 5: a report chart fills each series with its family's chart shade, one per family and theme, slate left to Other; every pair of fills in a theme at ΔE2000 13 or more and each at 3:1 or more on the card); amended 2026-11-13 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (the Overview's, the Budget page's and Reports' totals convert into the reporting currency); amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (Rule 6: a register row on a transfer between currencies shows the other leg's amount after the account chip)
+* Status: Accepted; amended 2026-10-20 by [ADR-0106](0106-folders-replace-tabs.md) (the rail collapses, resizes and shows balances; tabs are gone); amended 2026-10-31 by [ADR-0109](0109-overview-is-an-attention-first-home.md) (page widths; the Overview's side column is page content); amended 2026-11-03 by [ADR-0111](0111-structure-is-one-page.md) (an account is deactivated from its row menu or the sidebar, not from the editor); amended 2026-11-03 with [ADR-0109](0109-overview-is-an-attention-first-home.md)'s second slice (Rule 5: the system Uncategorized category is always the neutral chip and dot); amended 2026-11-04 (Rule 1: every scroll area that holds page content is the containing block of what it scrolls, so the document never scrolls); amended 2026-11-06 with [ADR-0109](0109-overview-is-an-attention-first-home.md)'s third slice (Rule 5: a report chart fills each series with its family's chart shade, one per family and theme, slate left to Other; every pair of fills in a theme at ΔE2000 13 or more and each at 3:1 or more on the card); amended 2026-11-13 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (the Overview's, the Budget page's and Reports' totals convert into the reporting currency); amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (Rule 6: a register row on a transfer between currencies shows the other leg's amount after the account chip); amended 2026-12-23 by [ADR-0132](0132-phone-layout-by-device.md) (D.3: a phone device draws the investment register and its editor as separate phone screens and hides the rail there; the viewport breakpoints stay unbuilt); amended 2026-12-24 by [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md) (D.3: the Overview, reminders and bank-type registers join the phone layout)
 * Date: 2026-05-11
 * Affects: every screen in `src/Web/`; the design-system PR cluster that follows this ADR; the throwaway `mockups/` directory (artifacts of the comparison)
 
@@ -678,6 +678,13 @@ inside the system, not around it.
   No breakpoint collapses or hides it. The one rule tied to the window
   is a width ceiling of 40% of it, so a width saved on a wide screen
   cannot crowd the main pane on a narrow one.
+  *2026-12-23 (ADR-0132):* the rail rule stands for the desktop layout.
+  On a phone device the investment register is a separate phone screen
+  that leaves the rail out while it is open; it is chosen by the device
+  and a per-browser preference, not by a viewport breakpoint.
+  *2026-12-24 ([ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md)):* the bank-type and category registers, the
+  Overview and the Reminders page are phone screens too. The Overview and
+  Reminders leave the rail out and replace it with a Menu button and a Go to sheet.
 * Top-bar `⌘K` opens a command palette (initially: ledger
   switching, account jump, recent actions). The actual command set
   fills in over later PRs — D.3 ships the affordance + the empty
@@ -815,3 +822,17 @@ aggregate on the Overview that spans currencies shows the rail's marker
 and wording, and so do the totals on the Budget page and in Reports.
 *(Superseded 2026-11-13 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) D7: those totals convert into the
 ledger's reporting currency and show a figure.)*
+
+## Amendment, 2026-12-23 — a phone layout, one screen at a time (ADR-0132)
+
+**The SPA is no longer one drawing at every width.** A phone device (a coarse
+pointer and a short side under 600 CSS px) draws the investment register, its
+transaction editor, and that editor as Review and a due reminder's Post open it,
+as separate phone screens; a per-browser Layout preference in System, Appearance
+overrides the device. Every other route keeps the desktop drawing on a phone until
+its own design is approved. *(Amended 2026-12-24, [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md): the register of every
+account type and of a category, the Overview and the Reminders page are phone screens too, and
+Review, Post and the reminder series editor open phone sheets for every row and series kind. Amended 2026-12-27,
+[ADR-0135](0135-phone-layout-for-the-remaining-pages.md): every other page is a phone screen too, so no route
+keeps the desktop drawing only.)* D.3's viewport breakpoints remain unbuilt: the choice
+is the device and the preference, not the width.

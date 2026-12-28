@@ -1,33 +1,13 @@
-import { useQuery } from '@tanstack/react-query';
-
-import { fetchVersion } from '@/lib/api';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import { cn } from '@/lib/cn';
 
-// About panel (ADR-0044) — installation-wide version info, one row per layer:
-//   UI  — build-time constants injected by Vite (vite-env.d.ts).
-//   API — assembly attributes from GET /api/meta/version.
-//   DB  — the latest applied migration, same endpoint.
-// Matching UI/API build numbers confirm both were built from the same commit;
-// a mismatch is a "restart the API after the merge" signal. (Was a modal off
-// the sidebar's (i); now the About tab of System settings.)
+import { useAboutVersion } from './useAboutVersion';
 
-const uiVersion = {
-    version: __APP_VERSION__,
-    build: __APP_BUILD__,
-    commit: __APP_COMMIT__,
-    commitDate: __APP_COMMIT_DATE__,
-};
+// About panel (ADR-0044) — installation-wide version info, one row per layer
+// (useAboutVersion reads them; the phone draws the same rows as AboutPhone).
 
 export function AboutPanel() {
-    const versionQuery = useQuery({
-        queryKey: ['version'],
-        queryFn: fetchVersion,
-        staleTime: Infinity,   // fixed for the life of the running processes
-    });
-
-    const api = versionQuery.data?.api;
-    const db = versionQuery.data?.db;
+    const rows = useAboutVersion();
 
     return (
         <section className="space-y-3">
@@ -41,43 +21,14 @@ export function AboutPanel() {
             <Panel>
                 <PanelBody>
                     <dl className="flex flex-col gap-2 text-sm">
-                        <VersionRow
-                            label="UI"
-                            value={buildLine(
-                                uiVersion.version, uiVersion.build,
-                                uiVersion.commit, uiVersion.commitDate)}
-                        />
-                        <VersionRow
-                            label="API"
-                            value={versionQuery.isPending
-                                ? 'Loading…'
-                                : versionQuery.isError || !api
-                                  ? 'Unavailable'
-                                  : buildLine(api.version, api.build, api.commit, api.commitDate)}
-                            muted={versionQuery.isPending || versionQuery.isError || !api}
-                        />
-                        <VersionRow
-                            label="DB"
-                            value={versionQuery.isPending
-                                ? 'Loading…'
-                                : versionQuery.isError || !db
-                                  ? 'Unavailable'
-                                  : `schema ${db.schemaVersion} · ${db.script}`}
-                            muted={versionQuery.isPending || versionQuery.isError || !db}
-                        />
+                        {rows.map((row) => (
+                            <VersionRow key={row.label} label={row.label} value={row.value} muted={row.muted} />
+                        ))}
                     </dl>
                 </PanelBody>
             </Panel>
         </section>
     );
-}
-
-// "version · build N · sha · date", dropping the date when there was no git
-// checkout at build time (commitDate empty).
-function buildLine(version: string, build: number, commit: string, commitDate: string): string {
-    const parts = [version, `build ${build}`, commit];
-    if (commitDate) parts.push(commitDate);
-    return parts.join(' · ');
 }
 
 function VersionRow({ label, value, muted = false }: {

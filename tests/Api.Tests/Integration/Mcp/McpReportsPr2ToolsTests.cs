@@ -14,6 +14,7 @@ using Coffer.Api.Auth;
 using Coffer.Api.Contracts;
 using Coffer.Api.Db.Entities;
 using Coffer.Api.Db.Repositories;
+using Coffer.Api.Errors;
 using Coffer.Api.Mcp;
 using Coffer.Api.Tests.Integration.Infra;
 using Coffer.Api.Tests.Integration.Reporting;
@@ -340,6 +341,91 @@ public sealed class McpReportsPr2ToolsTests : DatabaseTest
             Assert.Equal(NotBrokerages, (await Assert.ThrowsAsync<ReportRequestException>(refused)).Message);
     }
 
+    // ---- holdings_performance ----
+
+    [Fact]
+    public async Task The_holdings_performance_tool_answers_what_the_report_does_for_the_same_settings()
+    {
+        var w = await ReturnsWorldAsync();
+        var id = w.Ledger.LedgerId;
+        var repo = Investments(w.Ledger.UserId);
+        var fund = (await InvestmentTools.HoldingsPerformance(repo, id)).Holdings.Single().SecurityId;
+
+        // The whole ledger, then a group, one account, and the security asked for.
+        var ledger = await InvestmentTools.HoldingsPerformance(repo, id);
+        Assert.Equal("ledger", ledger.Scope);
+        Assert.Equal(
+            Comparable(await repo.HoldingsPerformanceAsync(id, null, null, null, null, ReportTimeBucket.Month, today: null)),
+            Comparable(ledger));
+        var group = await InvestmentTools.HoldingsPerformance(
+            repo, id, interval: "quarter", accountIds: [w.A.Id, w.B.Id], securityIds: [fund]);
+        Assert.Equal("accounts", group.Scope);
+        Assert.Equal("quarter", group.Interval);
+        Assert.Equal(
+            Comparable(await repo.HoldingsPerformanceAsync(
+                id, [w.A.Id, w.B.Id], [fund], null, null, ReportTimeBucket.Quarter, today: null)),
+            Comparable(group));
+        Assert.Equal("account", (await InvestmentTools.HoldingsPerformance(repo, id, accountIds: [w.A.Id])).Scope);
+        // A security with no activity is no row; the ledger's one holding is the fund.
+        var none = await InvestmentTools.HoldingsPerformance(repo, id, securityIds: [Guid.NewGuid()]);
+        Assert.Empty(none.Holdings);
+
+        // A benchmark the ledger does not hold is answered, not refused, as the report does.
+        var answered = await InvestmentTools.HoldingsPerformance(repo, id, benchmark: "VT");
+        Assert.Equal("benchmark_not_in_ledger", answered.Benchmark!.UnavailableReason);
+
+        foreach (var refused in new Func<Task>[]
+                 {
+                     () => InvestmentTools.HoldingsPerformance(repo, id, accountIds: [w.Bank.Id]),
+                     () => InvestmentTools.HoldingsPerformance(repo, id, accountIds: [w.A.Id, w.Bank.Id]),
+                     () => InvestmentTools.HoldingsPerformance(repo, id, accountIds: [w.A.HoldingsAccountId!.Value]),
+                 })
+            Assert.Equal(NotBrokerages, (await Assert.ThrowsAsync<ReportRequestException>(refused)).Message);
+        await Assert.ThrowsAsync<McpRefusalException>(() => InvestmentTools.HoldingsPerformance(repo, id, interval: "day"));
+        var badSymbol = await Assert.ThrowsAsync<McpRefusalException>(
+            () => InvestmentTools.HoldingsPerformance(repo, id, benchmark: "not a symbol!"));
+        Assert.Contains(BusinessError.Codes.BenchmarkSymbolInvalid, badSymbol.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>ADR-0127: showInactive defaults to true; false hides an inactive security, as the report does.</summary>
+    [Fact]
+    public async Task The_holdings_performance_tool_hides_inactive_securities_only_when_asked_to()
+    {
+        var w = await ReturnsWorldAsync();
+        var id = w.Ledger.LedgerId;
+        var repo = Investments(w.Ledger.UserId);
+        var fund = (await InvestmentTools.HoldingsPerformance(repo, id)).Holdings.Single().SecurityId;
+
+        // Nothing is inactive: false answers exactly what the default does.
+        Assert.Equal(
+            Comparable(await InvestmentTools.HoldingsPerformance(repo, id)),
+            Comparable(await InvestmentTools.HoldingsPerformance(repo, id, showInactive: false)));
+
+        await w.Ledger.SetSecurityActiveAsync(fund, isActive: false);
+        Assert.Equal(fund, Assert.Single((await InvestmentTools.HoldingsPerformance(repo, id)).Holdings).SecurityId);
+        Assert.Equal(fund, Assert.Single((await InvestmentTools.HoldingsPerformance(repo, id, showInactive: true)).Holdings).SecurityId);
+        var hidden = await InvestmentTools.HoldingsPerformance(repo, id, showInactive: false);
+        Assert.Empty(hidden.Holdings);
+        Assert.Empty(hidden.Series.Holdings);
+        // The combined line is the holdings shown: with none, it has no figure, and the answer
+        // says how many securities it hid.
+        Assert.Null(hidden.Combined.TimeWeightedCumulative);
+        Assert.All(hidden.Series.Combined.Values, v => Assert.Null(v));
+        Assert.Equal(1, hidden.HiddenInactive);
+    }
+
+    [Fact]
+    public void The_holdings_performance_description_says_what_a_model_needs_to_read_the_answer()
+    {
+        var text = ToolDescription(typeof(InvestmentTools), "holdings_performance");
+        foreach (var phrase in new[]
+                 {
+                     "HOLDINGS ONLY", "NET OF FEES", "PAY DATE", "sold in full", "unattributed", "returns_series",
+                     "EVERY holding's", "rate_unavailable", "benchmark_not_in_ledger", "600", "'month' | 'quarter' | 'year'", "showInactive",
+                 })
+            Assert.Contains(phrase, text, StringComparison.Ordinal);
+    }
+
     // ---- loan_schedule ----
 
     private async Task<Guid> LoanAsync(SyntheticLedger ledger, string name, decimal owed, bool withTerms = true)
@@ -477,6 +563,7 @@ public sealed class McpReportsPr2ToolsTests : DatabaseTest
                      ("realized_gains", new { ledgerId = id, accountIds = new[] { g.Bank.Id } }, NotBrokerages),
                      ("holdings_snapshot", new { ledgerId = id, accountId = g.Bank.Id }, NotBrokerages),
                      ("returns_series", new { ledgerId = id, accountIds = new[] { g.Brokerage.Id, g.Bank.Id } }, NotBrokerages),
+                     ("holdings_performance", new { ledgerId = id, accountIds = new[] { g.Brokerage.Id, g.Bank.Id } }, NotBrokerages),
                      ("loan_schedule", new { ledgerId = id, loanAccountId = g.Bank.Id }, "loanAccountId is not a loan account of this ledger."),
                  })
         {
@@ -510,7 +597,7 @@ public sealed class McpReportsPr2ToolsTests : DatabaseTest
         string[] kinds =
         [
             "income-and-expenses", "transactions", "returns", "net-worth", "balances", "portfolio", "allocation",
-            "gains", "investment-income", "loan-schedule",
+            "gains", "investment-income", "holdings-performance", "loan-schedule",
         ];
         var list = ToolDescription(typeof(SavedReportTools), "list_saved_reports");
         var run = ToolDescription(typeof(SavedReportTools), "run_saved_report");
@@ -520,7 +607,7 @@ public sealed class McpReportsPr2ToolsTests : DatabaseTest
             Assert.Contains($"'{kind}'", run, StringComparison.Ordinal);
         }
         // The results each kind's run carries.
-        foreach (var field in new[] { "netWorth", "balances", "portfolio", "allocation", "gains", "investmentIncome", "loanSchedule" })
+        foreach (var field in new[] { "netWorth", "balances", "portfolio", "allocation", "gains", "investmentIncome", "holdingsPerformance", "loanSchedule" })
             Assert.Contains($" {field} ", run, StringComparison.Ordinal);
     }
 }

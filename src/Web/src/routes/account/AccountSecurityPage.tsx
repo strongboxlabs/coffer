@@ -1,32 +1,6 @@
 import { useId, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
 import { useSearch } from '@tanstack/react-router';
 
-import {
-    addPasskey,
-    deleteCredential,
-    fetchCredentials,
-    fetchRecoveryCodesStatus,
-    fetchSessions,
-    regenerateRecoveryCodes,
-    signOutOtherSessions,
-    signOutSession,
-    type CredentialSummary,
-} from '@/lib/auth';
-import {
-    ApiError,
-    createMcpToken,
-    fetchMcpTokens,
-    fetchOAuthGrants,
-    renameMcpToken,
-    renameOAuthGrant,
-    revokeMcpToken,
-    revokeOAuthGrant,
-    type IssuedMcpToken,
-    type McpTokenSummary,
-    type OAuthGrantSummary,
-} from '@/lib/api';
 import { errorMessage } from '@/lib/errorMessage';
 import { lastUsedText } from '@/lib/mcpConnection';
 import { describeUserAgent } from '@/lib/userAgent';
@@ -42,6 +16,11 @@ import { Modal } from '@/components/ui/Modal';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
+
+import { useConnectedApps, type ConnectionKind } from './useConnectedApps';
+import { LAST_PASSKEY_REASON, usePasskeys } from './usePasskeys';
+import { useRecoveryCodes } from './useRecoveryCodes';
+import { useSessions } from './useSessions';
 
 /**
  * `/account/security` — per-user passkey + recovery-code management
@@ -99,66 +78,19 @@ export function AccountSecurityPage() {
 }
 
 function PasskeysSection() {
-    const queryClient = useQueryClient();
     const nicknameId = useId();
-    const [nickname, setNickname] = useState('');
     // An added passkey clears the nickname, which leaves Add disabled with
     // focus on it; focus goes to the nickname field it waits on (ADR-0023 §L).
     const nicknameRef = useRef<HTMLInputElement>(null);
-    const [ceremonyStarted, setCeremonyStarted] = useState(false);
-    const [pendingDelete, setPendingDelete] = useState<CredentialSummary | null>(null);
-
-    const credentialsQuery = useQuery({
-        queryKey: ['credentials'],
-        queryFn: fetchCredentials,
-    });
-
-    // Shared with the recovery-codes section (same query key). Used to decide
-    // whether removing the LAST passkey is safe — see blockLastDelete below.
-    const recoveryStatusQuery = useQuery({
-        queryKey: ['recovery-codes-status'],
-        queryFn: fetchRecoveryCodesStatus,
-    });
-
-    const addMutation = useMutation({
-        mutationFn: () => addPasskey(nickname.trim(), () => setCeremonyStarted(true)),
-        onSettled: () => setCeremonyStarted(false),
-        // The list is read again without waiting on it, as for a made token:
-        // awaiting it would keep the add pending through the read, with the
-        // nickname cleared, Add disabled and the nickname field disabled too,
-        // so focus would have nowhere to go until the read answered.
-        onSuccess: () => {
-            setNickname('');
-            void queryClient.invalidateQueries({ queryKey: ['credentials'] });
-        },
-    });
-
-    const deleteMutation = useMutation({
-        mutationFn: (id: string) => deleteCredential(id),
-        onSuccess: async () => {
-            setPendingDelete(null);
-            await queryClient.invalidateQueries({ queryKey: ['credentials'] });
-            // The server ended every other session with it (FU-087).
-            await queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        },
-    });
-
-    const credentials = credentialsQuery.data ?? [];
-    // The last passkey can be removed only when a fallback login exists — unused
-    // recovery codes — mirroring the API guard. This lets a user clear a dead
-    // passkey (e.g. one left from a previous address) without locking themselves
-    // out; with no recovery codes it stays disabled.
-    const hasRecoveryFallback = (recoveryStatusQuery.data?.remaining ?? 0) > 0;
-    const blockLastDelete = credentials.length <= 1 && !hasRecoveryFallback;
+    const {
+        credentialsQuery, credentials, blockLastDelete,
+        nickname, setNickname, ceremonyStarted, addMutation, addError,
+        pendingDelete, setPendingDelete, deleteMutation, deleteError,
+    } = usePasskeys();
     // A removed passkey takes its row's Remove with it: focus goes to the next
     // row's Remove, the previous row's, or the nickname field that adds one, as
     // Add is disabled until a nickname is typed (ADR-0023 §L).
     const removeControl = useRowRemovalFocus(credentials.map((c) => c.id), nicknameRef);
-
-    const addError = addMutation.error ? errorMessage(addMutation.error, 'Could not add the passkey.') : null;
-    const deleteError = deleteMutation.error
-        ? errorMessage(deleteMutation.error, 'Could not remove the passkey.')
-        : null;
 
     return (
         <section className="space-y-3 rounded border border-border bg-surface p-4">
@@ -194,7 +126,7 @@ function PasskeysSection() {
                                 size="sm"
                                 disabled={blockLastDelete}
                                 pending={deleteMutation.isPending}
-                                title={blockLastDelete ? "Add another passkey or generate recovery codes first — otherwise you'd be locked out." : undefined}
+                                title={blockLastDelete ? LAST_PASSKEY_REASON : undefined}
                                 onClick={() => setPendingDelete(c)}
                             >
                                 Remove
@@ -278,28 +210,7 @@ function PasskeysSection() {
  * passkey tap — the worst a stolen session can do with it is sign the owner out.
  */
 function SessionsSection() {
-    const queryClient = useQueryClient();
-    const [ended, setEnded] = useState<number | null>(null);
-    const sessionsQuery = useQuery({ queryKey: ['sessions'], queryFn: fetchSessions });
-    const signOutMutation = useMutation({
-        mutationFn: signOutOtherSessions,
-        onSuccess: async (count) => {
-            setEnded(count);
-            await queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        },
-    });
-    const signOutOneMutation = useMutation({
-        mutationFn: (id: string) => signOutSession(id),
-        onSuccess: async () => {
-            await queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        },
-    });
-    const signOutError = signOutMutation.error
-        ? errorMessage(signOutMutation.error, 'Could not sign out your other sessions.')
-        : signOutOneMutation.error
-          ? errorMessage(signOutOneMutation.error, 'Could not sign out that session.')
-          : null;
-    const sessions = sessionsQuery.data ?? [];
+    const { sessionsQuery, sessions, ended, signOutMutation, signOutOneMutation, signOutError } = useSessions();
     // A session signed out leaves the list, and its Sign out with it: focus
     // goes to the next row's Sign out, else the previous row's, else the list
     // itself, which has no add control (ADR-0023 §L). This device's row has
@@ -384,34 +295,10 @@ function SessionsSection() {
 }
 
 function RecoveryCodesSection() {
-    const statusQuery = useQuery({
-        queryKey: ['recovery-codes-status'],
-        queryFn: fetchRecoveryCodesStatus,
-    });
-    const queryClient = useQueryClient();
-    const [freshCodes, setFreshCodes] = useState<string[] | null>(null);
-    const [confirming, setConfirming] = useState(false);
-
-    const regenerateMutation = useMutation({
-        mutationFn: regenerateRecoveryCodes,
-        // The confirm hands over to the fresh codes while the mutation is still
-        // pending. Regenerate codes is pending then, not disabled, so the
-        // confirm gives focus back to it and the codes give it back on close
-        // (ADR-0023 §L). The reads are not awaited: the codes are shown as soon
-        // as the server has made them.
-        onSuccess: (codes) => {
-            setConfirming(false);
-            setFreshCodes(codes);
-            void queryClient.invalidateQueries({ queryKey: ['recovery-codes-status'] });
-            // The server ended every other session with them (FU-087).
-            void queryClient.invalidateQueries({ queryKey: ['sessions'] });
-        },
-    });
-
-    const status = statusQuery.data;
-    const regenError = regenerateMutation.error
-        ? errorMessage(regenerateMutation.error, 'Could not regenerate recovery codes.')
-        : null;
+    const {
+        statusQuery, status, regenerateMutation, regenError,
+        confirming, setConfirming, freshCodes, dismissCodes,
+    } = useRecoveryCodes();
 
     return (
         <section className="space-y-3 rounded border border-border bg-surface p-4">
@@ -459,14 +346,14 @@ function RecoveryCodesSection() {
                 heading, which RecoveryCodes renders with this id. */}
             <Modal
                 open={freshCodes !== null}
-                onClose={() => setFreshCodes(null)}
+                onClose={dismissCodes}
                 titleId="recovery-codes-heading"
                 dismissOnBackdrop={false}
                 className="max-w-xl"
             >
                 <div className="p-5">
                     {freshCodes ? (
-                        <RecoveryCodes codes={freshCodes} onAcknowledge={() => setFreshCodes(null)} />
+                        <RecoveryCodes codes={freshCodes} onAcknowledge={dismissCodes} />
                     ) : null}
                 </div>
             </Modal>
@@ -482,112 +369,37 @@ function RecoveryCodesSection() {
  * (404), which we render as a quiet "turned off" state rather than an error.
  */
 function ConnectedAppsSection() {
-    const queryClient = useQueryClient();
     const nameId = useId();
     const urlId = useId();
-    const [name, setName] = useState('');
     // Where focus goes when the token dialog closes. Generate opened it, but a
     // made token clears the name, which leaves Generate disabled until a new
     // one is typed, so it cannot take focus back; the name field it waits on
     // takes it instead (ADR-0023 §L).
     const nameRef = useRef<HTMLInputElement>(null);
-    const [issued, setIssued] = useState<IssuedMcpToken | null>(null);
-    const [pendingRevoke, setPendingRevoke] = useState<McpTokenSummary | null>(null);
     const [copied, setCopied] = useState<'url' | 'token' | null>(null);
+    const {
+        tokensQuery, tokens, mcpDisabled, serverUrl,
+        name, setName, createMutation, createError, issued, dismissIssued,
+        pendingRevoke, setPendingRevoke, revokeMutation, revokeError,
+        grants,
+        pendingRevokeGrant, setPendingRevokeGrant, revokeGrantMutation, revokeGrantError,
+        renaming, setRenaming, startRenaming: beginRenaming, renameMutation, renameError,
+    } = useConnectedApps();
 
-    const tokensQuery = useQuery({
-        queryKey: ['mcp-tokens'],
-        queryFn: fetchMcpTokens,
-        // A 404 means MCP is disabled for this deployment — an expected state,
-        // not a transient failure, so don't retry it.
-        retry: (count, error) =>
-            !(error instanceof ApiError && error.status === 404) && count < 3,
-    });
-
-    const mcpDisabled = tokensQuery.error instanceof ApiError && tokensQuery.error.status === 404;
-
-    const createMutation = useMutation({
-        mutationFn: () => createMcpToken(name.trim()),
-        // The list is read again without waiting on it: the create settles once
-        // the token is issued. Awaiting it would keep the create pending through
-        // the read, and the name field disabled with it while "Copy your token
-        // now" is open, so a dialog closed before the read answered would have
-        // no field to give focus to.
-        onSuccess: (token) => {
-            setName('');
-            setIssued(token);
-            void queryClient.invalidateQueries({ queryKey: ['mcp-tokens'] });
-        },
-    });
-
-    const revokeMutation = useMutation({
-        mutationFn: (id: string) => revokeMcpToken(id),
-        onSuccess: async () => {
-            setPendingRevoke(null);
-            await queryClient.invalidateQueries({ queryKey: ['mcp-tokens'] });
-        },
-    });
-
-    // Apps connected by signing in through OAuth rather than with a pasted token (FU-087).
-    // Same 404 as the tokens when MCP is off; the tokens query already says so.
-    const grantsQuery = useQuery({
-        queryKey: ['oauth-grants'],
-        queryFn: fetchOAuthGrants,
-        retry: (count, error) =>
-            !(error instanceof ApiError && error.status === 404) && count < 3,
-    });
-    const [pendingRevokeGrant, setPendingRevokeGrant] = useState<OAuthGrantSummary | null>(null);
-    const revokeGrantMutation = useMutation({
-        mutationFn: (id: string) => revokeOAuthGrant(id),
-        onSuccess: async () => {
-            setPendingRevokeGrant(null);
-            await queryClient.invalidateQueries({ queryKey: ['oauth-grants'] });
-        },
-    });
-    const grants = grantsQuery.data ?? [];
-    const revokeGrantError = revokeGrantMutation.error
-        ? errorMessage(revokeGrantMutation.error, 'Could not revoke the app.')
-        : null;
-
-    // Naming a connection: one row at a time, a token or a sign-in, so one state says which.
-    const [renaming, setRenaming] = useState<{ kind: 'token' | 'oauth'; id: string } | null>(null);
-    const renameMutation = useMutation({
-        mutationFn: (v: { kind: 'token' | 'oauth'; id: string; name: string }) =>
-            v.kind === 'token' ? renameMcpToken(v.id, v.name) : renameOAuthGrant(v.id, v.name),
-        onSuccess: async (_, v) => {
-            setRenaming(null);
-            await queryClient.invalidateQueries({
-                queryKey: [v.kind === 'token' ? 'mcp-tokens' : 'oauth-grants'],
-            });
-        },
-    });
-    const renameError = renameMutation.error
-        ? errorMessage(renameMutation.error, 'Could not rename it.')
-        : null;
     // The rename form goes on a save that lands, Cancel or Escape: focus goes to
     // the row's Rename, drawn in its place, in either list (ADR-0023 §L).
     const renameFocus = useRenameFocus<string>();
-    const renameKey = (kind: 'token' | 'oauth', id: string) => `${kind}:${id}`;
-    function startRenaming(kind: 'token' | 'oauth', id: string) {
-        renameMutation.reset();
+    const renameKey = (kind: ConnectionKind, id: string) => `${kind}:${id}`;
+    function startRenaming(kind: ConnectionKind, id: string) {
         renameFocus.opened(renameKey(kind, id));
-        setRenaming({ kind, id });
+        beginRenaming(kind, id);
     }
 
-    const tokens = tokensQuery.data ?? [];
-    const serverUrl = `${window.location.origin}/mcp`;
     // A revoked token or app takes its row's Revoke with it: focus goes to the
     // next row's Revoke, the previous row's, or the panel's add control, the
     // token name field, as Generate is disabled until a name is typed (ADR-0023 §L).
     const revokeTokenControl = useRowRemovalFocus(tokens.map((t) => t.id), nameRef);
     const revokeGrantControl = useRowRemovalFocus(grants.map((g) => g.id), nameRef);
-
-    const createError = createMutation.error
-        ? errorMessage(createMutation.error, 'Could not create the token.')
-        : null;
-    const revokeError = revokeMutation.error
-        ? errorMessage(revokeMutation.error, 'Could not revoke the token.')
-        : null;
 
     async function copy(text: string, which: 'url' | 'token') {
         try {
@@ -855,7 +667,7 @@ function ConnectedAppsSection() {
             {/* The plaintext token, shown exactly once. */}
             <Modal
                 open={issued !== null}
-                onClose={() => setIssued(null)}
+                onClose={dismissIssued}
                 fallbackFocusRef={nameRef}
                 titleId="mcp-token-issued-title"
                 dismissOnBackdrop={false}
@@ -889,7 +701,7 @@ function ConnectedAppsSection() {
                         </div>
                     ) : null}
                     <div className="flex justify-end pt-1">
-                        <Button type="button" onClick={() => setIssued(null)}>
+                        <Button type="button" onClick={dismissIssued}>
                             Done
                         </Button>
                     </div>

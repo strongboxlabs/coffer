@@ -1,13 +1,23 @@
-import type { InvestmentRow, LedgerInvestmentAction } from '@/lib/types';
-import investmentActionWords from '@/lib/investmentActionWords.json';
+import type { InvestmentRow } from '@/lib/types';
 import { Chip } from '@/components/ui/Chip';
-import { categoryChipVariant } from '@/lib/categoryChip';
-import { displayAccountPath } from '@/lib/accountPath';
 import { ProvenanceIcon } from '@/components/register/ProvenanceIcon';
-import { formatShares, formatPrice, formatCurrency } from '@/lib/money';
-import { taxDateSubLabel } from '../bank/columns';
+import {
+    accountFacts,
+    actionFact,
+    amountFact,
+    checkMarkerFact,
+    formatInvestmentAction,
+    securityFact,
+    securityLabel,
+    taxDateFact,
+} from './investmentRowFacts';
+import { ActionChip } from './ActionChip';
 import { renderAccountChip } from './bankStrategy';
 import { renderRowMemo, renderRowTags } from './rowNotes';
+
+// The words and flags every rule below decides live in `./investmentRowFacts`; this file
+// draws them. Re-exported so the importers of these two stay where they were.
+export { formatInvestmentAction, securityLabel };
 
 /**
  * Investment-register cell renderers (slice A1.c / A1.d). Consumed
@@ -31,47 +41,19 @@ import { renderRowMemo, renderRowTags } from './rowNotes';
  * fee leg always lives on line 2.
  */
 
-/** The one word each investment action is shown as (ADR-0027's display words).
- *  Every surface that names an action reads it from here: the register's chip and
- *  hint chip, the home lists, a merge candidate, the editor's action picker
- *  (`ACTION_PICKER_ENTRIES`) and a security page's transactions, so no two of them
- *  can name an action differently.
- *  The table is the JSON file the API embeds too, so the register's Action sort,
- *  which the server runs because the register loads in pages, orders by these words.
- *  Typed as keyed by every action, so a new one cannot be added without its word. */
-const ACTION_LABEL: Readonly<Record<LedgerInvestmentAction, string>> = investmentActionWords;
-
-/** The word for an action, a derived one (`Xfr`) included. Exported so anything
- *  that names a row's action names it the same way. */
-export function formatInvestmentAction(action: string): string {
-    const labels: Readonly<Record<string, string | undefined>> = ACTION_LABEL;
-    return labels[action] ?? action;
-}
-const formatAction = formatInvestmentAction;
-
-/** The security as the register's security cell names it: `TICKER · Name`, or the
- *  name alone without a ticker. Null for an action with no security (Xfr, Misc). */
-export function securityLabel(txn: InvestmentRow): string | null {
-    if (!txn.securityTicker && !txn.securityName) return null;
-    return txn.securityTicker
-        ? `${txn.securityTicker} · ${txn.securityName ?? ''}`.trim()
-        : (txn.securityName ?? '');
-}
-
 export const investmentStrategy = {
     renderDateSubLabel(txn: InvestmentRow) {
         // Tax date, same as the bank register: line 2 of the date cell belongs to
         // the date. MD's investment-specific check_number markers (Auto / EXfr /
         // Xfr / numeric) hang off the Action chip instead, where
         // they read as what they are — a qualifier on the action, not on the date.
-        const label = taxDateSubLabel(txn);
-        return label ? `tax ${label}` : null;
+        return taxDateFact(txn);
     },
 
     renderActionSubLabel(txn: InvestmentRow) {
         // MD's investment check_number markers: Auto / EXfr / Xfr, or a plain
         // cheque number. Displaced from the date cell by the tax date.
-        return txn.checkNumber ?? null;
+        return checkMarkerFact(txn);
     },
 
     renderSlot4(txn: InvestmentRow, opts?: {
@@ -80,51 +62,23 @@ export const investmentStrategy = {
          *  opens the editor: the hint's title names only what was detected. */
         outsideRegister?: boolean;
     }) {
-        // Mig 108 / ADR-0036: read `derivedAction`, not
-        // `investmentAction`. For originating-side groups the
-        // aggregator already collapsed legs into one row with
-        // header.action carried through (derivedAction equals
-        // investmentAction in that case). For per-posting TARGET
-        // rows (paycheck splits, manual transfers landing in a
-        // brokerage cash sleeve) `investmentAction` is NULL but
-        // `derivedAction` is `'Xfr'` so the chip renders correctly.
-        const action = txn.derivedAction ?? txn.investmentAction;
-        if (action) {
-            return (
-                <Chip variant="default" className="font-sans">
-                    {formatAction(action)}
-                </Chip>
-            );
-        }
-        // ADR-0031 Phase 3d.2: orchestrator-written classifier hint
-        // on a sync-imported row that the user hasn't upgraded yet.
-        // Render a distinct chip so the row is visibly "review me to
-        // turn this into a real investment transaction." On editor
-        // open the action picker pre-fills from this hint.
-        if (txn.ingestActionHint) {
-            return (
-                <Chip
-                    variant="warn"
-                    className="font-sans"
-                    title={`Detected ${formatAction(txn.ingestActionHint)} from sync`
-                        + (opts?.outsideRegister ? '' : ' · double-click to review + confirm')}
-                >
-                    {'↗ '}{formatAction(txn.ingestActionHint)}
-                </Chip>
-            );
-        }
+        // The action's word, the sync hint's, or neither (Mig 108 / ADR-0036, ADR-0031
+        // Phase 3d.2): decided in investmentRowFacts.
+        const action = actionFact(txn);
         // ADR-0028 (2026-10-21): on txn and split-parent rows an unset action
         // is still a chip — the same neutral one, reading "—" — so the chip
         // line never collapses and the check# always sits on line 2. Split
         // legs carry no check# line and keep their blank cell.
-        if (opts?.markUnset) {
-            return (
-                <Chip variant="default" className="font-sans" title="No action">
-                    —
-                </Chip>
-            );
-        }
-        return '';
+        if (action.kind === 'unset' && !opts?.markUnset) return '';
+        return (
+            <ActionChip
+                action={action}
+                hintTitle={action.kind === 'hint'
+                    ? action.detectedText + (opts?.outsideRegister ? '' : ' · double-click to review + confirm')
+                    : ''}
+                className="font-sans"
+            />
+        );
     },
 
     renderSlot5(txn: InvestmentRow, accountPaths?: ReadonlyMap<string, string>) {
@@ -159,8 +113,6 @@ export const investmentStrategy = {
         /** The ledger's system category ids: their chip is neutral. */
         systemCategoryIds: ReadonlySet<string>,
     ) {
-        const isSystem = (id: string | null | undefined) =>
-            id !== null && id !== undefined && systemCategoryIds.has(id);
         // Slot 6 — up to three chips across two visual lines:
         //
         //   Line 1: category chip + transfer chip, side-by-side. Both
@@ -171,69 +123,34 @@ export const investmentStrategy = {
         //   Line 2: fee chip — fee posting's counterparty (typically
         //           "Investment Fees"). Only rendered when present.
         //
-        // No em-dash placeholders: an empty slot stays visually empty.
-        // The chip variant (color) + the Action column already tell the
-        // user what each chip means, so a positional placeholder adds
-        // noise without information. When the entire cell would be
-        // empty (solo Buy/Sell, Holdings stripped), it stays empty.
-        //
-        // The investment aggregator (slice A1.d) classifies each leg's
-        // role and stamps these onto the synthesized row:
-        //   - postingRole='income' OR ('fee' AND legIndex=0)
-        //         → categoryAccountName
-        //   - postingRole='transfer' → transferAccountName
-        //   - postingRole='fee' AND legIndex>0
-        //         → feeCategoryName + feeAmount
-        const hasCategory = !!txn.categoryAccountName;
-        const hasTransfer = !!txn.transferAccountName;
-        const hasFee = !!txn.feeCategoryName;
-        // Tags are header-level (ADR-0009) and apply to every action, so they
-        // can be the ONLY thing in this cell — a tagged plain buy has no
-        // category, transfer or fee chip. They count toward the early-out.
-        const hasTags = txn.tags.length > 0;
-        if (!hasCategory && !hasTransfer && !hasFee && !hasTags) return null;
-
-        const categoryVariant = hasCategory
-            ? categoryChipVariant(
-                  txn.categoryAccountName!,
-                  txn.categoryAccountType ?? null,
-                  txn.categoryAccountId ?? null,
-                  isSystem(txn.categoryAccountId),
-              )
-            : 'default';
-        const transferVariant = hasTransfer
-            ? categoryChipVariant(
-                  txn.transferAccountName!,
-                  txn.transferAccountType ?? null,
-                  txn.transferAccountId ?? null,
-                  isSystem(txn.transferAccountId),
-              )
-            : 'default';
-        const feeVariant = hasFee
-            ? categoryChipVariant(txn.feeCategoryName!, 'category', null, isSystem(txn.feeCategoryId))
-            : 'default';
+        // No em-dash placeholders: an empty slot stays visually empty. The
+        // chips, their colours and the early-out are investmentRowFacts'
+        // `accountFacts`: tags can be the ONLY thing in this cell.
+        const facts = accountFacts(txn, accountPaths, systemCategoryIds);
+        if (facts === null) return null;
+        const { category, transfer, fee } = facts;
 
         return (
             <>
-                {(hasCategory || hasTransfer) ? (
+                {(category !== null || transfer !== null) ? (
                     <span className="flex min-w-0 items-center gap-2">
-                        {hasCategory ? (
+                        {category !== null ? (
                             <Chip
-                                variant={categoryVariant}
+                                variant={category.variant}
                                 className="min-w-0 max-w-full truncate"
-                                title={displayAccountPath(accountPaths, txn.categoryAccountId, txn.categoryAccountName) ?? undefined}
+                                title={category.label ?? undefined}
                             >
                                 <span className="truncate">
-                                    {displayAccountPath(accountPaths, txn.categoryAccountId, txn.categoryAccountName)}
+                                    {category.label}
                                 </span>
                             </Chip>
                         ) : null}
                         {/* An Xfr, BuyXfr, SellXfr or DividendXfr between currencies
                             shows the transfer account's own amount after its chip, as
                             the bank register does (ADR-0114 D14, ADR-0028 Slot 6). */}
-                        {hasTransfer ? renderAccountChip({
-                            variant: transferVariant,
-                            label: displayAccountPath(accountPaths, txn.transferAccountId, txn.transferAccountName),
+                        {transfer !== null ? renderAccountChip({
+                            variant: transfer.variant,
+                            label: transfer.label,
                             chipClassName: 'min-w-0 max-w-full truncate',
                             otherAmount: txn.transferAmount,
                             otherCurrency: txn.transferCurrencyCode,
@@ -241,13 +158,13 @@ export const investmentStrategy = {
                         }) : null}
                     </span>
                 ) : null}
-                {hasFee ? (
+                {fee !== null ? (
                     <Chip
-                        variant={feeVariant}
+                        variant={fee.variant}
                         className="max-w-full truncate"
-                        title={displayAccountPath(accountPaths, txn.feeCategoryId, txn.feeCategoryName) ?? undefined}
+                        title={fee.label ?? undefined}
                     >
-                        <span className="truncate">{displayAccountPath(accountPaths, txn.feeCategoryId, txn.feeCategoryName)}</span>
+                        <span className="truncate">{fee.label}</span>
                     </Chip>
                 ) : null}
                 {/* Tags wrap beneath the account chips, in the same cell and the
@@ -269,23 +186,17 @@ export const investmentStrategy = {
         // ticker is null). Line 2: `N sh @ <price>` when the row
         // carries qty + price, in the account's currency. Empty cell
         // for actions with no security (Xfr / Misc).
-        const label = securityLabel(txn);
-        if (label === null) return null;
-
-        const hasQtyPrice =
-            txn.quantity !== null &&
-            txn.quantity !== 0 &&
-            txn.unitPrice !== null &&
-            txn.unitPrice !== 0;
+        const security = securityFact(txn, currency);
+        if (security === null) return null;
 
         return (
             <>
-                <span className="block truncate font-medium" title={label}>
-                    {label}
+                <span className="block truncate font-medium" title={security.label}>
+                    {security.label}
                 </span>
-                {hasQtyPrice ? (
+                {security.sharesAtPrice !== null ? (
                     <span className="block truncate text-[0.6875rem] text-text-muted">
-                        {formatShares(Math.abs(txn.quantity!))} sh @ {formatPrice(txn.unitPrice!, currency)}
+                        {security.sharesAtPrice}
                     </span>
                 ) : null}
             </>
@@ -297,48 +208,14 @@ export const investmentStrategy = {
         /** The register's account currency, the one the Amount above is in. */
         currency: string,
     ) {
-        // Two possible subtitles share this one line, and only one can win.
-        //
-        // FEE. The investmentAggregator (slice A1.d) sums the fee-leg amounts
-        // across all postings under one header and stamps the positive total
-        // onto the synthesized row's `feeAmount`.
-        //
-        // SETTLED. `amount` is ADR-0028's net of this account's legs, which is
-        // structurally ZERO for a cash-neutral event — a reinvestment, an
-        // in-kind transfer, a sale a fee consumes. Every reinvestment is in
-        // that class, and without this line every one of them
-        // renders a zero amount with nothing to say how big the event was, while the editor behind the
-        // same row shows the trade value (ADR-0073 D1 calls that the Amount;
-        // ADR-0028 calls the net the Amount — the two ADRs disagree, and this
-        // line is where a reader meets the consequence).
-        //
-        // Shown only when the Amount cell is uninformative, i.e. exactly zero.
-        // On a row whose net is real, the net IS the answer and a second
-        // figure beneath it is noise.
-        const fee = txn.feeAmount ?? null;
-        const settled = txn.settledAmount ?? null;
-
-        // The fee wins the line whenever there is one, because it is the one the
-        // Amount does not already imply — and on a fee-consumed sale the two
-        // are the SAME NUMBER by construction (proceeds exactly cancelled by
-        // the fee), so showing both would print it twice under a zero. The
-        // shape can occur on sell, sellx AND buy; because the settled line is
-        // reached only on a row with no fee, no comparison of the two figures
-        // is needed, at any currency's places (ADR-0114 D15).
-        if (fee !== null) {
-            return (
-                <span className="block text-right text-[0.6875rem] text-text-muted">
-                    fee {formatCurrency(fee, currency)}
-                </span>
-            );
-        }
-        if (txn.amount === 0 && settled !== null && settled !== 0) {
-            return (
-                <span className="block text-right text-[0.6875rem] text-text-muted">
-                    settled {formatCurrency(settled, currency)}
-                </span>
-            );
-        }
-        return null;
+        // The fee or the settled figure, whichever the Amount does not already imply
+        // (investmentRowFacts' `amountFact` holds the rule and its reasons).
+        const subtitle = amountFact(txn, currency).subtitle;
+        if (subtitle === null) return null;
+        return (
+            <span className="block text-right text-[0.6875rem] text-text-muted">
+                {subtitle.text}
+            </span>
+        );
     },
 };

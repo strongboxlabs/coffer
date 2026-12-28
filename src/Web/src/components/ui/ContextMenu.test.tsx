@@ -68,6 +68,47 @@ describe('ContextMenu', () => {
         expect(screen.getByTestId('open-state')).toHaveTextContent('closed');
     });
 
+    it('moves the highlight to a first item that becomes enabled after the menu opened, until the reader moves it', async () => {
+        const user = userEvent.setup();
+        const accept = vi.fn();
+        const edit = vi.fn();
+        const make = (acceptEnabled: boolean): ContextMenuItem[] => [
+            { id: 'accept', label: 'Accept', disabled: !acceptEnabled, onSelect: accept },
+            { id: 'edit', label: 'Edit', onSelect: edit },
+        ];
+        const { rerender } = render(
+            <ContextMenu anchor={{ x: 50, y: 50 }} items={make(false)} onClose={() => {}} />);
+
+        // Waiting on a read: the menu opens on Edit, the only enabled item.
+        // The read lands, and Accept, first in the menu, is the default again.
+        rerender(<ContextMenu anchor={{ x: 50, y: 50 }} items={make(true)} onClose={() => {}} />);
+        await user.keyboard('{Enter}');
+
+        expect(accept).toHaveBeenCalledTimes(1);
+        expect(edit).not.toHaveBeenCalled();
+    });
+
+    it('does not take the highlight back from a reader who moved it', async () => {
+        const user = userEvent.setup();
+        const accept = vi.fn();
+        const edit = vi.fn();
+        const make = (acceptEnabled: boolean): ContextMenuItem[] => [
+            { id: 'accept', label: 'Accept', disabled: !acceptEnabled, onSelect: accept },
+            { id: 'edit', label: 'Edit', onSelect: edit },
+            { id: 'delete', label: 'Delete', onSelect: () => {} },
+        ];
+        const { rerender } = render(
+            <ContextMenu anchor={{ x: 50, y: 50 }} items={make(false)} onClose={() => {}} />);
+
+        await user.keyboard('{ArrowDown}');
+        rerender(<ContextMenu anchor={{ x: 50, y: 50 }} items={make(true)} onClose={() => {}} />);
+        await user.keyboard('{Enter}');
+
+        // ArrowDown from Edit went to Delete; the late-enabled Accept did not pull it back.
+        expect(accept).not.toHaveBeenCalled();
+        expect(edit).not.toHaveBeenCalled();
+    });
+
     it('skips disabled items in keyboard nav', async () => {
         const user = userEvent.setup();
         const ok1 = vi.fn();

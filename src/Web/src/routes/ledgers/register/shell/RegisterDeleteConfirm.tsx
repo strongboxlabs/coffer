@@ -1,4 +1,5 @@
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import type { ModalPlacement } from '@/components/ui/Modal';
 import type { RegisterRow } from '@/lib/types';
 
 import { singleDeleteCopy } from './registerDeleteCopy';
@@ -28,6 +29,7 @@ export function RegisterDeleteConfirm<R extends RegisterRow = RegisterRow>({
     onConfirmSingle,
     onConfirmBulk,
     onCancel,
+    placement,
 }: {
     pending: PendingDelete<R>;
     /** Server-resolved bulk count (footer's source of truth). */
@@ -39,6 +41,8 @@ export function RegisterDeleteConfirm<R extends RegisterRow = RegisterRow>({
     onConfirmSingle: (target: R) => void;
     onConfirmBulk: () => void;
     onCancel: () => void;
+    /** Where the dialog sits (ConfirmDialog's); the phone's is a sheet. */
+    placement?: ModalPlacement;
 }) {
     const single = pending?.kind === 'single' ? pending.target : null;
 
@@ -61,6 +65,7 @@ export function RegisterDeleteConfirm<R extends RegisterRow = RegisterRow>({
             body={body}
             confirmLabel={confirmLabel}
             variant="danger"
+            placement={placement}
             // Typed-confirmation (ADR-0024) for a bulk delete large enough that a
             // fat-finger would be catastrophic — the user types "delete N".
             requireTypedConfirmation={

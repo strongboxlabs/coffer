@@ -49,6 +49,19 @@ import { pairAmountZero, secondAmountMissing } from './secondAmount';
  * exception to ZERO IS LEGAL.
  */
 
+/**
+ * The sentence for a blank Date, on this editor and the investment editor alike: every
+ * transaction is stamped with its date, so a save without one is refused, not sent.
+ */
+export const DATE_REQUIRED = 'Date is required.';
+
+/** Why the date cannot be saved, or null when there is one. It is the header's, not a
+ *  posting's, so it is not in the sentence list below: the editor shows it under the Date
+ *  field. */
+export function postedDateIssue(postedAt: string): string | null {
+    return postedAt.trim() === '' ? DATE_REQUIRED : null;
+}
+
 /** What is wrong with one posting. One posting can produce several kinds. */
 export type PostingIssueKind = 'amount' | 'counterparty' | 'second';
 

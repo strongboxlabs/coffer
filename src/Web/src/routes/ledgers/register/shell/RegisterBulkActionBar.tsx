@@ -5,12 +5,14 @@ import type { BulkEditField, RateUnavailable, ReconStatus } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import { BulkActionFooter } from '@/components/ui/BulkActionFooter';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { formatSignedAmount } from '@/lib/money';
 import { selectionErrorMessage } from '@/lib/useSelection';
 
 import { NoRate } from '../../home/Money';
 
+import { BulkAcceptConfirm } from './BulkAcceptConfirm';
+import { bulkEditEntries } from './bulkEditEntries';
+import { BULK_DELETE_TONE_CLASS } from './registerCues';
 import type { StatusFilter } from './registerStatus';
 
 interface RegisterBulkActionBarProps {
@@ -143,14 +145,7 @@ export function RegisterBulkActionBar({
     const [confirmApprove, setConfirmApprove] = useState(false);
     // The Edit menu (FU-027), anchored under the button that opened it.
     const [editMenu, setEditMenu] = useState<{ x: number; y: number } | null>(null);
-    const editEntries: { field: BulkEditField; label: string }[] = [
-        { field: 'payee', label: 'Payee…' },
-        { field: 'memo', label: 'Memo…' },
-        { field: 'date', label: 'Date…' },
-        ...(bulkEdit?.includeCategory ? [{ field: 'category' as const, label: 'Category…' }] : []),
-        { field: 'tags', label: 'Tags…' },
-    ];
-    const editItems: ContextMenuItem[] = editEntries.map((entry) => ({
+    const editItems: ContextMenuItem[] = bulkEditEntries(bulkEdit?.includeCategory === true).map((entry) => ({
         id: entry.field,
         label: entry.label,
         onSelect: () => bulkEdit?.onOpen(entry.field),
@@ -193,12 +188,10 @@ export function RegisterBulkActionBar({
     }
     return (
         <>
-        <ConfirmDialog
+        <BulkAcceptConfirm
             open={confirmApprove}
-            title={`Approve ${selectedCount} transaction${selectedCount === 1 ? '' : 's'}?`}
-            body="They leave the review queue."
-            confirmLabel="Approve"
-            isConfirming={bulkApprovePending}
+            count={selectedCount}
+            pending={bulkApprovePending}
             onConfirm={() => {
                 setConfirmApprove(false);
                 onBulkApprove();
@@ -226,9 +219,9 @@ export function RegisterBulkActionBar({
                         onClick={() => (allMode ? setConfirmApprove(true) : onBulkApprove())}
                         disabled={approveDisabled}
                         pending={bulkApprovePending}
-                        title={approveDisabled ? approveDisabledTitle : 'Approve the selected rows that are waiting for review'}
+                        title={approveDisabled ? approveDisabledTitle : 'Accept the selected rows that are waiting for review, as their editor would'}
                     >
-                        Approve
+                        Accept
                     </Button>
                     {/* Status-change bulk actions preserve the
                         selection: the user may want to mark the
@@ -269,7 +262,7 @@ export function RegisterBulkActionBar({
                         onClick={onRequestBulkDelete}
                         disabled={bulkDeleteDisabled}
                         title={bulkDeleteDisabledTitle}
-                        className="text-state-danger hover:text-state-danger"
+                        className={BULK_DELETE_TONE_CLASS}
                     >
                         Delete
                     </Button>

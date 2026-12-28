@@ -61,6 +61,15 @@ export interface PostingDraft {
     /** The text `otherAmount` was seeded with, as for `seededAmount`: a save rounds the
      *  figure at the other currency's places only when the text differs from it. */
     seededOtherAmount?: string;
+    /**
+     * The sign a blank or zero Amount takes, for a screen whose Amount box holds a figure's
+     * size and has a key for its sign (the phone, ADR-0134 D5): true once the person chose
+     * positive with the key before typing. Absent: negative, how a new entry opens (money
+     * out, the way `bankDirection('')` reads a blank Amount). Only a blank or zero Amount
+     * reads it; a typed figure carries its own sign. The desktop never writes it, so there
+     * every posting reads as it always has. See ./signedAmount.ts.
+     */
+    blankPositive?: boolean;
     /** The line's own memo on a split. On a one-posting transaction the Memo
      *  field is the side's, not this. */
     legMemo: string;

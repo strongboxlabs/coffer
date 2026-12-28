@@ -1,6 +1,6 @@
 # 0007 — Vite + React SPA over Next.js
 
-* Status: Accepted
+* Status: Accepted; amended 2026-12-23 by [ADR-0132](0132-phone-layout-by-device.md) (a phone browser no longer works "without separate code paths": the investment register and its editor have phone screens, chosen by device); amended 2026-12-24 by [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md) (so do the bank-type and category registers, the Overview and reminders)
 * Date: 2026-05-08
 
 ## Context
@@ -24,7 +24,7 @@ The frontend is a **Vite + React + TypeScript** SPA, served as static files via 
 - Build pipeline is small and fast (Vite).
 - One backend, not two. The .NET API is the single source of business logic.
 - Trivial to deploy: `npm run build` produces static files; serve them anywhere.
-- Mobile (phone browser) works without separate code paths.
+- Mobile (phone browser) works without separate code paths. *(Amended 2026-12-23, [ADR-0132](0132-phone-layout-by-device.md): it still needs no native app and no second build, but the investment register and its editor are drawn by separate phone components, chosen by the device; every other screen is the desktop drawing on a phone. 2026-12-24, [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md): the bank-type and category registers, the Overview and Reminders are drawn by phone components too. 2026-12-27, [ADR-0135](0135-phone-layout-for-the-remaining-pages.md): so is every other screen; there is still no native app and no second build.)*
 
 **Negative**
 - No SSR; the SPA must boot before showing meaningful content. For an authenticated single-user app, the cold-start is paid once per session and is negligible.

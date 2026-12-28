@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { ChartFrame, VIEWBOX } from '@/components/chart/ChartFrame';
 import { Line, type Point } from '@/components/chart/Series';
 import { extent, vertical } from '@/components/chart/scale';
+import { PHONE_FIELD_TEXT } from '@/components/ui/fieldSize';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { cn } from '@/lib/cn';
 import { missingLegsByDay } from '@/lib/conversion';
@@ -148,14 +149,14 @@ function Projection({ forecast }: { forecast: BalanceForecast }) {
                     <tbody role="rowgroup" className={SUBGRID}>
                         {forecast.accounts.map((a) => (
                             <tr role="row" key={a.accountId} className={SUBGRID}>
-                                <th role="rowheader" scope="row" className={cn('col-start-1 min-w-0 py-0.5 text-left font-normal', ROW_NARROW.name)} data-account-name>
+                                <th role="rowheader" scope="row" className={cn('col-start-1 min-w-0 py-0.5 text-left font-normal', home.phone ? 'col-span-full' : ROW_NARROW.name)} data-account-name>
                                     <Link
                                         to="/ledgers/$ledgerId/accounts/$accountId"
                                         params={{ ledgerId: home.ledgerId, accountId: a.accountId }}
-                                        className="block truncate hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                        className={cn('hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent', home.phone ? 'flex min-h-control-44px items-center' : 'block truncate')}
                                         title={a.name}
                                     >
-                                        {a.name}
+                                        {home.phone ? <span className="min-w-0 truncate">{a.name}</span> : a.name}
                                     </Link>
                                 </th>
                                 <td role="cell" className={cn('col-start-2 py-0.5 pl-3 text-right whitespace-nowrap', ROW_NARROWEST.cell, ROW_NARROWEST.today)}>
@@ -177,7 +178,7 @@ function Projection({ forecast }: { forecast: BalanceForecast }) {
                     </tbody>
                 </table>
             ) : null}
-            <p className="text-[0.6875rem] text-text-muted">
+            <p className={cn('text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-[0.6875rem]')}>
                 {caption.join(' · ')}; not a forecast of anything unscheduled.
             </p>
             <Excluded forecast={forecast} />
@@ -195,7 +196,7 @@ function Excluded({ forecast }: { forecast: BalanceForecast }) {
     if (n === 0) return null;
     const payeeOf = new Map((reminders.data ?? []).map((r) => [r.id, r.payee]));
     return (
-        <p className="text-[0.6875rem] text-text-muted" data-excluded>
+        <p className={cn('text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-[0.6875rem]')} data-excluded>
             {n === 1 ? '1 reminder' : `${n} reminders`} not projected
             {reminders.data ? ': ' : null}
             {reminders.data ? forecast.excluded.map((x, i) => (

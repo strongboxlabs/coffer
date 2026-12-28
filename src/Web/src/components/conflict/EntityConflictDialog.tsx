@@ -1,7 +1,9 @@
 import { ActionFooter } from '@/components/ui/ActionFooter';
-import { Modal } from '@/components/ui/Modal';
+import type { ModalPlacement } from '@/components/ui/Modal';
 
+import { ConflictDialogFrame, ConflictTable } from './ConflictDialogFrame';
 import type { ConflictLine } from './conflictLines';
+import { CONFLICT_CHOICE_LABELS } from './conflictWords';
 
 // The dialog a write refused for a stale version opens, for every versioned thing
 // beyond a transaction (FU-100, ADR-0126): an account, category, tag, security,
@@ -35,6 +37,8 @@ export interface EntityConflictDialogProps {
     /** The fields that differ; empty for an action that edits none, or when none differs. */
     lines: readonly ConflictLine[];
     onChoose: (choice: EntityConflictChoice) => void;
+    /** Where the dialog sits (Modal's); the phone's is a sheet, drawn as the transaction's is. */
+    placement?: ModalPlacement;
 }
 
 const WHAT: Record<EntityConflictAction, string> = {
@@ -62,53 +66,31 @@ function sentence(
 }
 
 export function EntityConflictDialog({
-    noun, action, gone, cleared = false, note, lines, onChoose,
+    noun, action, gone, cleared = false, note, lines, onChoose, placement = 'centred',
 }: EntityConflictDialogProps) {
+    const sheet = placement === 'sheet';
     const words = sentence(noun, action, gone, cleared, lines.length > 0, note !== undefined);
     return (
-        <Modal
-            open
-            onClose={() => onChoose('cancel')}
+        <ConflictDialogFrame
             titleId="entity-conflict-title"
-            className="max-w-lg"
+            title={`This ${noun} changed while you were editing.`}
+            placement={placement}
+            onCancel={() => onChoose('cancel')}
         >
-            <div className="flex flex-col gap-4 p-5">
-                <h2 id="entity-conflict-title" className="text-base font-semibold text-text">
-                    {`This ${noun} changed while you were editing.`}
-                </h2>
-                {!gone && lines.length > 0 ? (
-                    <table className="w-full text-left text-sm">
-                        <thead>
-                            <tr className="text-xs text-text-muted">
-                                <th scope="col" className="py-1 pr-3 font-medium">Field</th>
-                                <th scope="col" className="py-1 pr-3 font-medium">Your edit</th>
-                                <th scope="col" className="py-1 font-medium">Current</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {lines.map((line) => (
-                                <tr key={line.label} className="border-t border-border align-top">
-                                    <th scope="row" className="py-1 pr-3 font-medium text-text">{line.label}</th>
-                                    <td className="py-1 pr-3 text-text">{line.mine}</td>
-                                    <td className="py-1 text-text">{line.current}</td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                ) : null}
-                {words !== '' ? (
-                    <p className="text-sm leading-relaxed text-text-muted">{words}</p>
-                ) : null}
-                {note !== undefined ? (
-                    <p className="text-sm leading-relaxed text-text-muted">{note}</p>
-                ) : null}
-                <ActionFooter
-                    className="pt-1"
-                    tertiary={{ label: 'Cancel', onClick: () => onChoose('cancel') }}
-                    cancel={{ label: 'Use current', onClick: () => onChoose('current') }}
-                    confirm={gone ? undefined : { label: 'Keep mine', onClick: () => onChoose('mine') }}
-                />
-            </div>
-        </Modal>
+            {!gone && lines.length > 0 ? <ConflictTable lines={lines} sheet={sheet} /> : null}
+            {words !== '' ? (
+                <p className="text-sm leading-relaxed text-text-muted">{words}</p>
+            ) : null}
+            {note !== undefined ? (
+                <p className="text-sm leading-relaxed text-text-muted">{note}</p>
+            ) : null}
+            <ActionFooter
+                className="pt-1"
+                layout={sheet ? 'stacked' : 'inline'}
+                tertiary={{ label: CONFLICT_CHOICE_LABELS.cancel, onClick: () => onChoose('cancel') }}
+                cancel={{ label: CONFLICT_CHOICE_LABELS.current, onClick: () => onChoose('current') }}
+                confirm={gone ? undefined : { label: CONFLICT_CHOICE_LABELS.mine, onClick: () => onChoose('mine') }}
+            />
+        </ConflictDialogFrame>
     );
 }

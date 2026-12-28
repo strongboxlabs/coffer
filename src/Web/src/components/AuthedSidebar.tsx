@@ -9,20 +9,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 import { Link, useLocation, useNavigate, useParams } from '@tanstack/react-router';
 import {
-    AlarmClock,
     ChevronDown,
     Cog,
-    LayoutDashboard,
     LineChart,
-    ListTree,
     LogOut,
     PanelLeftClose,
     PanelLeftOpen,
     RefreshCw,
-    Settings,
     ShieldCheck,
-    Target,
-    BarChart3,
     ChevronRight,
 } from 'lucide-react';
 
@@ -33,15 +27,12 @@ import {
     fetchAccountSubtotals,
     fetchCurrentUser,
     fetchFeedConnections,
-    fetchVisibleLedgers,
     setAccountActive,
-    syncAllConnections,
 } from '@/lib/api';
 import { buildSections, formatTotal, type TypeSection } from '@/lib/accountTree';
-import { performLogout } from '@/lib/auth';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { formatCurrency } from '@/lib/money';
-import { invalidateHomeReads, invalidateLedgerRegister } from '@/lib/registerInvalidation';
+import { invalidateHomeReads } from '@/lib/registerInvalidation';
 import { usePersistedDisclosure } from '@/lib/usePersistedDisclosure';
 import type {
     AccountBalance,
@@ -69,6 +60,11 @@ import { SidebarResizeHandle } from './SidebarResizeHandle';
 import { AttentionDot } from '@/components/AttentionDot';
 import { useLedgerAttention } from '@/lib/useLedgerAttention';
 import { useSystemAttention } from '@/lib/useSystemAttention';
+import { errorMessage } from '@/lib/errorMessage';
+import { DESTINATIONS, isActiveDestination, systemGearLabel } from './railDestinations';
+import { useEffectiveLedger } from './useEffectiveLedger';
+import { useSignOut } from './useSignOut';
+import { useSyncAllConnections } from './useSyncAllConnections';
 
 // AuthedSidebar — left rail for every authed surface.
 //
@@ -82,36 +78,6 @@ import { useSystemAttention } from '@/lib/useSystemAttention';
 // collapses it to a 56px column of icons. Both are remembered in localStorage,
 // and the width is applied before first paint by public/theme-init.js.
 
-const DESTINATIONS = [
-    { to: '/ledgers/$ledgerId', label: 'Overview', icon: LayoutDashboard, suffix: '' },
-    { to: '/ledgers/$ledgerId/budget', label: 'Budget', icon: Target, suffix: '/budget' },
-    // Structure (ADR-0111): accounts, categories and tags, one entry with a tab each. It opens
-    // on Accounts. Exact on that path, because /accounts/<id> is a register, which is not
-    // Structure; the other two tabs are named so they light the entry too.
-    {
-        to: '/ledgers/$ledgerId/accounts', label: 'Structure', icon: ListTree, suffix: '/accounts',
-        exact: true, alsoUnder: ['/categories', '/tags'],
-    },
-    { to: '/ledgers/$ledgerId/reports', label: 'Reports', icon: BarChart3, suffix: '/reports' },
-    { to: '/ledgers/$ledgerId/securities', label: 'Securities', icon: LineChart, suffix: '/securities' },
-    { to: '/ledgers/$ledgerId/reminders', label: 'Reminders', icon: AlarmClock, suffix: '/reminders' },
-    { to: '/ledgers/$ledgerId/settings', label: 'Settings', icon: Settings, suffix: '/settings' },
-] as const;
-
-type Destination = (typeof DESTINATIONS)[number];
-
-function isActiveDestination(d: Destination, ledgerId: string, pathname: string): boolean {
-    const base = `/ledgers/${ledgerId}`;
-    const target = `${base}${d.suffix}`;
-    if (d.suffix === '') return pathname === base;
-    if ('exact' in d && d.exact) {
-        if (pathname === target) return true;
-        return 'alsoUnder' in d
-            && d.alsoUnder.some((s) => pathname === `${base}${s}` || pathname.startsWith(`${base}${s}/`));
-    }
-    return pathname === target || pathname.startsWith(`${target}/`);
-}
-
 /** The keyboard shortcut that collapses and expands the rail. */
 const TOGGLE_HINT = 'Ctrl+\\';
 
@@ -119,8 +85,7 @@ export function AuthedSidebar() {
     const queryClient = useQueryClient();
     const navigate = useNavigate();
 
-    const { ledgerId: routeLedgerId, accountId } = useParams({ strict: false }) as {
-        ledgerId?: string;
+    const { accountId } = useParams({ strict: false }) as {
         accountId?: string;
     };
     const { pathname } = useLocation();
@@ -130,25 +95,8 @@ export function AuthedSidebar() {
         queryKey: ['me'],
         queryFn: fetchCurrentUser,
     });
-    const ledgersQuery = useQuery({
-        queryKey: ['ledgers'],
-        queryFn: fetchVisibleLedgers,
-    });
-
-    // Effective ledger for the rail. On non-ledger surfaces (e.g. /system, the
-    // landing) the route carries no ledgerId, which would collapse the rail to a
-    // dead "No ledger selected". Fall back to the last ledger viewed this
-    // session, then to the first visible ledger — so the destinations + account
-    // nav stay put and clicking one returns to a ledger. Only truly empty when
-    // the user has no ledgers at all.
-    const [lastLedgerId, setLastLedgerId] = useState<string | undefined>(undefined);
-    useEffect(() => {
-        if (routeLedgerId) setLastLedgerId(routeLedgerId);
-    }, [routeLedgerId]);
-    // The last ledger viewed only while the list still offers it: one the reader deleted,
-    // or removed themselves from, is not theirs to open, and the rail moves on past it.
-    const remembered = ledgersQuery.data?.some((l) => l.id === lastLedgerId) ? lastLedgerId : undefined;
-    const ledgerId = routeLedgerId ?? remembered ?? ledgersQuery.data?.[0]?.id;
+    // The ledger the rail answers for, resolved past routes that carry none (useEffectiveLedger).
+    const { ledgerId, ledgersQuery } = useEffectiveLedger();
 
     // One fetch for all three indicators in this rail, shared with the ones on the
     // Manage ledgers page and the Notifications tab (FU-049). React Query serves every
@@ -157,34 +105,27 @@ export function AuthedSidebar() {
     const attention = useLedgerAttention();
     // What the INSTALLATION needs, behind the gear (admins only; ADR-0102 amended for ADR-0110).
     const systemAttention = useSystemAttention();
-    const gearLabel = systemAttention.gearSentence
-        ? `System settings: ${systemAttention.gearSentence}`
-        : 'System settings';
+    const gearLabel = systemGearLabel(systemAttention.gearSentence);
     const thisLedger = attention.severityFor(ledgerId);
     const thisLedgerCount = attention.countFor(ledgerId);
 
     // "Sync all" lives next to the ledger picker — the ledger-wide pull, shown
-    // only when this ledger actually has bank connections.
+    // only when this ledger actually has bank connections and the reader may write
+    // (the server refuses a viewer's POST).
     const connectionsQuery = useQuery({
         queryKey: ['feed-connections', ledgerId],
         queryFn: () => fetchFeedConnections(ledgerId!),
         enabled: !!ledgerId,
     });
     const hasConnections = (connectionsQuery.data?.length ?? 0) > 0;
-    const syncAllMutation = useMutation({
-        mutationFn: () => syncAllConnections(ledgerId!),
-        // A ledger-wide pull touches transactions + balances across accounts.
-        // Refresh the register surface (rows via the ADR-0079 canonical key, plus
-        // buckets / accounts / holdings) and the feed status the settings panel
-        // shows — instead of a blanket invalidate that still couldn't reach the
-        // register's bespoke row window.
-        onSuccess: () => {
-            invalidateLedgerRegister(queryClient, ledgerId!);
-            queryClient.invalidateQueries({ queryKey: ['feed-connections', ledgerId] });
-            queryClient.invalidateQueries({ queryKey: ['ledger-operations', ledgerId] });
-            queryClient.invalidateQueries({ queryKey: ['feed-connection-accounts', ledgerId] });
-        },
-    });
+    // The pull and what it refreshes are one hook, shared with the phone's Go-to sheet.
+    const syncAllMutation = useSyncAllConnections(ledgerId);
+    // The rail stays mounted across a ledger switch, so a refusal is one ledger's: it goes
+    // with the switch, and a pull still in flight for the old ledger is no longer followed.
+    const { reset: resetSyncAll } = syncAllMutation;
+    useEffect(() => {
+        resetSyncAll();
+    }, [ledgerId, resetSyncAll]);
 
     // Collapsed to the icon rail, per browser: the same persisted flag the
     // pinned-reports disclosure below uses (the hook reads it synchronously, so
@@ -323,13 +264,7 @@ export function AuthedSidebar() {
     // the small chevron button that opens it.
     const ledgerPickerRef = useRef<HTMLDivElement | null>(null);
 
-    const logoutMutation = useMutation({
-        mutationFn: performLogout,
-        onSettled: () => {
-            queryClient.clear();
-            navigate({ to: '/login', replace: true });
-        },
-    });
+    const logoutMutation = useSignOut();
 
     const displayName =
         userQuery.data?.displayName ?? userQuery.data?.username ?? '';
@@ -571,7 +506,7 @@ export function AuthedSidebar() {
                         <ChevronDown className="size-icon-sm shrink-0 text-text-subtle" aria-hidden />
                     </button>
                 )}
-                {ledgerId && hasConnections ? (
+                {ledgerId && hasConnections && canEdit ? (
                     <IconButton
                         aria-label={
                             syncAllMutation.isPending
@@ -592,6 +527,13 @@ export function AuthedSidebar() {
                     </IconButton>
                 ) : null}
             </div>
+            {/* A refused pull says so, in the server's words, as the phone's Go-to sheet does,
+                where the button that made the pull is offered. */}
+            {ledgerId && hasConnections && canEdit && syncAllMutation.isError ? (
+                <p role="alert" className="border-b border-border bg-surface px-3 py-1.5 text-xs text-state-danger">
+                    {errorMessage(syncAllMutation.error, 'Could not sync the connections.')}
+                </p>
+            ) : null}
 
             <SidebarNav>
                 {/* Per-ledger destinations — persistent, 1-click from anywhere

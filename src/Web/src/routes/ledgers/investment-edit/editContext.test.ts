@@ -52,10 +52,10 @@ function registerInline(editingHeaderId: string, accountId: string, legs: Invest
         const providerSecurityHint = resolvedHint && canonical.providerKey
             ? { providerKey: canonical.providerKey, providerSecurityId: resolvedHint }
             : undefined;
-        return { headerId: editingHeaderId, initialDraft: draft, providerSecurityHint, needsReview: canonical.needsReview, inherited };
+        return { headerId: editingHeaderId, initialDraft: draft, providerSecurityHint, needsReview: canonical.needsReview, inherited, fromFeed: true };
     }
     const draft = legsToDraft(canonical.investmentAction as LedgerInvestmentAction, accountId, headerFields, legs);
-    return { headerId: editingHeaderId, initialDraft: draft, needsReview: canonical.needsReview, inherited };
+    return { headerId: editingHeaderId, initialDraft: draft, needsReview: canonical.needsReview, inherited, fromFeed: false };
 }
 
 const BROKERAGE = '11111111-1111-1111-1111-111111111111';

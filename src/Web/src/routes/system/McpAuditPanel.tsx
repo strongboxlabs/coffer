@@ -1,30 +1,11 @@
 import { useId, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
 
-import { fetchMcpAudit, clearMcpAudit, type McpInvocationStatus } from '@/lib/api';
 import { errorMessage } from '@/lib/errorMessage';
 import { Button } from '@/components/ui/Button';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 
-const AUDIT_KEY = ['admin-mcp-audit'] as const;
-
-/**
- * How each lifecycle state (ADR-0086) reads in the log. `ok` is the silent
- * baseline (no marker); the other three are called out because they are the
- * outcomes an oversight log exists to surface — `pending` includes a call whose
- * process died before it could finalize (a visible unknown), and `cancelled` is
- * a client timeout/abort, distinct from a tool error.
- */
-const STATUS_UI: Record<
-    Exclude<McpInvocationStatus, 'ok'>,
-    { marker: string; label: string }
-> = {
-    error: { marker: '⚠', label: 'error' },
-    cancelled: { marker: '⊘', label: 'cancelled' },
-    pending: { marker: '⋯', label: 'pending' },
-};
+import { MCP_STATUS_UI as STATUS_UI, useMcpAudit } from './useMcpAudit';
 
 /**
  * Admin — the MCP write-tool audit (ADR-0081 D3): who ran which write tool, when,
@@ -34,15 +15,9 @@ const STATUS_UI: Record<
  * tab; when MCP is off the endpoint 404s and we show a hint.
  */
 export function McpAuditPanel() {
-    const queryClient = useQueryClient();
-    const query = useQuery({ queryKey: AUDIT_KEY, queryFn: () => fetchMcpAudit(100), retry: false });
-    const clear = useMutation({
-        mutationFn: () => clearMcpAudit(),
-        onSuccess: () => queryClient.invalidateQueries({ queryKey: AUDIT_KEY }),
-    });
+    const { query, entries, clear } = useMcpAudit();
     const [clearOpen, setClearOpen] = useState(false);
 
-    const entries = query.data;
     // Clear log empties the list and goes with it: focus goes to the list
     // itself, which has no add control (ADR-0023 §L).
     const listRef = useRef<HTMLDivElement | null>(null);

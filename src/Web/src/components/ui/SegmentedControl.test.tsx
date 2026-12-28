@@ -25,6 +25,86 @@ describe('SegmentedControl', () => {
         }
     });
 
+    it('takes the touch size on a phone: 44px segments sharing the row', () => {
+        render(<SegmentedControl label="View" size="touch" options={OPTIONS} value="a" onChange={vi.fn()} />);
+
+        for (const b of screen.getAllByRole('button')) {
+            expect(b).toHaveClass('h-control-44px', 'flex-1');
+        }
+    });
+
+    it('colours the touch segments as the toolbar sizes: the chosen one the soft accent, the others muted', () => {
+        const { unmount } = render(<SegmentedControl label="View" options={OPTIONS} value="a" onChange={vi.fn()} />);
+        const desktop = screen.getByRole('button', { name: 'Alpha' });
+        const desktopChosen = ['bg-accent-soft', 'text-accent-soft-text'].filter((c) => desktop.classList.contains(c));
+        unmount();
+        render(<SegmentedControl label="View" size="touch" options={OPTIONS} value="a" onChange={vi.fn()} />);
+
+        const chosen = screen.getByRole('button', { name: 'Alpha' });
+        expect(desktopChosen).toEqual(['bg-accent-soft', 'text-accent-soft-text']);
+        expect(chosen).toHaveClass('bg-accent-soft', 'text-accent-soft-text', 'font-medium');
+        expect(chosen).not.toHaveClass('bg-accent');
+        expect(chosen).not.toHaveClass('text-text-inverse');
+        expect(chosen).not.toHaveClass('font-semibold');
+        const other = screen.getByRole('button', { name: /Beta/ });
+        expect(other).toHaveClass('text-text-muted', 'bg-surface');
+        expect(other).not.toHaveClass('text-text');
+        expect(other).not.toHaveClass('bg-accent-soft');
+    });
+
+    it('draws the touch segments as one bar: no gap or padding, a rule between, corners clipped', () => {
+        render(<SegmentedControl label="View" size="touch" options={OPTIONS} value="a" onChange={vi.fn()} />);
+
+        const group = screen.getByRole('group', { name: 'View' });
+        expect(group).toHaveClass('overflow-hidden');
+        expect(group).not.toHaveClass('gap-0.5');
+        expect(group).not.toHaveClass('p-0.5');
+        expect(screen.getByRole('button', { name: 'Alpha' })).not.toHaveClass('border-l');
+        expect(screen.getByRole('button', { name: /Beta/ })).toHaveClass('border-l', 'border-border');
+    });
+
+    it('draws the touch focus ring inside its segment, so the bar\'s clipped frame and the next segment cannot hide it', () => {
+        render(<SegmentedControl label="View" size="touch" options={OPTIONS} value="a" onChange={vi.fn()} />);
+
+        for (const b of screen.getAllByRole('button')) {
+            expect(b).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-inset', 'focus-visible:ring-offset-0', 'rounded-none');
+            expect(b).not.toHaveClass('rounded');
+            expect(b).not.toHaveClass('focus-visible:ring-offset-1');
+        }
+    });
+
+    it('rings every touch segment in the accent, inside it', () => {
+        render(<SegmentedControl label="View" size="touch" options={OPTIONS} value="a" onChange={vi.fn()} />);
+
+        for (const b of screen.getAllByRole('button')) {
+            expect(b).toHaveClass('focus-visible:ring-accent', 'focus-visible:ring-inset');
+            expect(b).not.toHaveClass('focus-visible:ring-text-inverse');
+        }
+    });
+
+    it('keeps the outside ring and the rounded corners on the toolbar sizes', () => {
+        for (const size of ['sm', 'md'] as const) {
+            const { unmount } = render(<SegmentedControl label="View" size={size} options={OPTIONS} value="a" onChange={vi.fn()} />);
+
+            for (const b of screen.getAllByRole('button')) {
+                expect(b).toHaveClass('rounded', 'focus-visible:ring-accent', 'focus-visible:ring-offset-1');
+                expect(b).not.toHaveClass('focus-visible:ring-inset');
+                expect(b).not.toHaveClass('rounded-none');
+            }
+            unmount();
+        }
+    });
+
+    it('keeps the soft fill and the gap on the toolbar sizes', () => {
+        for (const size of ['sm', 'md'] as const) {
+            const { unmount } = render(<SegmentedControl label="View" size={size} options={OPTIONS} value="a" onChange={vi.fn()} />);
+
+            expect(screen.getByRole('button', { name: 'Alpha' })).toHaveClass('bg-accent-soft', 'text-accent-soft-text');
+            expect(screen.getByRole('group', { name: 'View' })).toHaveClass('gap-0.5', 'p-0.5');
+            unmount();
+        }
+    });
+
     it('chooses on click and on the keyboard', async () => {
         const onChange = vi.fn();
         render(<SegmentedControl label="View" options={OPTIONS} value="a" onChange={onChange} />);

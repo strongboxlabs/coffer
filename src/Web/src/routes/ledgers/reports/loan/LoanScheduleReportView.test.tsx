@@ -30,8 +30,10 @@ const ACCOUNTS = [
     account({ id: 'acct-checking', name: 'Everyday Checking', accountType: 'bank' }),
 ];
 
-function open(search = 'kind=loan-schedule', answer: (q: URLSearchParams) => LoanScheduleResult = () => mortgageSchedule()) {
-    const { stub, router } = renderReportView(search, ACCOUNTS);
+function open(
+    search = 'kind=loan-schedule', answer: (q: URLSearchParams) => LoanScheduleResult = () => mortgageSchedule(), role = 'owner',
+) {
+    const { stub, router } = renderReportView(search, ACCOUNTS, role);
     stub.on('GET', /\/reports\/loan-schedule$/, (call: StubbedCall) => answer(call.search));
     return { stub, router };
 }
@@ -155,6 +157,13 @@ describe('Loan schedule', () => {
         await waitFor(() => expect(asked(stub).at(-1)!.search.get('loanAccountId')).toBe(CAR_LOAN));
         expect(router.state.location.search).toMatchObject({ kind: 'loan-schedule', loanAccountId: CAR_LOAN });
         expect(await screen.findByText(/^This loan has no terms yet\./)).toBeInTheDocument();
+    });
+
+    it('says "loan terms" as plain words, with no editor to open, to a viewer', async () => {
+        open('kind=loan-schedule', () => mortgageSchedule(), 'viewer');
+        await table();
+        expect(screen.getByText('loan terms')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'loan terms' })).toBeNull();
     });
 
     it('opens the account editor from "loan terms", and runs again when it is saved', async () => {

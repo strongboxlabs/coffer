@@ -1,6 +1,10 @@
 import { useMemo, useState } from 'react';
+import { todayInputValue } from '@/lib/dates';
 import type { LedgerInvestmentAction } from '@/lib/types';
 import { isDividendAction, type DraftDefaults } from '../accountDefaults';
+import {
+    applyLinkedEdit, NOTHING_DERIVED, type LinkedFigure, type LinkedFlags,
+} from '../linkedFigures';
 import { type InvestmentTxnDraft, validate, type ValidationErrors } from '../validation';
 
 /**
@@ -45,6 +49,20 @@ export interface InvestmentTxnDraftHook {
     setFeeAccountId:       (next: string | null) => void;
     setFeeAmount:          (next: number | null) => void;
     setTags:               (next: readonly string[]) => void;
+    /** Whether the share count held was worked out from the amount and price, not typed. */
+    sharesDerived: boolean;
+    /** Whether the Amount held was worked out from shares × price, not typed or stored. */
+    amountDerived: boolean;
+    /**
+     * An edit of Shares, Price or Amount, with what it implies for the other two
+     * (linkedFigures.ts), applied in one update. The raw `setShares`, `setPrice` and
+     * `setAmount` change only their own figure.
+     */
+    editLinked: (
+        figure: LinkedFigure,
+        value: number | null,
+        context: { action: LedgerInvestmentAction; currency: string | null },
+    ) => void;
     /** Reset to a fresh draft (cancel + start over). */
     reset: () => void;
 }
@@ -52,7 +70,8 @@ export interface InvestmentTxnDraftHook {
 function makeInitial(brokerageAccountId: string): InvestmentTxnDraft {
     return {
         brokerageAccountId,
-        postedAt: new Date().toISOString().slice(0, 10),
+        // The day it is where the person is (the day a date input shows), not the UTC day.
+        postedAt: todayInputValue(),
         transactedAt: '',
         action: null,
         payee: '',
@@ -96,7 +115,18 @@ export function useInvestmentTxnDraft(args: {
         () => args.initial ?? makeInitial(args.brokerageAccountId),
         [args.initial, args.brokerageAccountId],
     );
-    const [draft, setDraft] = useState<InvestmentTxnDraft>(initial);
+    // The draft and the two facts the Shares / Price / Amount link keeps beside it are one
+    // state, so a linked edit moves all three in a single update.
+    const [held, setHeld] = useState<{ draft: InvestmentTxnDraft; linked: LinkedFlags }>(
+        () => ({ draft: initial, linked: NOTHING_DERIVED }),
+    );
+    const draft = held.draft;
+    function setDraft(change: (prev: InvestmentTxnDraft) => InvestmentTxnDraft) {
+        setHeld((prev) => {
+            const next = change(prev.draft);
+            return next === prev.draft ? prev : { ...prev, draft: next };
+        });
+    }
 
     const errors = useMemo(() => validate(draft), [draft]);
     const isValid = Object.keys(errors).length === 0;
@@ -169,7 +199,14 @@ export function useInvestmentTxnDraft(args: {
                 : {}),
         })),
         setTags:               (v) => update('tags', v),
-        reset:                 () => setDraft(initial),
+        sharesDerived:         held.linked.sharesDerived,
+        amountDerived:         held.linked.amountDerived,
+        editLinked:            (figure, value, context) => setHeld((prev) => {
+            const next = applyLinkedEdit(
+                prev.draft, { figure, value, action: context.action, currency: context.currency }, prev.linked);
+            return { draft: next.draft, linked: next.flags };
+        }),
+        reset:                 () => setHeld({ draft: initial, linked: NOTHING_DERIVED }),
     };
 }
 

@@ -516,8 +516,10 @@ describe('a write that refreshes the accounts refreshes the home screen (ADR-007
         // invalidateLedgerRegister refreshes the accounts, beside its call of invalidateHomeReads.
         expect(helper!.filter((r) => r.accounts && r.home)).toHaveLength(1);
         for (const page of [
-            'routes/ledgers/register/bank/BankRegisterPage.tsx',
-            'routes/ledgers/register/investment/InvestmentRegisterPage.tsx',
+            // The bank register's writes, and their refreshes, live in its actions hook.
+            'routes/ledgers/register/bank/useBankRegisterActions.ts',
+            // The investment register's writes, and their refreshes, live in its actions hook.
+            'routes/ledgers/register/investment/useInvestmentRegisterActions.ts',
         ]) {
             expect(allRefreshes().get(page)?.some((r) => r.accounts), page).toBe(true);
         }

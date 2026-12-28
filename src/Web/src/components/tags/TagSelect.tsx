@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 
 import { useFieldSizeClass } from '@/components/ui/fieldSize';
 import { usePendingButtonProps } from '@/components/ui/pending';
@@ -8,6 +8,7 @@ import { TAG_LIMIT } from '@/lib/annotations/notes';
 import type { TagDto } from '@/lib/types';
 
 import { TagLine } from './TagLine';
+import { TAG_MAX_LENGTH, useTagPicker } from './useTagPicker';
 
 /**
  * The tag editor: a readable strip, and a button that opens a checkbox list.
@@ -32,8 +33,6 @@ import { TagLine } from './TagLine';
  * once it outgrows the panel, scrolling a list is not a search.
  */
 
-const TAG_MAX_LENGTH = 64;
-
 /** The list's cap when there is room for it. */
 const LIST_MAX_HEIGHT = 160;
 
@@ -54,7 +53,7 @@ const PANEL_WIDTH = 320;
 const EDGE = 8;
 
 /** The strip's text while the set is empty and nothing is inherited. */
-const EMPTY_PLACEHOLDER = 'Tags (optional)';
+export const EMPTY_PLACEHOLDER = 'Tags (optional)';
 
 export function TagSelect({
     id,
@@ -115,48 +114,17 @@ export function TagSelect({
     const sizeClass = useFieldSizeClass();
     const [open, setOpen] = useState(false);
     const [place, setPlace] = useState<{ top: number; left: number; list: number } | null>(null);
-    const [filter, setFilter] = useState('');
     const rootRef = useRef<HTMLSpanElement>(null);
     const buttonRef = useRef<HTMLButtonElement>(null);
     const filterRef = useRef<HTMLInputElement>(null);
     const listId = useId();
 
-    // While this side inherits, the set the user is editing is the inherited
-    // one: unpicking an inherited tag or adding to it starts from what the row
-    // shows, so the first change keeps the rest of what was there.
-    const inheriting = tags.length === 0 && (placeholderTags?.length ?? 0) > 0;
-    const effective = inheriting ? placeholderTags! : tags;
-
-    const applied = useMemo(
-        () => new Set(effective.map((t) => t.toLowerCase())),
-        [effective],
-    );
-
-    // Just the dictionary. An applied tag is ALWAYS in it — txn_header_tags and
-    // txn_leg_tags both carry a composite FK into tags(id, ledger_id) — so a
-    // missing one means the fetch has not finished or something upstream is
-    // broken, neither of which this control should paper over. Synthesising a
-    // row for it was the first thing tried here and it lied: the stand-in
-    // carried no colour, so a tag that has one would have rendered without.
-    const pool = useMemo(
-        () => [...allTags].sort((a, b) =>
-            a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
-        [allTags],
-    );
-
-    const matches = useMemo(() => {
-        const q = filter.trim().toLowerCase();
-        return q.length === 0 ? pool : pool.filter((t) => t.name.toLowerCase().includes(q));
-    }, [pool, filter]);
-
-    // Offer creation only for a name that is not already in the dictionary —
-    // case-insensitively, matching how the server resolves it.
-    const trimmed = filter.trim();
-    const canCreate =
-        trimmed.length > 0
-        && trimmed.length <= TAG_MAX_LENGTH
-        && !pool.some((t) => t.name.toLowerCase() === trimmed.toLowerCase())
-        && effective.length < maxCount;
+    // The set being edited, the dictionary, the filter and the create rule are
+    // the picker's (useTagPicker); this component draws them as a popover.
+    const {
+        filter, setFilter, inheriting, effective, pool, matches,
+        createName: trimmed, canCreate, isApplied, isBlocked, toggle, create: createTag,
+    } = useTagPicker({ tags, allTags, onChange, placeholderTags, maxCount });
 
     useEffect(() => {
         if (!open) return;
@@ -174,7 +142,7 @@ export function TagSelect({
     useEffect(() => {
         if (open && placed) filterRef.current?.focus();
         else if (!open) setFilter('');
-    }, [open, placed]);
+    }, [open, placed, setFilter]);
 
     // The panel is FIXED to the viewport, placed once when it opens, and closed
     // the moment anything scrolls.
@@ -248,19 +216,9 @@ export function TagSelect({
         return () => { cancelAnimationFrame(frame); dispose(); };
     }, [open]);
 
-    const toggle = (name: string) => {
-        const lower = name.toLowerCase();
-        if (applied.has(lower)) {
-            onChange(effective.filter((t) => t.toLowerCase() !== lower));
-        } else if (effective.length < maxCount) {
-            onChange([...effective, name]);
-        }
-    };
-
     const create = () => {
         if (!canCreate) return;
-        onChange([...effective, trimmed]);
-        setFilter('');
+        createTag();
         filterRef.current?.focus();
     };
 
@@ -401,7 +359,7 @@ export function TagSelect({
                             </p>
                         ) : (
                             matches.map((t) => {
-                                const on = applied.has(t.name.toLowerCase());
+                                const on = isApplied(t.name);
                                 return (
                                     <label
                                         key={t.id}
@@ -413,7 +371,7 @@ export function TagSelect({
                                             // Square, not round. A checkbox is the
                                             // one shape that says "several".
                                             onChange={() => toggle(t.name)}
-                                            disabled={!on && effective.length >= maxCount}
+                                            disabled={isBlocked(t.name)}
                                             className="size-icon-xs shrink-0 cursor-pointer"
                                         />
                                         {t.color === null ? null : (

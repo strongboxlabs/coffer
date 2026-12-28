@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-    clearShown, flattenRows, matchOptions, scrollToShow, selectShown, toggleId, visibleWindow,
+    clearShown, flattenRows, matchOptions, scrollToShow, selectShown, shownCountLabel, toggleId, visibleWindow,
     type CheckListOption,
 } from './checkListModel';
 
@@ -11,6 +11,14 @@ import {
 const opt = (id: string, label: string, over: Partial<CheckListOption> = {}): CheckListOption => ({ id, label, ...over });
 
 const OPTIONS = [opt('a', 'Alpha Fund', { searchText: 'ALF' }), opt('b', 'Beta Fund'), opt('c', 'Gamma Trust')];
+
+describe('shownCountLabel', () => {
+    it('says the count with thousands separated', () => {
+        expect(shownCountLabel(0)).toBe('0 shown');
+        expect(shownCountLabel(1)).toBe('1 shown');
+        expect(shownCountLabel(1234)).toBe('1,234 shown');
+    });
+});
 
 describe('matchOptions', () => {
     it('keeps every option for an empty or blank search', () => {

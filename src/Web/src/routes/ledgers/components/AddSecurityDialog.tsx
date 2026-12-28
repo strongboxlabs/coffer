@@ -1,10 +1,10 @@
-import { useMutation } from '@/lib/mutation';
-
-import { ApiError, createSecurity } from '@/lib/api';
-import type { CreateSecurityRequest } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
+import {
+    FieldSizeContext, FieldTextContext, NO_FIELD_SIZE, NO_FIELD_TEXT,
+} from '@/components/ui/fieldSize';
 import { Modal } from '@/components/ui/Modal';
 import { SecurityFormFields, useSecurityForm } from './SecurityForm';
+import { useCreateSecurity } from './useCreateSecurity';
 
 /**
  * Modal form for creating one security in the ledger's catalog.
@@ -46,60 +46,57 @@ export function AddSecurityDialog({
 }) {
     const form = useSecurityForm({ ticker: initialTicker, name: initialName, cusip: initialCusip });
 
-    const createMutation = useMutation({
-        mutationFn: (body: CreateSecurityRequest) => createSecurity(ledgerId, body),
-        onSuccess: ({ securityId }) => onCreated(securityId),
-    });
-
-    const saveDisabled = !form.isValid;
+    const create = useCreateSecurity({ ledgerId, form, onCreated });
+    const { saveDisabled, errorCode } = create;
 
     function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
-        if (saveDisabled || createMutation.isPending) return;
-        createMutation.mutate(form.buildCreatePayload());
+        create.submit();
     }
-
-    const errorCode = createMutation.error instanceof ApiError
-        ? createMutation.error.code
-        : undefined;
 
     return (
         <Modal open onClose={onClose} titleId="add-security-title" className="max-w-md">
-            <form onSubmit={handleSubmit}>
-                <header className="border-b border-border px-4 py-3">
-                    <h2 id="add-security-title" className="text-base font-semibold">Add security</h2>
-                </header>
-                <div className="space-y-3 p-4">
-                    <SecurityFormFields form={form} errorCode={errorCode} />
+            {/* The dialog does not portal, so it sits under whatever sizing layout opened it (the
+                investment editor's narrow dialog); its fields keep the dialog's own size. */}
+            <FieldSizeContext.Provider value={NO_FIELD_SIZE}>
+            <FieldTextContext.Provider value={NO_FIELD_TEXT}>
+                    <form onSubmit={handleSubmit}>
+                        <header className="border-b border-border px-4 py-3">
+                            <h2 id="add-security-title" className="text-base font-semibold">Add security</h2>
+                        </header>
+                        <div className="space-y-3 p-4">
+                            <SecurityFormFields form={form} errorCode={errorCode} />
 
-                    {createMutation.isError && errorCode === undefined ? (
-                        <p role="alert" className="text-xs text-state-danger">
-                            {(createMutation.error as Error).message}
-                        </p>
-                    ) : null}
-                </div>
-                <footer className="flex justify-end gap-2 border-t border-border bg-surface-muted/30 px-4 py-2">
-                    <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        onClick={onClose}
-                        pending={createMutation.isPending}
-                    >
-                        Cancel
-                    </Button>
-                    <Button
-                        type="submit"
-                        variant="primary"
-                        size="sm"
-                        disabled={saveDisabled}
-                        pending={createMutation.isPending}
-                        pendingLabel="Saving…"
-                    >
-                        Save
-                    </Button>
-                </footer>
-            </form>
+                            {create.errorMessage !== null ? (
+                                <p role="alert" className="text-xs text-state-danger">
+                                    {create.errorMessage}
+                                </p>
+                            ) : null}
+                        </div>
+                        <footer className="flex justify-end gap-2 border-t border-border bg-surface-muted/30 px-4 py-2">
+                            <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={onClose}
+                                pending={create.isPending}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                type="submit"
+                                variant="primary"
+                                size="sm"
+                                disabled={saveDisabled}
+                                pending={create.isPending}
+                                pendingLabel="Saving…"
+                            >
+                                Save
+                            </Button>
+                        </footer>
+                    </form>
+            </FieldTextContext.Provider>
+            </FieldSizeContext.Provider>
         </Modal>
     );
 }

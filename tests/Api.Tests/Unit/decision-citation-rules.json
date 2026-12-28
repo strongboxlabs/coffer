@@ -1,0 +1,218 @@
+{
+  "about": "The citation rule, in one place. The .NET catalog test and the pre-commit script both read this file, so they apply the same rule. Change a regex, a list or a probe here, never in either reader. Every regex is written in the syntax .NET and JavaScript read the same way: lookbehind and lookahead are fine; no possessive quantifiers, atomic groups, inline modifiers, named groups, anchors other than ^ and $, and no \\d, \\s, \\w or \\p (the two engines read them differently: \\s holds U+0085 in .NET and U+FEFF in JavaScript, so write the Space part or a class). A pattern may name a part as <<Name>>, which both readers replace with that part's text before compiling.",
+
+  "regex": {
+    "Citation": {
+      "about": "A bare decision number: D and one to three digits, not part of a longer word or a path.",
+      "pattern": "(?<![A-Za-z0-9_\\-])D[0-9]{1,3}(?![A-Za-z0-9_/])",
+      "ignoreCase": false
+    },
+    "FormatSpecifierBefore": {
+      "about": "A format specifier: inside an interpolation hole after its colon, or ToString's argument. Matched against the text of the line before the number.",
+      "pattern": "(?:\\{[^{}\\n]*:|ToString\\(\")$",
+      "ignoreCase": false
+    },
+    "CommentWrap": {
+      "about": "A wrapped comment line reads as one line: the break and the next line's comment marker.",
+      "pattern": "\\r?\\n[ \\t]*(?:///|//|--|\\*|#)?[ \\t]*",
+      "ignoreCase": false
+    },
+    "RunBefore": {
+      "about": "The citations already in the run before this one, back to its first, with their separators: in an ADR reference followed by D11 Step A, Step M, D15, everything after the ADR reference.",
+      "pattern": "(?:(?:§?D[0-9]{1,3}(?: [a-z]\\b)?|Step [A-Z0-9]\\b)(?:<<Space>>*(?:,|/|–|—|-|\\band\\b|\\bor\\b|&)<<Space>>*|<<Space>>+))*§?$",
+      "ignoreCase": false
+    },
+    "AdrReferenceBefore": {
+      "about": "An ADR reference, or several joined by slashes, at the end of the text before a run.",
+      "pattern": "ADR-[0-9]{4}(?:/[0-9]{4})*<<Space>>*$",
+      "ignoreCase": false
+    },
+    "NumberedDecision": {
+      "about": "The word decision or resolution and a number, with an optional letter, on one line or across a wrapped comment line. An ADR reference before it does not make it a citation.",
+      "pattern": "(?<![A-Za-z0-9_\\-])(?:[Dd]ecisions?|[Rr]esolutions?)<<Gap>>[0-9]{1,3}[a-z]?(?![A-Za-z0-9_])",
+      "ignoreCase": false
+    },
+    "SpecSection": {
+      "about": "A spec and a section number, three ways: the word (or a file name ending in it) and the number after it; the number written into a name, its parts joined by underscores; and the marked section first, then of the and up to three words ending in the word. A letter before the word makes it part of a type name, not a citation.",
+      "pattern": "(?<![A-Za-z0-9])spec(?:\\.md)?(?:'s)?(?:[ \\t]*(?=§)|<<Gap>>)<<SectionNumber>>(?![A-Za-z0-9_])|(?<![A-Za-z0-9])spec_[0-9]+(?:_[0-9]+)*(?![0-9])|(?<![A-Za-z0-9])<<SectionMark>>[0-9]+(?:\\.[0-9]+)*<<Gap>>of(?:<<Gap>>the)?<<Gap>>(?:[A-Za-z]+(?:<<Gap>>|-)){0,3}spec(?![A-Za-z0-9])",
+      "ignoreCase": true
+    }
+  },
+
+  "parts": {
+    "Space": "[\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]",
+    "Gap": "(?:[ \\t]+|[ \\t]*\\r?\\n[ \\t]*(?:///|//|--|\\*|#|>)?[ \\t]*)",
+    "SectionMark": "(?:§[ \\t]*|sections?<<Gap>>§?[ \\t]*)",
+    "SectionNumber": "<<SectionMark>>?[0-9]+(?:\\.[0-9]+)*"
+  },
+
+  "forbidden": [
+    { "pattern": "(?<!\\\\)\\\\[ZzAGpPdDwWsS]", "example": "a\\s", "reason": "an escape .NET and JavaScript read differently: write a class such as [0-9]" },
+    { "pattern": "(?<!\\\\)[*+?}]\\+", "example": "a*+", "reason": "a possessive quantifier, which JavaScript rejects" },
+    { "pattern": "\\(\\?>", "example": "(?>a)", "reason": "an atomic group, which JavaScript rejects" },
+    { "pattern": "\\(\\?(?:[imnsx]+-?[imnsx]*|-[imnsx]+)[:)]", "example": "(?i)a", "reason": "an inline modifier: use the ignoreCase field" },
+    { "pattern": "\\(\\?(?:<[A-Za-z_]|')", "example": "(?<n>a)", "reason": "a named group" },
+    { "pattern": "\\(\\?#", "example": "(?#c)a", "reason": "an inline comment" }
+  ],
+
+  "scope": {
+    "roots": ["src", "tests", "db"],
+    "extensions": [".cs", ".ts", ".tsx", ".js", ".mjs", ".sql", ".sh", ".ps1"],
+    "skippedDirectories": ["bin", "obj", "node_modules", "dist", "wwwroot", "coverage", "test-results", "playwright-report"],
+    "numberedRoots": ["src", "tests", "db", "scripts", "docs", ".github"],
+    "numberedExtraExtensions": [".md", ".yml", ".yaml"]
+  },
+
+  "failClosed": {
+    "citation": {
+      "minFiles": 1500,
+      "minCited": 300,
+      "mustContainSuffix": [
+        "db/migrations/264_annotation_data.sql",
+        "src/Web/src/routes/ledgers/register/shell/RegisterRow.tsx"
+      ]
+    },
+    "numbered": {
+      "minFiles": 1600,
+      "mustContainSuffix": [
+        "docs/decisions/0109-overview-is-an-attention-first-home.md",
+        "src/Web/src/routes/ledgers/BudgetPage.tsx",
+        "src/Web/README.md",
+        "scripts/audit-no-raw-sql.sh",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/workflows/ci.yml"
+      ],
+      "mustContainExact": ["README.md"]
+    },
+    "spec": {
+      "minFiles": 1600,
+      "mustContainSuffix": [
+        "src/Api/Provisioning/Demo/DemoProvenance.cs",
+        "tests/Importer.Moneydance.Tests/Demo/DemoHouseholdTests.cs",
+        "docs/decisions/0091-one-category-taxonomy.md",
+        "scripts/audit-no-raw-sql.sh"
+      ],
+      "mustContainExact": ["README.md"]
+    }
+  },
+
+  "messages": {
+    "citation": "A bare decision number names no record. Write the ADR it lives in (\"ADR-0108 D7\"), or state the rule where no ADR records it:",
+    "numbered": "A numbered decision names no record anyone here can open. Cite the ADR decision it maps to (\"ADR-0109 D10\"), or state the rule where no ADR records it:",
+    "spec": "A spec section number names no document anyone here can open. Cite the ADR the rule lives in (\"ADR-0030 §2\"), or state the rule where no ADR records it:",
+    "staleCitation": "These allowed lines no longer carry a bare decision number; remove them from the list:",
+    "staleNumbered": "These allowed lines no longer carry a numbered decision, or the matcher stopped seeing them:"
+  },
+
+  "allowed": [
+    {
+      "file": "db/migrations/127_loan_terms_and_account_opened_on.sql",
+      "fragment": "'once (ON CONFLICT DO NOTHING); Coffer owns it thereafter (",
+      "reason": "a shipped COMMENT ON TABLE, whose text names ADR-0050 two lines up; rewording it would give fresh installs a different catalog comment from upgraded ones"
+    },
+    {
+      "file": "db/migrations/207_system_events_and_notification_subscribers.sql",
+      "fragment": "'info | warning | critical. Orthogonal to topic (",
+      "reason": "a shipped COMMENT ON COLUMN (ADR-0096 D3); rewording it would give fresh installs a different catalog comment from upgraded ones"
+    }
+  ],
+
+  "allowedNumbered": [
+    {
+      "file": "docs/decisions/0037-snapshots-and-backups.md",
+      "fragment": "differs from the live database (",
+      "reason": "ADR-0037 cites its own numbered list of locked design decisions"
+    },
+    {
+      "file": "docs/decisions/0082-per-account-reconciliation-status.md",
+      "fragment": "travels in the request **body** (",
+      "reason": "ADR-0082 cites its own numbered list of decisions, set out below the line"
+    },
+    {
+      "file": "docs/decisions/0106-folders-replace-tabs.md",
+      "fragment": "can no longer be restored (ADR-0037, ",
+      "reason": "ADR-0037 keeps a numbered list of locked design decisions, and this names the ADR and its item"
+    }
+  ],
+
+  "probes": [
+    { "rule": "citation", "text": "ADR-0134 D7 and D2 (amendments)", "flagged": false },
+    { "rule": "citation", "text": "ADR-0134 D2 (amendments) and D7", "flagged": true },
+    { "rule": "citation", "text": "ADR-0134 D7 (amendment), D2", "flagged": true },
+    { "rule": "citation", "text": "decision D5", "flagged": true },
+    { "rule": "citation", "text": "see D5.", "flagged": true },
+    { "rule": "citation", "text": "(D12) is the rule", "flagged": true },
+    { "rule": "citation", "text": "ADR-0108 and D7", "flagged": true },
+    { "rule": "citation", "text": "D5/D6 together", "flagged": true },
+    { "rule": "citation", "text": "ADR-0108 D7, D8", "flagged": false },
+    { "rule": "citation", "text": "ADR-0108 D7 D8", "flagged": false },
+    { "rule": "citation", "text": "ADR-0063 §D7/D8", "flagged": false },
+    { "rule": "citation", "text": "ADR-0108 D11 Step A, Step M, D15", "flagged": false },
+    { "rule": "citation", "text": "ADR-0068/0081 D2", "flagged": false },
+    { "rule": "citation", "text": "ADR-0050 D3–D5", "flagged": false },
+    { "rule": "citation", "text": "ADR-0050 §D3", "flagged": false },
+    { "rule": "citation", "text": "ADR-0108\uFEFFD7", "flagged": true },
+    { "rule": "citation", "text": "ADR-0108\u0085D7", "flagged": false },
+    { "rule": "citation", "text": "ADR-0108\n * D7", "flagged": false },
+    { "rule": "citation", "text": "ADR-0108\r\n * D7", "flagged": false },
+    { "rule": "citation", "text": "// see ADR-0108\n    // D7", "flagged": false },
+    { "rule": "citation", "text": "/// see ADR-0108\n    /// D7", "flagged": false },
+    { "rule": "citation", "text": "-- see ADR-0108\n-- D7", "flagged": false },
+    { "rule": "citation", "text": "# see ADR-0108\n# D7", "flagged": false },
+    { "rule": "citation", "text": "line {n:D12} here", "flagged": false },
+    { "rule": "citation", "text": "value.ToString(\"D2\")", "flagged": false },
+    { "rule": "citation", "text": "a QIF line D01/05/2024", "flagged": false },
+    { "rule": "citation", "text": "xD5 is a name", "flagged": false },
+    { "rule": "citation", "text": "the D5x column", "flagged": false },
+    { "rule": "citation", "text": "a-D5 in a name", "flagged": false },
+    { "rule": "citation", "text": "D1234 has four digits", "flagged": false },
+
+    { "rule": "specSection", "text": "spec 2.6", "flagged": true },
+    { "rule": "specSection", "text": "per spec 3.4", "flagged": true },
+    { "rule": "specSection", "text": "public void Each_account_era_classifies_as_spec_3_6()", "flagged": true },
+    { "rule": "specSection", "text": "Rule_of_spec_3_4_holds", "flagged": true },
+    { "rule": "specSection", "text": "per demo-ledger-spec §3.4", "flagged": true },
+    { "rule": "specSection", "text": "see demo-ledger-spec.md §3.4", "flagged": true },
+    { "rule": "specSection", "text": "as the spec sections 3.4 and 3.8 say", "flagged": true },
+    { "rule": "specSection", "text": "THE SPEC 3.4 RULE", "flagged": true },
+    { "rule": "specSection", "text": "the rule in section 3.4 of the spec.", "flagged": true },
+    { "rule": "specSection", "text": "the rule in §3.4 of the design spec.", "flagged": true },
+    { "rule": "specSection", "text": "the household (spec 3.4, 3.8)", "flagged": true },
+    { "rule": "specSection", "text": "as Spec 3.11 says", "flagged": true },
+    { "rule": "specSection", "text": "the spec §7", "flagged": true },
+    { "rule": "specSection", "text": "the spec§3.6 rule", "flagged": true },
+    { "rule": "specSection", "text": "the spec's section 7", "flagged": true },
+    { "rule": "specSection", "text": "the shape (spec section 3.9)", "flagged": true },
+    { "rule": "specSection", "text": "// the rule of spec\n    // 3.4 says", "flagged": true },
+    { "rule": "specSection", "text": " * the rule of spec\r\n * 3.4 says", "flagged": true },
+    { "rule": "specSection", "text": "see ADR-0030 §2", "flagged": false },
+    { "rule": "specSection", "text": "per engineering-standards §4.2.2", "flagged": false },
+    { "rule": "specSection", "text": "a ReportSpec spec", "flagged": false },
+    { "rule": "specSection", "text": "a ReportSpec 2", "flagged": false },
+    { "rule": "specSection", "text": "the spec, 3 days later", "flagged": false },
+    { "rule": "specSection", "text": "var spec2 = Build();", "flagged": false },
+    { "rule": "specSection", "text": "section 3 of the ReportSpec type", "flagged": false },
+    { "rule": "specSection", "text": "step 3 of the spec run", "flagged": false },
+    { "rule": "specSection", "text": "// the last spec\n\n// 3 lines down", "flagged": false },
+
+    { "rule": "numberedDecision", "text": "the month's spend counts them (Decision 15a).", "flagged": true },
+    { "rule": "numberedDecision", "text": "the user can merge into it (decision 2).", "flagged": true },
+    { "rule": "numberedDecision", "text": "see decisions 3 and 4", "flagged": true },
+    { "rule": "numberedDecision", "text": "the month stays whole (ADR-0099, Decision 15a): it", "flagged": true },
+    { "rule": "numberedDecision", "text": "see ADR-0109's Decision 15b here", "flagged": true },
+    { "rule": "numberedDecision", "text": "restored (ADR-0037, decision 6).", "flagged": true },
+    { "rule": "numberedDecision", "text": "// the month stays whole, as Decision\n    // 15a says", "flagged": true },
+    { "rule": "numberedDecision", "text": " * the month stays whole, as Decision\r\n * 15a says", "flagged": true },
+    { "rule": "numberedDecision", "text": "the month stays whole, as decision\n15a says", "flagged": true },
+    { "rule": "numberedDecision", "text": "the decision-maker", "flagged": false },
+    { "rule": "numberedDecision", "text": "a decisional point", "flagged": false },
+    { "rule": "numberedDecision", "text": "// the last decision\n\n// 15 lines down", "flagged": false },
+    { "rule": "numberedDecision", "text": "as build resolution 7 settled", "flagged": true },
+    { "rule": "numberedDecision", "text": "per Resolution 12b.", "flagged": true },
+    { "rule": "numberedDecision", "text": "see resolutions 3 and 4", "flagged": true },
+    { "rule": "numberedDecision", "text": "(ADR-0114 D15, build resolution 9)", "flagged": true },
+    { "rule": "numberedDecision", "text": "// the rule from build resolution\n    // 7 says", "flagged": true },
+    { "rule": "numberedDecision", "text": "fails operator resolution\n-- on the first chunk", "flagged": false },
+    { "rule": "numberedDecision", "text": "millisecond resolution so it sorts", "flagged": false }
+  ]
+}

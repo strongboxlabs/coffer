@@ -375,9 +375,10 @@ describe('UpgradePanel', () => {
             await screen.findByRole('list', { name: /upgrade progress/i });
             await act(() => vi.advanceTimersByTimeAsync(3100));
 
-            expect(await screen.findByText(/This page is still the old version/)).toHaveTextContent(
-                'This page is still the old version, and so is any other Coffer tab left open. '
-                + 'Reload this page and each of those tabs to use 0.129.0.',
+            // Names the app, not "this page": an installed Coffer has no browser chrome to reload.
+            expect(await screen.findByText(/Coffer is still the old version/)).toHaveTextContent(
+                'Coffer is still the old version here, and so is each other Coffer tab or window left open. '
+                + 'Reload Coffer in this one and in each of those to use 0.129.0.',
             );
             await user.click(screen.getByRole('button', { name: /^reload$/i }));
             expect(reload).toHaveBeenCalledTimes(1);

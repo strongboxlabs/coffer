@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/Button';
-import { Modal } from '@/components/ui/Modal';
+import { Modal, type ModalPlacement } from '@/components/ui/Modal';
 import { AccountCategoryPicker } from '@/components/register/AccountCategoryPicker';
 import { TwoAmountDone } from '@/components/TwoAmountDone';
 import type { AccountSummary } from '@/lib/types/account';
@@ -60,6 +60,8 @@ export interface MoveToAccountDialogProps {
     becameTwoAmount: number;
     onConfirm: (targetAccountId: string) => void;
     onCancel: () => void;
+    /** Where the dialog sits (Modal's); the phone's is a sheet, its buttons at the touch height. */
+    placement?: ModalPlacement;
 }
 
 /**
@@ -82,7 +84,9 @@ export function MoveToAccountDialog({
     becameTwoAmount,
     onConfirm,
     onCancel,
+    placement = 'centred',
 }: MoveToAccountDialogProps) {
+    const sheet = placement === 'sheet';
     const sourceIsCategory = isCategory(sourceAccountType);
     const [targetId, setTargetId] = useState<string | null>(null);
     // The count the title read when Move was pressed. A landed move clears the
@@ -98,7 +102,7 @@ export function MoveToAccountDialog({
     }, [open]);
 
     return (
-        <Modal open={open} onClose={onCancel} titleId="move-dialog-title">
+        <Modal open={open} onClose={onCancel} titleId="move-dialog-title" placement={placement}>
             <div className="flex flex-col gap-4 p-6">
                 <h2
                     id="move-dialog-title"
@@ -136,10 +140,16 @@ export function MoveToAccountDialog({
                             </p>
                         ) : null}
                         <div className="flex justify-end gap-2">
-                            <Button variant="ghost" onClick={onCancel} pending={pending}>
+                            <Button
+                                variant="ghost"
+                                size={sheet ? 'touch' : undefined}
+                                onClick={onCancel}
+                                pending={pending}
+                            >
                                 Cancel
                             </Button>
                             <Button
+                                size={sheet ? 'touch' : undefined}
                                 onClick={() => {
                                     if (targetId === null) return;
                                     setMovedCount(count);
@@ -154,6 +164,7 @@ export function MoveToAccountDialog({
                     </>
                 )}
             </div>
+            {sheet ? <div aria-hidden className="pb-safe" /> : null}
         </Modal>
     );
 }

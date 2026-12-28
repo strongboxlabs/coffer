@@ -1,8 +1,5 @@
-import { useId, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useId, useRef } from 'react';
 
-import { createSavedReport, patchSavedReport, ReportNameTakenError } from '@/lib/api';
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldLabel } from '@/components/ui/FieldLabel';
@@ -11,7 +8,7 @@ import { PendingLabel } from '@/components/ui/PendingLabel';
 import { useFocusHandOff } from '@/components/ui/rowRemovalFocus';
 import type { ReportSpec, SavedReport } from '@/types/report';
 
-import { invalidateSavedReports, useSavedReport } from './useSavedReport';
+import { useSaveReport } from './useSaveReport';
 
 /**
  * Save / Save as — the thing that makes a memorized report (ADR-0104 D3).
@@ -60,59 +57,14 @@ export function SaveReportControl({
     savedName?: string;
     onSaved: (report: SavedReport) => void;
 }) {
-    const [naming, setNaming] = useState(false);
-    const [name, setName] = useState('');
-    const [shared, setShared] = useState(false);
-    const queryClient = useQueryClient();
+    const save = useSaveReport({ ledgerId, spec, savedId, savedName, onSaved });
+    const { canOverwrite, busy, error, nameTaken, name } = save;
     const saveAsRef = useRef<HTMLButtonElement | null>(null);
     const toSaveAs = () => saveAsRef.current;
     const nameHandOff = useFocusHandOff(toSaveAs);
     const shareHandOff = useFocusHandOff(toSaveAs);
     const saveHandOff = useFocusHandOff(toSaveAs);
     const cancelHandOff = useFocusHandOff(toSaveAs);
-
-    // The same reads the Reports landing makes, so a report opened from its
-    // card is known at once.
-    const loaded = savedId !== undefined;
-    const { report: loadedReport, mine: canOverwrite } = useSavedReport(ledgerId, savedId);
-
-    // The rail's pins carry each saved report's name and spec, so a Save that
-    // changed the spec would otherwise leave its rail entry opening the old
-    // question until something else refetched it.
-    const invalidate = () => invalidateSavedReports(queryClient, ledgerId);
-
-    const create = useMutation({
-        mutationFn: () => createSavedReport(
-            ledgerId, name.trim(), spec, shared ? 'ledger' : 'private', loadedReport?.description ?? null,
-        ),
-        onSuccess: (report) => {
-            void invalidate();
-            setNaming(false);
-            setName('');
-            setShared(false);
-            onSaved(report);
-        },
-    });
-
-    const update = useMutation({
-        mutationFn: () => patchSavedReport(ledgerId, savedId!, { spec }),
-        onSuccess: (report) => {
-            // The saved spec is now the one on screen: said at once, so the header
-            // does not call the report Edited until the list is read again. The
-            // name is unchanged, so the list's order is too.
-            queryClient.setQueryData<SavedReport[]>(
-                ['saved-reports', ledgerId],
-                (list) => list?.map((r) => (r.id === report.id ? report : r)),
-            );
-            void invalidate();
-            onSaved(report);
-        },
-    });
-
-    const busy = create.isPending || update.isPending;
-    const error = (create.error ?? update.error) as Error | undefined;
-    // The refused name is marked while the field still holds it.
-    const nameTaken = create.error instanceof ReportNameTakenError && create.error.takenName === name.trim();
     const errorId = useId();
 
     // Save and Save as's own Save share `busy`: one group (pending.ts), so a
@@ -126,9 +78,9 @@ export function SaveReportControl({
                         size="sm"
                         variant="primary"
                         pending={busy}
-                        onClick={() => update.mutate()}
+                        onClick={() => save.save()}
                     >
-                        <PendingLabel pending={update.isPending} label="Save" pendingLabel="Saving…" />
+                        <PendingLabel pending={save.updating} label="Save" pendingLabel="Saving…" />
                     </Button>
                 ) : null}
                 {/* The primary action when it is the only one. */}
@@ -137,26 +89,18 @@ export function SaveReportControl({
                     size="sm"
                     variant={canOverwrite ? 'secondary' : 'primary'}
                     pending={busy}
-                    onClick={() => {
-                        // Seed from the loaded report's name so "save a copy"
-                        // starts from something, rather than an empty field the
-                        // user has to re-type to differ by one word. A report
-                        // that is not saved yet but has a name (one a drill-down
-                        // opened, "Category A · 2026-Q3") starts from that name.
-                        setName(savedName ? (loaded ? `${savedName} (copy)` : savedName) : '');
-                        setNaming((v) => !v);
-                    }}
+                    onClick={() => save.toggleSaveAs()}
                 >
                     Save as…
                 </Button>
             </div>
 
-            {naming ? (
+            {save.naming ? (
                 <form
                     className="flex items-end gap-1.5 rounded border border-border bg-surface p-2"
                     onSubmit={(e) => {
                         e.preventDefault();
-                        if (name.trim().length > 0) create.mutate();
+                        save.saveAs();
                     }}
                 >
                     <label className="flex min-w-0 flex-col gap-1">
@@ -166,7 +110,7 @@ export function SaveReportControl({
                             id="saved-report-name"
                             value={name}
                             autoFocus
-                            onChange={(e) => setName(e.target.value)}
+                            onChange={(e) => save.setName(e.target.value)}
                             placeholder="Groceries, 12 months"
                             aria-invalid={nameTaken || undefined}
                             aria-describedby={nameTaken ? errorId : undefined}
@@ -179,13 +123,13 @@ export function SaveReportControl({
                     <Checkbox
                         ref={shareHandOff}
                         label="Share with this ledger"
-                        checked={shared}
+                        checked={save.shared}
                         pending={busy}
-                        onChange={(e) => setShared(e.target.checked)}
+                        onChange={(e) => save.setShared(e.target.checked)}
                         wrapperClassName="pb-1.5 text-xs text-text"
                     />
                     <Button ref={saveHandOff} size="sm" type="submit" disabled={name.trim().length === 0} pending={busy}>
-                        <PendingLabel pending={create.isPending} label="Save" pendingLabel="Saving…" />
+                        <PendingLabel pending={save.creating} label="Save" pendingLabel="Saving…" />
                     </Button>
                     <Button
                         ref={cancelHandOff}
@@ -193,7 +137,7 @@ export function SaveReportControl({
                         variant="ghost"
                         type="button"
                         pending={busy}
-                        onClick={() => setNaming(false)}
+                        onClick={() => save.closeSaveAs()}
                     >
                         Cancel
                     </Button>

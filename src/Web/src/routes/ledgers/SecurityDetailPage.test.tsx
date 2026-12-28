@@ -853,6 +853,20 @@ describe("SecurityDetailPage: a price's currency", () => {
         expect(dialog.getByLabelText('Currency *')).toHaveAttribute('aria-invalid', 'true');
     });
 
+    it('tells the reader to reload Coffer, not the page, when the edited price is gone', async () => {
+        // An installed app has no reload button (ADR-0133 D6).
+        serve();
+        stub.on('PATCH', ONE_PRICE, () => problem(422, 'server detail', 'security-price-not-in-security'));
+        renderPage('prices');
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: /^Edit price for / }));
+        const dialog = within(await screen.findByRole('dialog', { name: 'Edit price' }));
+        await user.click(dialog.getByRole('button', { name: 'Save' }));
+        expect(await dialog.findByRole('alert')).toHaveTextContent(
+            'This price no longer exists. Close the dialog and reload Coffer.');
+        expect(dialog.queryByText('server detail')).toBeNull();
+    });
+
     it('starts an edited price on its own currency and sends one only when it changes', async () => {
         serve({ priceCurrency: 'CAD' });
         renderPage('prices');
@@ -873,6 +887,24 @@ describe("SecurityDetailPage: a price's currency", () => {
         await user.click(dialog.getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(stub.callsTo('PATCH', ONE_PRICE)).toHaveLength(2));
         expect(stub.callsTo('PATCH', ONE_PRICE)[1]!.body).toEqual(expect.objectContaining({ currencyCode: 'USD' }));
+    });
+});
+
+describe('SecurityDetailPage: a security save and the Holdings performance report (ADR-0127 D13)', () => {
+    it('refreshes the report the Active flag decides, so a cached answer does not outlive the edit', async () => {
+        serve();
+        stub.on('PATCH', /\/securities\/[^/]+$/, { ...DETAIL, isActive: false });
+        const { keys } = renderPage();
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: 'Edit' }));
+        const dialog = await screen.findByRole('dialog', { name: 'Edit security' });
+        const field = within(dialog).getByLabelText(/^Share decimals/);
+        await user.clear(field);
+        await user.type(field, '4');
+        await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(keys()).toContainEqual(['holdings-performance', LEDGER]));
+        expect(keys()).toContainEqual(['securities', LEDGER]);
     });
 });
 

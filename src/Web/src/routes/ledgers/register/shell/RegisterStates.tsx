@@ -24,6 +24,8 @@ export function RegisterStates({
     hasSubcategories = false,
     subtreeIncluded = false,
     onIncludeSubcategories,
+    emptyHint,
+    size = 'sm',
     children,
 }: {
     initialLoaded: boolean;
@@ -41,6 +43,12 @@ export function RegisterStates({
     subtreeIncluded?: boolean;
     /** Widen to the subtree. Present only when there is a subtree to widen to. */
     onIncludeSubcategories?: () => void;
+    /** The second line of an account's empty state, for a surface where the default
+     *  ("Import a statement or wait for the next sync.") names something it cannot do. */
+    emptyHint?: string;
+    /** The size of the empty state's one button (Include sub-categories). The desktop's is the
+     *  default small 36px; `touch` is the phone's 44px target. */
+    size?: 'sm' | 'touch';
     children: ReactNode;
 }) {
     if (initialError) {
@@ -90,7 +98,7 @@ export function RegisterStates({
                                     ? 'Its transactions belong to its sub-categories.'
                                     : isCategory === true
                                         ? 'Transactions appear here once something is categorised this way.'
-                                        : 'Import a statement or wait for the next sync.'}
+                                        : emptyHint ?? 'Import a statement or wait for the next sync.'}
                         </p>
                         {/* The app's own button, not a hand-rolled one.
                             Accent-coloured text in a thin box reads as a
@@ -100,7 +108,7 @@ export function RegisterStates({
                             <Button
                                 type="button"
                                 variant="secondary"
-                                size="sm"
+                                size={size === 'touch' ? 'lg' : 'sm'}
                                 onClick={onIncludeSubcategories}
                                 className="mt-4"
                             >

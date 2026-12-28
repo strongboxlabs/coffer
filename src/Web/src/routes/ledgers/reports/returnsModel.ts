@@ -203,7 +203,7 @@ export function returnsNote(
  * currency of a line it is compared with (ADR-0114 D3, unhedged). `against` are the
  * currencies of those lines.
  */
-function convertedSentence(benchmark: ReturnsBenchmark, against: readonly string[]): string {
+export function convertedSentence(benchmark: ReturnsBenchmark, against: readonly string[]): string {
     const from = benchmark.currencyCode;
     if (!from) return '';
     const all = [...new Set(against)];
@@ -216,7 +216,7 @@ function convertedSentence(benchmark: ReturnsBenchmark, against: readonly string
 const INDEX_BASE = 'Index is the time-weighted return from the start of the range, or from the first money invested in it, set to 100. It is not annualised.';
 
 /** The sentence a footnote gives a picked symbol that is no longer the ledger's (ADR-0114 D1). */
-const removedSentence = (symbol: string, what: string) =>
+export const removedSentence = (symbol: string, what: string) =>
     ` ${symbol} is no longer one of this ledger’s benchmarks, so ${what}. It comes back if ${symbol} is added again in Settings → Quotes.`;
 
 /**

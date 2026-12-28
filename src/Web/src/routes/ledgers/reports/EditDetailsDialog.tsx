@@ -1,10 +1,5 @@
-import { useId, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useId } from 'react';
 
-import { patchSavedReport, ReportNameTakenError } from '@/lib/api';
-import { errorMessage } from '@/lib/errorMessage';
-import { useMutation } from '@/lib/mutation';
-import { useLedgerRole } from '@/lib/useLedgerRole';
 import { ActionFooter } from '@/components/ui/ActionFooter';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldLabel } from '@/components/ui/FieldLabel';
@@ -13,10 +8,7 @@ import { Modal } from '@/components/ui/Modal';
 import { pendingTextProps } from '@/components/ui/pending';
 import type { SavedReport } from '@/types/report';
 
-import { invalidateSavedReports } from './useSavedReport';
-
-/** The longest description the server keeps (ADR-0104 D3). */
-const DESCRIPTION_MAX = 500;
+import { DESCRIPTION_MAX, useEditDetails } from './useEditDetails';
 
 /**
  * Edit details (ADR-0104 D3): a saved report's name, its description and whether
@@ -46,30 +38,9 @@ export function EditDetailsDialog({ ledgerId, report, onClose, onSaved }: {
     /** The report as the server now has it, once the saved reports and pins are read again. */
     onSaved?: (report: SavedReport) => void;
 }) {
-    const queryClient = useQueryClient();
-    const [name, setName] = useState(report.name);
-    const [description, setDescription] = useState(report.description ?? '');
-    const [shared, setShared] = useState(report.visibility === 'ledger');
-    const trimmed = name.trim();
-    const ledgerName = useLedgerRole(ledgerId).ledger?.name;
+    const details = useEditDetails({ ledgerId, report, onClose, onSaved });
+    const { busy, nameTaken } = details;
     const ids = useId();
-
-    const save = useMutation({
-        mutationFn: () => patchSavedReport(ledgerId, report.id, {
-            name: trimmed,
-            description: description.trim() === '' ? null : description.trim(),
-            visibility: shared ? 'ledger' : 'private',
-        }),
-        onSuccess: async (saved) => {
-            await invalidateSavedReports(queryClient, ledgerId);
-            onSaved?.(saved);
-            onClose();
-        },
-    });
-    const busy = save.isPending;
-    const nameTaken = save.error instanceof ReportNameTakenError && save.error.takenName === trimmed;
-    // Any other refusal is said above the buttons; the name's own is under its field.
-    const otherError = save.error !== null && !(save.error instanceof ReportNameTakenError) ? save.error : null;
 
     return (
         <Modal open onClose={onClose} titleId={`${ids}-title`}>
@@ -77,7 +48,7 @@ export function EditDetailsDialog({ ledgerId, report, onClose, onSaved }: {
                 className="flex flex-col gap-4 p-5"
                 onSubmit={(e) => {
                     e.preventDefault();
-                    if (trimmed !== '') save.mutate();
+                    details.submit();
                 }}
             >
                 <h2 id={`${ids}-title`} className="text-base font-semibold text-text">Edit details</h2>
@@ -85,16 +56,16 @@ export function EditDetailsDialog({ ledgerId, report, onClose, onSaved }: {
                     <FieldLabel htmlFor={`${ids}-name`}>Name</FieldLabel>
                     <Input
                         id={`${ids}-name`}
-                        value={name}
+                        value={details.name}
                         autoFocus
-                        onChange={(e) => setName(e.target.value)}
+                        onChange={(e) => details.setName(e.target.value)}
                         aria-invalid={nameTaken || undefined}
                         aria-describedby={nameTaken ? `${ids}-name-error` : undefined}
                         pending={busy}
                     />
-                    {nameTaken ? (
+                    {details.nameError !== null ? (
                         <p id={`${ids}-name-error`} role="alert" className="text-[0.6875rem] text-state-danger">
-                            {save.error!.message}
+                            {details.nameError}
                         </p>
                     ) : null}
                 </div>
@@ -102,10 +73,10 @@ export function EditDetailsDialog({ ledgerId, report, onClose, onSaved }: {
                     <FieldLabel htmlFor={`${ids}-description`}>Description</FieldLabel>
                     <textarea
                         id={`${ids}-description`}
-                        value={description}
+                        value={details.description}
                         maxLength={DESCRIPTION_MAX}
                         rows={3}
-                        onChange={(e) => setDescription(e.target.value)}
+                        onChange={(e) => details.setDescription(e.target.value)}
                         aria-describedby={`${ids}-description-hint`}
                         className="w-full resize-y rounded-md border border-border bg-surface px-3 py-2 text-sm text-text placeholder:text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                         {...pendingTextProps<HTMLTextAreaElement>(busy)}
@@ -117,18 +88,18 @@ export function EditDetailsDialog({ ledgerId, report, onClose, onSaved }: {
                 <div>
                     <Checkbox
                         label="Share with this ledger"
-                        checked={shared}
+                        checked={details.shared}
                         pending={busy}
-                        onChange={(e) => setShared(e.target.checked)}
+                        onChange={(e) => details.setShared(e.target.checked)}
                         aria-describedby={`${ids}-share-hint`}
                     />
                     <p id={`${ids}-share-hint`} className="mt-0.5 ml-6 text-xs text-text-muted">
-                        Everyone in {ledgerName ?? 'this ledger'} can open it; only you can change it.
+                        Everyone in {details.ledgerName ?? 'this ledger'} can open it; only you can change it.
                     </p>
                 </div>
-                {otherError !== null ? (
+                {details.otherError !== null ? (
                     <p role="alert" className="text-xs text-state-danger">
-                        {errorMessage(otherError, 'Could not save the details.')}
+                        {details.otherError}
                     </p>
                 ) : null}
                 <ActionFooter
@@ -139,7 +110,7 @@ export function EditDetailsDialog({ ledgerId, report, onClose, onSaved }: {
                         pendingLabel: 'Saving…',
                         type: 'submit',
                         // A report needs a name; a taken one stays pressable (above).
-                        disabled: trimmed === '',
+                        disabled: details.trimmed === '',
                         pending: busy,
                     }}
                 />

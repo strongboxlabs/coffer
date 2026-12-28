@@ -7,23 +7,7 @@ import { AccountCategoryPicker } from '@/components/register/AccountCategoryPick
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { useFieldSizeClass } from '@/components/ui/fieldSize';
 import { cn } from '@/lib/cn';
-
-// Account types eligible as transfer source/destination: every
-// account type except the current brokerage itself. Categories ARE
-// included (ADR-0002: categories are accounts) — MD routinely targets
-// a category with an investment transfer leg (e.g. a SellXfr whose
-// proceeds book to "Investment Fees"); the server accepts any
-// in-ledger active account as the transfer target.
-const TRANSFER_ELIGIBLE_TYPES = new Set([
-    'bank',
-    'credit_card',
-    'cash',
-    'asset',
-    'liability',
-    'investment',
-    'loan',
-    'category',
-]);
+import { isTransferEligible, transferPlaceholder } from './pickerEligibility';
 
 interface TransferFieldProps {
     /** All accounts in the ledger; the picker filters to eligible
@@ -59,12 +43,7 @@ export function TransferField({
     restrictToInvestment = false,
 }: TransferFieldProps) {
     const isEligible = useCallback(
-        (a: AccountSummary) =>
-            a.isActive
-            && (restrictToInvestment
-                ? a.accountType === 'investment'
-                : TRANSFER_ELIGIBLE_TYPES.has(a.accountType))
-            && a.id !== brokerageAccountId,
+        (a: AccountSummary) => isTransferEligible(a, { brokerageAccountId, restrictToInvestment }),
         [brokerageAccountId, restrictToInvestment],
     );
     return (
@@ -75,7 +54,7 @@ export function TransferField({
             valueId={valueId}
             onChangeId={onChangeId}
             label={restrictToInvestment ? 'Transfer shares to' : 'Transfer to / from'}
-            placeholder={restrictToInvestment ? 'Investment account…' : 'Account or category…'}
+            placeholder={transferPlaceholder(restrictToInvestment)}
             ariaLabel="Transfer destination"
             error={error}
             pending={pending}

@@ -982,6 +982,109 @@ public sealed class InvestmentReturnsTests : DatabaseTest
     }
 
     /// <summary>
+    /// A brokerage emptied to a residual (money withdrawn to the bank), then credited with
+    /// income larger than the residual. The sub-period's base is the residual, not the capital
+    /// that earned the income: chained, 1.5 times the residual reads as +150% and compounds
+    /// into the cumulative return, while the money moved is the income alone. Nothing the
+    /// portfolio held earned anything, so the return stays zero, at both magnitudes.
+    /// </summary>
+    /// <remarks>Mutation caught: the Returns boundaries not carrying earnings (+150% back).</remarks>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Returns_does_not_compound_income_credited_to_a_residual_balance(Boundary.Position p)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var (residual, income) = await SeedResidualWithIncomeAsync(ledger, p);
+
+        await using var db = Db.NewDbContext();
+        var result = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
+            nowUtc: Utc(2024, 12, 31));
+
+        Assert.Equal(residual + income, result.EndValue);
+        Assert.Equal(income, result.Gain);
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(Math.Abs(result.TimeWeightedCumulative!.Value) <= 1e-9,
+            $"{p.Name}: cumulative {result.TimeWeightedCumulative}, expected 0");
+    }
+
+    /// <summary>The same ledger on the chart: no point reads the +150% step, and the stretch
+    /// whose base is the residual is a gap, not a value.</summary>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Returns_series_does_not_step_up_on_income_credited_to_a_residual_balance(Boundary.Position p)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        await SeedResidualWithIncomeAsync(ledger, p);
+
+        await using var db = Db.NewDbContext();
+        var series = Assert.Single((await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsSeriesAsync(
+            ledger.LedgerId, null, false, null, Utc(2024, 12, 31), ReportTimeBucket.Quarter,
+            Utc(2025, 1, 1))).Series);
+
+        var indexes = series.Points.Where(x => x.Index is not null).Select(x => x.Index!.Value).ToList();
+        Assert.NotEmpty(indexes);
+        Assert.True(series.Points[^1].Index is not null,
+            string.Join("; ", series.Points.Select(x => $"{x.PeriodEnd:yyyy-MM-dd}={x.Index?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "null"}/{x.IndexUnavailableReason}")));
+        Assert.All(indexes, i => Assert.True(Math.Abs(i - 100.0) <= 1e-6, $"{p.Name}: index {i}, expected 100"));
+    }
+
+    /// <summary>
+    /// An account left alone, paying a tenth of its opening deposit every month for a year:
+    /// the sub-period (one, there is no flow after the deposit) earns more in total than it
+    /// opened with, but no payment is larger than the value it was paid on. The whole 120% is
+    /// the return. A rule on the period's total would drop it; the guard judges each payment.
+    /// </summary>
+    /// <remarks>Mutation caught: a guard over a flow-to-flow sub-period's summed earnings.</remarks>
+    [Theory]
+    [MemberData(nameof(Boundary.Positions), MemberType = typeof(Boundary))]
+    public async Task Returns_keeps_the_return_of_an_account_whose_total_income_exceeds_its_opening_deposit(
+        Boundary.Position p)
+    {
+        var ledger = await SyntheticLedger.CreateAsync(Db);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var dividends = await ledger.AddCategoryAsync("Dividends", kind: "income");
+        var monthly = decimal.Round(p.Basis / 10m, Boundary.MoneyScale);
+
+        await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, p.Basis, Utc(2024, 1, 1));
+        for (var month = 2; month <= 13; month++)
+            await ledger.AddTransactionPairAsync(
+                brokerage.Id, dividends.Id, monthly, Utc(2024 + (month - 1) / 12, ((month - 1) % 12) + 1, 1),
+                postingRole: "income");
+
+        await using var db = Db.NewDbContext();
+        var result = await new InvestmentReportingRepository(db, TimeProvider.System).ReturnsAsync(
+            ledger.LedgerId, accountIds: null, fromUtc: null, toUtc: null,
+            nowUtc: Utc(2025, 2, 1));
+
+        var expected = (double)(12m * monthly / p.Basis);
+        Assert.NotNull(result.TimeWeightedCumulative);
+        Assert.True(Math.Abs(result.TimeWeightedCumulative!.Value - expected) <= 1e-6,
+            $"{p.Name}: cumulative {result.TimeWeightedCumulative}, expected {expected}");
+    }
+
+    /// <summary>
+    /// A basis-sized deposit at January, all but a thousandth withdrawn to the bank in June,
+    /// and 1.5 times the residual credited as a dividend in September.
+    /// </summary>
+    private static async Task<(decimal Residual, decimal Income)> SeedResidualWithIncomeAsync(
+        SyntheticLedger ledger, Boundary.Position p)
+    {
+        var residual = decimal.Round(p.Basis / 1000m, Boundary.MoneyScale);
+        var income = decimal.Round(residual * 1.5m, Boundary.MoneyScale);
+        var bank = await ledger.AddBankAccountAsync("Checking");
+        var brokerage = await ledger.AddInvestmentAccountAsync("Brokerage");
+        var dividends = await ledger.AddCategoryAsync("Dividends", kind: "income");
+
+        await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, p.Basis, Utc(2024, 1, 10));
+        await ledger.AddTransactionPairAsync(brokerage.Id, bank.Id, -(p.Basis - residual), Utc(2024, 6, 1));
+        await ledger.AddTransactionPairAsync(
+            brokerage.Id, dividends.Id, income, Utc(2024, 9, 1), postingRole: "income");
+        return (residual, income);
+    }
+
+    /// <summary>
     /// An employer retirement contribution faces the same kind of income category
     /// as a dividend, but carries posting role <c>transfer</c> — it is outside
     /// money arriving, not earnings. A deposit seeded, an employer contribution of a

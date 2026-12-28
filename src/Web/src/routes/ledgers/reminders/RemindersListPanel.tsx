@@ -1,10 +1,4 @@
-import { useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
-
-import { fetchReminderDetail, fetchReminders, setReminderActive, skipReminder } from '@/lib/api';
-import type { ReminderDetail, ReminderSummary, SkipReminderResponse } from '@/lib/types';
-import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import type { ReminderSummary } from '@/lib/types';
 import { formatLedgerDate } from '@/lib/dates';
 import { formatSignedAmount } from '@/lib/money';
 import { humanizeRrule } from '@/lib/recurrence';
@@ -16,6 +10,9 @@ import { EmptyState } from '@/components/ui/EmptyState';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 
 import { ReminderEditorDialog } from './ReminderEditorDialog';
+import {
+    REMINDER_ACTION_FAILED, REMINDERS_LOAD_FAILED, SKIP_CONFIRM, skipConfirmBody, useRemindersList,
+} from './useRemindersList';
 
 /**
  * Reminders management list (ADR-0049 R1 + ADR-0051 R2 authoring) - one row per
@@ -28,58 +25,8 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
      *  viewer reads the list and is offered none of them. */
     canEdit: boolean;
 }) {
-    const queryClient = useQueryClient();
-    const query = useQuery({
-        queryKey: ['reminders', ledgerId],
-        queryFn: () => fetchReminders(ledgerId),
-    });
-
-    // null = closed; { id: null } = create; { id } = edit that series.
-    const [editor, setEditor] = useState<{ id: string | null } | null>(null);
-    // Series whose next occurrence is pending a skip confirmation.
-    const [skipTarget, setSkipTarget] = useState<ReminderSummary | null>(null);
-
-    const invalidate = () => {
-        queryClient.invalidateQueries({ queryKey: ['reminders', ledgerId] });
-        queryClient.invalidateQueries({ queryKey: ['reminders', 'upcoming', ledgerId] });
-    };
-
-    // The series' version (FU-100, ADR-0126) as the list holds it when the action is taken
-    // (a re-fetched list is picked up); read from the server only for a series the list
-    // does not hold.
-    const conflict = useEntityConflict();
-    async function versionOf(id: string): Promise<number> {
-        const held = queryClient.getQueryData<ReminderSummary[]>(['reminders', ledgerId])
-            ?.find((r) => r.id === id);
-        return held !== undefined ? held.version : (await fetchReminderDetail(ledgerId, id)).version;
-    }
-
-    const activeMutation = useMutation({
-        mutationFn: async (v: { id: string; active: boolean }) =>
-            conflict.guard<void, ReminderDetail>({
-                noun: 'reminder',
-                action: 'change',
-                version: await versionOf(v.id),
-                send: (version) => setReminderActive(ledgerId, v.id, { version, active: v.active }),
-            }),
-        // Use current: nothing was sent, the list shows the series as it is now.
-        onSuccess: invalidate,
-    });
-    const skipMutation = useMutation({
-        mutationFn: async (v: { id: string; occurrenceDate: string }) =>
-            conflict.guard<SkipReminderResponse, ReminderDetail>({
-                noun: 'reminder',
-                action: 'change',
-                version: await versionOf(v.id),
-                send: (version) => skipReminder(
-                    ledgerId, v.id, { version, occurrenceDate: v.occurrenceDate }),
-            }),
-        onSuccess: invalidate,
-    });
-
-    const reminders = query.data ?? [];
-    const busy = activeMutation.isPending || skipMutation.isPending;
-    const actionError = activeMutation.error ?? skipMutation.error;
+    const list = useRemindersList(ledgerId);
+    const { query, reminders, busy, actionError, conflict, editor, skipTarget } = list;
 
     function renderBody() {
         if (query.isError) {
@@ -87,7 +34,7 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
                 <Panel className="border-state-danger/40 bg-state-danger-soft">
                     <PanelBody>
                         <p role="alert" className="text-sm text-state-danger">
-                            {errorMessage(query.error, 'Could not load reminders.')}
+                            {errorMessage(query.error, REMINDERS_LOAD_FAILED)}
                         </p>
                     </PanelBody>
                 </Panel>
@@ -104,7 +51,7 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
                         ? 'Reminders post recurring transactions on a schedule. Import from Moneydance, or create one.'
                         : 'Reminders post recurring transactions on a schedule.'}
                     action={canEdit ? (
-                        <Button type="button" variant="primary" size="sm" onClick={() => setEditor({ id: null })}>
+                        <Button type="button" variant="primary" size="sm" onClick={() => list.openEditor(null)}>
                             New reminder
                         </Button>
                     ) : undefined}
@@ -119,12 +66,9 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
                         reminder={r}
                         canEdit={canEdit}
                         pending={busy}
-                        onEdit={() => setEditor({ id: r.id })}
-                        onToggleActive={() => activeMutation.mutate({ id: r.id, active: !r.isActive })}
-                        onSkipNext={() => {
-                            if (r.nextDueDate === null) return;
-                            setSkipTarget(r);
-                        }}
+                        onEdit={() => list.openEditor(r.id)}
+                        onToggleActive={() => list.toggleActive(r)}
+                        onSkipNext={() => list.requestSkip(r)}
                     />
                 ))}
             </ul>
@@ -136,7 +80,7 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
             <div className="flex items-center justify-between">
                 <h2 className="text-sm font-semibold text-text">Reminders</h2>
                 {canEdit ? (
-                    <Button type="button" variant="secondary" size="sm" onClick={() => setEditor({ id: null })}>
+                    <Button type="button" variant="secondary" size="sm" onClick={() => list.openEditor(null)}>
                         New reminder
                     </Button>
                 ) : null}
@@ -144,7 +88,7 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
 
             {actionError !== null ? (
                 <p role="alert" className="text-xs text-state-danger">
-                    {errorMessage(actionError, 'Action failed.')}
+                    {errorMessage(actionError, REMINDER_ACTION_FAILED)}
                 </p>
             ) : null}
 
@@ -154,30 +98,19 @@ export function RemindersListPanel({ ledgerId, canEdit }: {
                 <ReminderEditorDialog
                     ledgerId={ledgerId}
                     reminderId={editor.id}
-                    onClose={() => setEditor(null)}
-                    onSaved={invalidate}
+                    onClose={list.closeEditor}
+                    onSaved={list.invalidate}
                 />
             ) : null}
 
             <ConfirmDialog
                 open={skipTarget !== null && skipTarget.nextDueDate !== null}
-                title="Skip the next occurrence?"
-                body={
-                    skipTarget !== null && skipTarget.nextDueDate !== null
-                        ? `Skip the ${formatLedgerDate(skipTarget.nextDueDate)} occurrence of `
-                          + `"${skipTarget.payee ?? 'this reminder'}"? The cursor advances to the next due date.`
-                        : ''
-                }
-                confirmLabel="Skip occurrence"
-                isConfirming={skipMutation.isPending}
-                onConfirm={() => {
-                    if (skipTarget === null || skipTarget.nextDueDate === null) return;
-                    skipMutation.mutate(
-                        { id: skipTarget.id, occurrenceDate: skipTarget.nextDueDate },
-                        { onSettled: () => setSkipTarget(null) },
-                    );
-                }}
-                onCancel={() => setSkipTarget(null)}
+                title={SKIP_CONFIRM.title}
+                body={skipConfirmBody(skipTarget)}
+                confirmLabel={SKIP_CONFIRM.confirmLabel}
+                isConfirming={list.skipPending}
+                onConfirm={list.confirmSkip}
+                onCancel={list.cancelSkip}
             />
             {conflict.dialog}
         </div>

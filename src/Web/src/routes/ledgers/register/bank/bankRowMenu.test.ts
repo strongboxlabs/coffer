@@ -51,6 +51,7 @@ function makeRow(overrides: Partial<BankRow> & { id: string }): BankRow {
 
 const noopActions = {
     onApprove: () => {},
+    acceptBlockedReasons: () => null,
     onEdit: () => {},
     onDuplicate: () => {},
     onCreateReminder: () => {},
@@ -61,6 +62,43 @@ const noopActions = {
 
 const ids = (row: BankRow, opts?: { originatingSplit?: boolean; noAuthoring?: boolean; splitLine?: boolean }) =>
     buildBankRowMenuItems(row, noopActions, opts).map((i) => i.id);
+
+describe('buildBankRowMenuItems — Accept follows the editor\'s Accept', () => {
+    const awaiting = makeRow({ id: 'awaiting', needsReview: true });
+
+    it('is offered, and accepts the row, while the editor would accept it', () => {
+        const approved: string[] = [];
+        const accept = buildBankRowMenuItems(awaiting, { ...noopActions, onApprove: (h) => approved.push(h) })
+            .find((i) => i.id === 'accept')!;
+
+        expect(accept.disabled).toBeFalsy();
+        accept.onSelect();
+        expect(approved).toEqual([awaiting.headerId]);
+    });
+
+    it('is disabled, with the editor\'s reasons, while the editor would not accept it', () => {
+        const approved: string[] = [];
+        const accept = buildBankRowMenuItems(awaiting, {
+            ...noopActions,
+            onApprove: (h) => approved.push(h),
+            acceptBlockedReasons: () => ['Posting 1: pick a counterparty.'],
+        }).find((i) => i.id === 'accept')!;
+
+        expect(accept.disabled).toBe(true);
+        expect(accept.title).toBe('Posting 1: pick a counterparty.');
+        accept.onSelect();
+        expect(approved).toEqual([]);
+    });
+
+    it('is disabled the same way on a split-parent, and absent on a row that needs no review', () => {
+        const blocked = { ...noopActions, acceptBlockedReasons: () => ['Posting 2: pick a counterparty.'] };
+
+        expect(buildBankRowMenuItems(awaiting, blocked, { originatingSplit: true })
+            .find((i) => i.id === 'accept')?.disabled).toBe(true);
+        expect(buildBankRowMenuItems(makeRow({ id: 'settled', needsReview: false }), blocked)
+            .some((i) => i.id === 'accept')).toBe(false);
+    });
+});
 
 describe('buildBankRowMenuItems — one line of a split this account owns', () => {
     const line = (counterpartyAccountId: string | null) => makeRow({

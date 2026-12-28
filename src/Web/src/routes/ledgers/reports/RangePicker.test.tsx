@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import type { ReportSpec } from '@/types/report';
@@ -55,5 +55,50 @@ describe('custom dates after a complete-period preset', () => {
         expect(cleared).toMatchObject({ dateMode: 'Static', to: undefined });
         expect(keysOf(cleared)).toContain('windowComplete');
         expect(cleared.windowComplete).toBeUndefined();
+    });
+});
+
+// The Fixed years are the whole calendar years before the one it is where the person is,
+// the year the reports' own "today" is in, not the UTC year.
+describe('the Fixed years', () => {
+    const zone = process.env.TZ;
+    afterEach(() => {
+        vi.useRealTimers();
+        if (zone === undefined) delete process.env.TZ;
+        else process.env.TZ = zone;
+    });
+
+    // An instant on either side of New Year's Eve between UTC and the zone: still the old
+    // year west of UTC, already the new one east of it.
+    it.each([
+        ['America/Los_Angeles', '2027-01-01T03:28:00Z', ['2025', '2024', '2023']],
+        ['Pacific/Auckland', '2026-12-31T23:30:00Z', ['2026', '2025', '2024']],
+    ])('count back from the local year, in %s', async (zoneName, instant, years) => {
+        process.env.TZ = zoneName;
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date(instant));
+
+        const user = userEvent.setup();
+        render(<RangePicker spec={LAST_MONTH} onChange={vi.fn()} />);
+        await user.click(screen.getByRole('button', { name: 'Range: Last month' }));
+
+        const fixed = screen.getByText('Fixed').parentElement!;
+        const shown = within(fixed).getAllByRole('listitem').map((li) => li.textContent);
+        expect(shown).toEqual(years);
+    });
+});
+
+// The kinds that open at inception (Returns, Holdings performance): no dates is "Since
+// inception", and a complete period is no choice, as the chain has no whole-period reading.
+describe('a kind that opens at inception', () => {
+    const NO_DATES: ReportSpec = {
+        measure: 'Net', groupBy: 'Account', bucket: 'Month', dateMode: 'Static', kind: 'holdings-performance',
+    };
+
+    it.each(['returns', 'holdings-performance'] as const)('names %s with no dates "Since inception" and offers no complete periods', async (kind) => {
+        const user = userEvent.setup();
+        render(<RangePicker spec={{ ...NO_DATES, kind }} onChange={vi.fn()} inception />);
+        await user.click(screen.getByRole('button', { name: 'Range: Since inception' }));
+        expect(screen.queryByText(/Complete periods/i)).toBeNull();
     });
 });

@@ -1,16 +1,12 @@
-import { useId, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useId, useRef } from 'react';
 
-import { deleteCsvMapping, fetchCsvMappings, updateCsvMapping } from '@/lib/api';
-import type { CsvMapping } from '@/lib/types';
-import { errorMessage } from '@/lib/errorMessage';
-import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Panel, PanelBody, PanelHead } from '@/components/ui/Panel';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { LayoutNameDialog } from '@/components/imports/LayoutNameDialog';
+
+import { layoutUpdatedOn, useImportLayouts } from './useImportLayouts';
 
 /**
  * The saved delimited-file layouts, where they can be pruned.
@@ -30,43 +26,24 @@ import { LayoutNameDialog } from '@/components/imports/LayoutNameDialog';
  * summary would need a second reader — the browser does not parse YAML, and should not
  * start — and since the wizard writes its options out as comments, the document already
  * explains itself to anyone who opens it.
+ *
+ * The list, the rename and the delete are `useImportLayouts`'s, which the phone's Import layouts reads
+ * too; this is the desktop drawing.
  */
 export function ImportLayoutsPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
     // A viewer reads the layouts and their documents, and renames or deletes none
     // (the API refuses a viewer both).
-    const { canEdit } = useLedgerRole(ledgerId);
-    const query = useQuery({
-        queryKey: ['csv-mappings', ledgerId],
-        queryFn: () => fetchCsvMappings(ledgerId),
-    });
-    const layouts = useMemo(() => query.data ?? [], [query.data]);
-
-    const [renaming, setRenaming] = useState<CsvMapping | null>(null);
-    const [deleting, setDeleting] = useState<CsvMapping | null>(null);
+    const {
+        canEdit, layouts, loading, loadError,
+        renaming, setRenaming, rename, renamePending, renameError, closeRename, renameProblem,
+        deleting, setDeleting, deletePending, deleteError, confirmDelete,
+    } = useImportLayouts(ledgerId);
     // A deleted layout takes its row's Delete with it: focus goes to the next
     // row's Delete, else the previous row's, else the panel, since the list has
     // no add control (ADR-0023 §L).
     const panelRef = useRef<HTMLDivElement | null>(null);
     const headingId = useId();
     const deleteControl = useRowRemovalFocus(layouts.map((l) => l.id), panelRef);
-
-    const refresh = () =>
-        void queryClient.invalidateQueries({ queryKey: ['csv-mappings', ledgerId] });
-
-    const remove = useMutation({
-        mutationFn: (id: string) => deleteCsvMapping(ledgerId, id),
-        onSuccess: () => { refresh(); setDeleting(null); },
-    });
-
-    // Renaming sends the document back UNCHANGED alongside the new name: the update
-    // endpoint replaces the whole row, so omitting it would blank the thing being
-    // renamed.
-    const rename = useMutation({
-        mutationFn: (name: string) => updateCsvMapping(
-            ledgerId, renaming!.id, name, renaming!.definitionYaml),
-        onSuccess: () => { refresh(); setRenaming(null); },
-    });
 
     return (
         <Panel
@@ -87,11 +64,11 @@ export function ImportLayoutsPanel({ ledgerId }: { ledgerId: string }) {
                     cards from the same issuer export the same shape.
                 </p>
 
-                {query.isPending ? (
+                {loading ? (
                     <p className="text-sm text-text-muted">Loading…</p>
-                ) : query.isError ? (
+                ) : loadError !== null ? (
                     <p role="alert" className="text-sm text-state-danger">
-                        {errorMessage(query.error, 'Could not load the saved layouts.')}
+                        {loadError}
                     </p>
                 ) : layouts.length === 0 ? (
                     <p className="text-sm text-text-muted">
@@ -109,7 +86,7 @@ export function ImportLayoutsPanel({ ledgerId }: { ledgerId: string }) {
                                             {layout.name}
                                         </span>
                                         <span className="block text-[0.6875rem] text-text-subtle">
-                                            Updated {new Date(layout.updatedAt).toLocaleDateString()}
+                                            Updated {layoutUpdatedOn(layout)}
                                         </span>
                                     </span>
                                     {/* Plain buttons, not a right-click menu. This list is
@@ -158,21 +135,12 @@ export function ImportLayoutsPanel({ ledgerId }: { ledgerId: string }) {
                     label="Name"
                     initialName={renaming.name}
                     submitLabel="Rename"
-                    pending={rename.isPending}
-                    error={rename.isError
-                        ? errorMessage(rename.error, 'Could not rename the layout.')
-                        : null}
-                    // Its OWN name is allowed here — renaming to it is a no-op, not a
-                    // clash. That is the whole reason the rule belongs to the caller
-                    // rather than to the dialog: saving a copy may not reuse any name,
-                    // renaming may keep one.
-                    validateName={(n) => (layouts
-                        .filter((l) => l.id !== renaming.id)
-                        .some((l) => l.name.toLowerCase() === n.toLowerCase())
-                        ? 'A layout is already called that.'
-                        : null)}
-                    onSubmit={(n) => rename.mutate(n)}
-                    onClose={() => { setRenaming(null); rename.reset(); }}
+                    pending={renamePending}
+                    error={renameError}
+                    // Its OWN name is allowed here (renameProblem).
+                    validateName={renameProblem}
+                    onSubmit={rename}
+                    onClose={closeRename}
                 />
             ) : null}
 
@@ -182,7 +150,7 @@ export function ImportLayoutsPanel({ ledgerId }: { ledgerId: string }) {
                     variant="danger"
                     title={`Delete “${deleting.name}”?`}
                     confirmLabel="Delete"
-                    isConfirming={remove.isPending}
+                    isConfirming={deletePending}
                     body={
                         <>
                             {/* Worth saying plainly: nothing references a layout once an
@@ -191,14 +159,14 @@ export function ImportLayoutsPanel({ ledgerId }: { ledgerId: string }) {
                                 layouts forever rather than risk their register. */}
                             This removes the saved layout only. Transactions already imported
                             with it are unaffected — you just won’t be offered it next time.
-                            {remove.isError ? (
+                            {deleteError !== null ? (
                                 <p className="mt-2 text-state-danger">
-                                    {errorMessage(remove.error, 'Could not delete the layout.')}
+                                    {deleteError}
                                 </p>
                             ) : null}
                         </>
                     }
-                    onConfirm={() => remove.mutate(deleting.id)}
+                    onConfirm={confirmDelete}
                     onCancel={() => setDeleting(null)}
                 />
             ) : null}

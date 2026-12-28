@@ -1,15 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
 import { Search } from 'lucide-react';
 
-import { fetchAccounts, fetchTags, fetchTagTransactions } from '@/lib/api';
 import type { TagDto, TagTransactionLine } from '@/lib/types';
 import { formatLedgerDate } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
 import { formatCurrency } from '@/lib/money';
 import { cn } from '@/lib/cn';
-import { invalidateHomeReads } from '@/lib/registerInvalidation';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { Button } from '@/components/ui/Button';
@@ -22,6 +18,7 @@ import { mergeSummaryText } from '../settings/mergeSummary';
 
 import { rowLinkClass, transactionCountLabel } from './rowStyles';
 import { ListError, ListLoading } from './StructureStates';
+import { useTagPage } from './useTagPage';
 
 /**
  * `/ledgers/:ledgerId/tags/:tagId` — what one tag labels, across every account (ADR-0111 D6).
@@ -32,103 +29,15 @@ import { ListError, ListLoading } from './StructureStates';
  * a line on that side. A payee opens that transaction in its account's register, scrolled to it.
  * Read-only: changing a transaction is the register's job.
  */
-const PAGE_SIZE = 50;
-
-/** A value that follows another after it has stopped changing, so a search box is not a request per key. */
-function useDebounced<T>(value: T, ms: number): T {
-    const [settled, setSettled] = useState(value);
-    useEffect(() => {
-        const id = setTimeout(() => setSettled(value), ms);
-        return () => clearTimeout(id);
-    }, [value, ms]);
-    return settled;
-}
-
 export function TaggedTransactionsPage() {
     const { ledgerId, tagId } = useParams({ strict: false }) as { ledgerId: string; tagId: string };
-    const queryClient = useQueryClient();
     const { ledger, canEdit } = useLedgerRole(ledgerId);
-
-    const tagsQuery = useQuery({ queryKey: ['tags', ledgerId], queryFn: () => fetchTags(ledgerId) });
-    const tags = tagsQuery.data;
-    const tag = tags?.find((t) => t.id === tagId);
-
-    // The accounts the list can be narrowed to: the real ones, not the categories the read also carries.
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: false }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: false }),
-    });
-    const accountOptions = useMemo(
-        () => (accountsQuery.data ?? []).filter((a) => a.accountType !== 'category'),
-        [accountsQuery.data],
-    );
-
-    const [search, setSearch] = useState('');
-    const [accountId, setAccountId] = useState('');
-    const [dateFrom, setDateFrom] = useState('');
-    const [dateTo, setDateTo] = useState('');
-    const settledSearch = useDebounced(search.trim(), 300);
-    const filter = useMemo(
-        () => ({
-            accountId: accountId || undefined,
-            search: settledSearch || undefined,
-            dateFrom: dateFrom || undefined,
-            dateTo: dateTo || undefined,
-        }),
-        [accountId, settledSearch, dateFrom, dateTo],
-    );
-    const filtered = Boolean(filter.accountId || filter.search || filter.dateFrom || filter.dateTo);
-
-    const linesQuery = useInfiniteQuery({
-        queryKey: ['tag-transactions', ledgerId, tagId, filter],
-        initialPageParam: 0,
-        queryFn: ({ pageParam }) =>
-            fetchTagTransactions(ledgerId, tagId, filter, { limit: PAGE_SIZE, offset: pageParam }),
-        getNextPageParam: (last) => (last.hasMore ? last.offset + last.limit : undefined),
-        // The tag may have been deleted; a request for it then answers "not found", which is
-        // the page's own message, not something to retry.
-        retry: false,
-    });
-    const lines = useMemo(() => linesQuery.data?.pages.flatMap((p) => p.lines) ?? [], [linesQuery.data]);
-
-    type Dialog = { kind: 'edit' } | { kind: 'merge'; presetTargetId?: string | null };
-    const [dialog, setDialog] = useState<Dialog | null>(null);
-    const [mergeNotice, setMergeNotice] = useState<string | null>(null);
-
-    const onSaved = () => {
-        void queryClient.invalidateQueries({ queryKey: ['tags', ledgerId] });
-        void queryClient.invalidateQueries({ queryKey: ['register', ledgerId] });
-        // Every OTHER tag's page names this tag among a line's other tags, so a rename must reach
-        // them. This page's own lines do not change when its tag is renamed or recoloured, and
-        // after a merge they are of a tag that no longer exists, which a refetch would only
-        // answer with an error before the page learns the tag is gone.
-        void queryClient.invalidateQueries({
-            queryKey: ['tag-transactions', ledgerId],
-            predicate: (query) => query.queryKey[2] !== tagId,
-        });
-        // The home screen's recent and to-review rows draw each row's tags by name and colour.
-        invalidateHomeReads(queryClient, ledgerId);
-    };
-    // A merge also repoints every saved report filtered on the merged-away tag (ADR-0104
-    // D3, as amended by ADR-0108 D12), so the saved reports and the rail's pins, which
-    // carry each report's spec, are read again, as the Tags panel's merge does.
-    const onMergeSaved = () => {
-        onSaved();
-        void queryClient.invalidateQueries({ queryKey: ['saved-reports', ledgerId] });
-        void queryClient.invalidateQueries({ queryKey: ['report-pins', ledgerId] });
-    };
-
-    const clearFilters = () => {
-        setSearch('');
-        setAccountId('');
-        setDateFrom('');
-        setDateTo('');
-    };
-
-    const gone = tags !== undefined && tag === undefined;
-    // The tag's own read failed and there is nothing cached to show it from. Without this the
-    // page would say "Loading…" for good, and its only retry would be for the lines.
-    const tagFailed = tagsQuery.isError && tag === undefined;
+    const page = useTagPage(ledgerId, tagId);
+    const {
+        tagsQuery, tags, tag, accountOptions, search, setSearch, accountId, setAccountId,
+        dateFrom, setDateFrom, dateTo, setDateTo, filtered, clearFilters, linesQuery, lines,
+        dialog, setDialog, mergeNotice, setMergeNotice, onSaved, onMergeSaved, gone, tagFailed,
+    } = page;
 
     return (
         <MainArea>

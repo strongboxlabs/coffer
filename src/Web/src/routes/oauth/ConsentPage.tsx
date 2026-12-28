@@ -1,10 +1,13 @@
-import type { ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { LineChart } from 'lucide-react';
-
-import { fetchCurrentUser, fetchOAuthConsentInfo } from '@/lib/api';
+import { ActionFooter } from '@/components/ui/ActionFooter';
 import { Button } from '@/components/ui/Button';
-import { Panel, PanelBody } from '@/components/ui/Panel';
+import { FIELD_LABEL_CLASS, useFieldText } from '@/components/ui/fieldSize';
+import { cn } from '@/lib/cn';
+
+import { usePublicPhone } from '../ledgers/phone/usePublicPhone';
+import { PublicDesktopShell } from '../PublicDesktopShell';
+import { PUBLIC_CARD_BODY } from '../publicCardBodies';
+import { PUBLIC_PHONE_SENTENCE } from '../publicPhoneLink';
+import { useConsentRequest } from './useConsentRequest';
 
 /**
  * `/oauth/consent` — the OAuth authorization consent screen (ADR-0063 §D2).
@@ -22,66 +25,60 @@ import { Panel, PanelBody } from '@/components/ui/Panel';
  * same-origin POST. The server honours Allow only with the ticket it minted for
  * this user and this exact request (ADR-0105 D5). This is an authed route, so an anonymous
  * visitor is already bounced to /login by the route guard.
+ *
+ * The page is the desktop's shell around `ConsentCard`, the card body both layouts draw; the
+ * request (ticket, what the server registered, the decision POST) is `useConsentRequest`'s.
+ *
+ * The signed-in shell around the page is `h-dvh overflow-hidden`, so the page scrolls in a
+ * scroller of its own (ADR-0135, the consent page): a window shorter than the card would
+ * otherwise cut the card, with Allow out of reach. The card stays centred when it fits.
  */
 export function ConsentPage() {
-    const userQuery = useQuery({ queryKey: ['me'], queryFn: fetchCurrentUser });
-    const params = new URLSearchParams(window.location.search);
-    // The server strips any ticket the link carried and appends its own, so there
-    // is one; take the last all the same, since it is the server's.
-    const ticket = params.getAll('consent_ticket').at(-1) ?? '';
-    const infoQuery = useQuery({
-        queryKey: ['oauth-consent', ticket],
-        queryFn: () => fetchOAuthConsentInfo(ticket),
-        enabled: ticket.length > 0,
-        retry: false,
-    });
-    const info = infoQuery.data;
-    const who = userQuery.data?.displayName ?? userQuery.data?.username ?? null;
+    return (
+        <div className="min-w-0 flex-1 overflow-y-auto">
+            <PublicDesktopShell bodyClassName={PUBLIC_CARD_BODY.consent}>
+                <ConsentCard />
+            </PublicDesktopShell>
+        </div>
+    );
+}
 
-    function decide(decision: 'allow' | 'deny') {
-        // Replay the original OAuth request as a form POST to the authorization
-        // endpoint, with exactly one consent_ticket. The browser sends the session
-        // cookie (same-origin POST).
-        const form = document.createElement('form');
-        form.method = 'POST';
-        form.action = '/oauth/authorize';
-        const replay = new URLSearchParams(window.location.search);
-        replay.delete('client_name');
-        replay.set('consent_ticket', ticket);
-        // NB: must NOT be named "submit" — a form control named "submit" shadows
-        // HTMLFormElement.submit(), so form.submit() would throw instead of post.
-        replay.set('decision', decision);
-        for (const [key, value] of replay) {
-            const input = document.createElement('input');
-            input.type = 'hidden';
-            input.name = key;
-            input.value = value;
-            form.appendChild(input);
-        }
-        document.body.appendChild(form);
-        form.submit();
-    }
+/** A desktop definition row: label and value on one line, wrapping once the list is narrower than 20rem. */
+const WIDE_ROW = 'flex justify-between gap-3 @max-xs/consent:flex-wrap';
+/** The value of such a row takes the whole line, under its label, in that narrow list. */
+const UNDER_LABEL = '@max-xs/consent:basis-full';
+/** A phone's host and client id: mono at 15px, a step under the 16px sentences around them. */
+const PHONE_ID_TEXT = 'text-[0.9375rem]';
 
-    if (!ticket || infoQuery.isError) {
+/**
+ * The consent card's body, without its shell: expired, loading, or the request to decide on.
+ *
+ * On a phone (`PublicPhoneFrame`) the definition rows stack label over value, the request and the
+ * scope box read at 16px, the host and the id at 15px in mono, the 11px lines print at 13px (the
+ * warning in an amber box, the scope in mono), and Deny and Allow are the stacked footer's two
+ * halves at 48px. On both layouts
+ * the redirect host and the client id wrap in mono and are never cut: the end of a host says whose
+ * it is.
+ */
+export function ConsentCard() {
+    const { status, info, who, decide } = useConsentRequest();
+    const phone = usePublicPhone();
+    const { note, label } = useFieldText();
+
+    if (status === 'expired') {
         return (
-            <ConsentShell>
-                <header className="space-y-1">
-                    <h1 className="text-lg font-semibold tracking-tight">This approval has expired</h1>
-                    <p className="text-sm text-text-muted">
-                        Approving an app only works from the screen Coffer shows you, for a few
-                        minutes, once. Start connecting the app again from the app itself.
-                    </p>
-                </header>
-            </ConsentShell>
+            <header className="space-y-1">
+                <h1 className="text-lg font-semibold tracking-tight">This approval has expired</h1>
+                <p className={cn('text-sm text-text-muted', phone && PUBLIC_PHONE_SENTENCE)}>
+                    Approving an app only works from the screen Coffer shows you, for a few
+                    minutes, once. Start connecting the app again from the app itself.
+                </p>
+            </header>
         );
     }
 
-    if (!info) {
-        return (
-            <ConsentShell>
-                <p className="text-sm text-text-muted">Loading…</p>
-            </ConsentShell>
-        );
+    if (status === 'loading' || !info) {
+        return <p className={cn('text-sm text-text-muted', phone && PUBLIC_PHONE_SENTENCE)}>Loading…</p>;
     }
 
     const clientName = info.clientName?.trim() || 'An unnamed app';
@@ -93,12 +90,12 @@ export function ConsentPage() {
     const canWrite = info.scopes.includes('coffer.write');
 
     return (
-        <ConsentShell>
-            <header className="space-y-1">
+        <>
+            <header className={phone ? 'space-y-4' : 'space-y-1'}>
                 <h1 className="text-lg font-semibold tracking-tight">
                     Connect {clientName} to Coffer?
                 </h1>
-                <p className="text-sm text-text-muted">
+                <p className={cn('text-sm text-text-muted', phone && PUBLIC_PHONE_SENTENCE)}>
                     {canWrite ? (
                         <>
                             <span className="font-medium text-text">{clientName}</span> is
@@ -116,13 +113,20 @@ export function ConsentPage() {
                         </>
                     )}
                 </p>
-                <p className="text-[0.6875rem] text-text-subtle">
+                <p
+                    className={cn(
+                        'text-[0.6875rem] text-text-subtle',
+                        note,
+                        // On a phone the warning is a callout: it is the line to read before Allow.
+                        phone && 'rounded border border-state-warning/40 bg-state-warning-soft px-3 py-2 text-state-warning',
+                    )}
+                >
                     The name is the one the app gave itself. Check where it sends results
                     below before you allow it.
                 </p>
             </header>
 
-            <div className="space-y-1.5 rounded border border-border bg-surface p-3 text-sm">
+            <div className={cn('space-y-1.5 rounded border border-border bg-surface p-3 text-sm', phone && PUBLIC_PHONE_SENTENCE)}>
                 <p className="text-text">
                     ✓ Read ledgers, transactions, categories, and investments.
                 </p>
@@ -137,52 +141,52 @@ export function ConsentPage() {
                     </p>
                 )}
                 {info.scopes.length > 0 ? (
-                    <p className="pt-1 text-[0.6875rem] text-text-subtle">
+                    <p className={cn('pt-1 text-[0.6875rem] text-text-subtle', note, phone && 'font-mono')}>
                         Scope: {info.scopes.join(', ')}
                     </p>
                 ) : null}
             </div>
 
-            <dl className="space-y-1 text-[0.6875rem] text-text-muted">
-                <div className="flex justify-between gap-3">
-                    <dt>Sends results to</dt>
-                    <dd className="truncate font-mono text-text">{info.redirectHost}</dd>
+            {/* A host and a client id are long unbroken strings: they wrap anywhere and are never cut
+                (the end of a host says whose it is). The phone stacks each label over its value so a
+                value has the whole line; the desktop sets them side by side, and drops a value under
+                its label where the card is narrow (the list's own width, a container query), so a value
+                never shrinks to a column of single characters. */}
+            <dl className={phone ? 'space-y-3 text-text-muted' : '@container/consent space-y-1 text-[0.6875rem] text-text-muted'}>
+                <div className={phone ? 'flex flex-col gap-1' : WIDE_ROW}>
+                    <dt className={phone ? cn(FIELD_LABEL_CLASS, label) : 'flex-none'}>Sends results to</dt>
+                    <dd className={cn('min-w-0 break-all font-mono text-text', phone ? PHONE_ID_TEXT : UNDER_LABEL)}>{info.redirectHost}</dd>
                 </div>
-                <div className="flex justify-between gap-3">
-                    <dt>Client ID</dt>
-                    <dd className="truncate font-mono">{info.clientId}</dd>
+                <div className={phone ? 'flex flex-col gap-1' : WIDE_ROW}>
+                    <dt className={phone ? cn(FIELD_LABEL_CLASS, label) : 'flex-none'}>Client ID</dt>
+                    <dd className={cn('min-w-0 break-all font-mono', phone ? PHONE_ID_TEXT : UNDER_LABEL)}>{info.clientId}</dd>
                 </div>
                 {who ? (
-                    <div className="flex justify-between gap-3">
-                        <dt>Signed in as</dt>
-                        <dd className="text-text">{who}</dd>
+                    <div className={phone ? 'flex flex-col gap-1' : 'flex justify-between gap-3'}>
+                        <dt className={phone ? cn(FIELD_LABEL_CLASS, label) : undefined}>Signed in as</dt>
+                        <dd className={cn('text-text', phone && PUBLIC_PHONE_SENTENCE)}>{who}</dd>
                     </div>
                 ) : null}
             </dl>
 
-            <div className="flex justify-end gap-2">
-                <Button type="button" variant="secondary" onClick={() => decide('deny')}>
-                    Deny
-                </Button>
-                <Button type="button" onClick={() => decide('allow')}>
-                    Allow
-                </Button>
-            </div>
-        </ConsentShell>
-    );
-}
-
-function ConsentShell({ children }: { children: ReactNode }) {
-    return (
-        <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6 py-12">
-            <div className="mb-6 flex items-center gap-2">
-                <LineChart className="size-icon-lg text-accent" strokeWidth={2.25} aria-hidden />
-                <span className="text-base font-bold tracking-tight">Coffer</span>
-            </div>
-
-            <Panel>
-                <PanelBody className="space-y-5">{children}</PanelBody>
-            </Panel>
-        </main>
+            {phone ? (
+                // The decision pair: Deny, then Allow, side by side at the touch size. Both stay the
+                // desktop's form POST and full navigation (`decide`).
+                <ActionFooter
+                    layout="stacked"
+                    cancel={{ label: 'Deny', onClick: () => decide('deny') }}
+                    confirm={{ label: 'Allow', onClick: () => decide('allow') }}
+                />
+            ) : (
+                <div className="flex justify-end gap-2">
+                    <Button type="button" variant="secondary" onClick={() => decide('deny')}>
+                        Deny
+                    </Button>
+                    <Button type="button" onClick={() => decide('allow')}>
+                        Allow
+                    </Button>
+                </div>
+            )}
+        </>
     );
 }

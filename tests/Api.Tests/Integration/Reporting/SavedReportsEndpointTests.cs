@@ -203,6 +203,10 @@ public sealed class SavedReportsEndpointTests : DatabaseTest
             $$"""{"kind":"portfolio","asOf":"2026-10-31","securityIds":["{{Guid.NewGuid()}}"],"grouping":"Account"}""",
             $$"""{"kind":"gains","taxTreatments":["Taxable","NotSet"],"securityIds":["{{Guid.NewGuid()}}"]}""",
             $$"""{"kind":"loan-schedule","loanAccountId":"{{loan}}"}""",
+            $$"""{"kind":"holdings-performance","bucket":"Month",{{Placeholders}}}""",
+            $$"""{"kind":"holdings-performance","bucket":"Quarter","benchmark":"VT","accountIds":["{{Guid.NewGuid()}}"],"securityIds":["{{Guid.NewGuid()}}"]}""",
+            """{"kind":"holdings-performance","showInactive":false}""",
+            """{"kind":"holdings-performance","showInactive":true}""",
         ];
         foreach (var spec in catalog)
         {
@@ -225,6 +229,13 @@ public sealed class SavedReportsEndpointTests : DatabaseTest
             ("""{"kind":"returns","showEachAccount":[true,false]}""", "spec.showEachAccount must be given once."),
             ("""{"kind":"returns","accountId":"x"}""", "spec.accountId must be a GUID."),
             ("""{"kind":"portfolio","grouping":["Security","Account"]}""", "spec.grouping must be given once."),
+            ("""{"kind":"holdings-performance","interval":"Day"}""", "spec.interval must be Month, Quarter or Year."),
+            ("""{"kind":"holdings-performance","securityIds":["x"]}""", "spec.securityIds must be GUIDs."),
+            ("""{"kind":"holdings-performance","benchmark":["VT","VTI"]}""",
+             "spec.benchmark must be a benchmark symbol, such as VT, or null."),
+            ("""{"kind":"holdings-performance","showInactive":[false,true]}""", "spec.showInactive must be given once."),
+            ("""{"kind":"holdings-performance","showInactive":"maybe"}""", "spec.showInactive must be true or false."),
+            ("""{"kind":"holdings-performance","showInactive":3}""", "spec.showInactive must be true or false."),
         ];
         foreach (var (spec, error) in refused)
         {

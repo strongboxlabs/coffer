@@ -19,9 +19,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="coverlet.collector" Version="10.1.0" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
-    <PackageReference Include="Testcontainers.PostgreSql" Version="4.16.0" />
+    <PackageReference Include="coverlet.collector" Version="10.1.1" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="Testcontainers.PostgreSql" Version="4.17.0" />
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
     <!-- Pin the transitive SSH.NET to the patched version, same as Api.Tests does and
@@ -36,12 +36,12 @@
          while CI restores clean and fails. If you touch either pin, verify with a
          forced restore rather than an incremental build.
          Remove both once Testcontainers' own floor moves past it. -->
-    <PackageReference Include="SSH.NET" Version="2026.0.0" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
     <!-- The same System.Security.Cryptography.Xml pin as Api.Tests, for the same
          reason: it arrives through the Api project's OpenIddict closure (referenced
          below for the migration runner), and this plain test SDK project audits the
          transitive. Its Pkcs dependency moves with it. Remove with Api.Tests' pin. -->
-    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.14" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.15" />
   </ItemGroup>
 
   <ItemGroup>
@@ -72,6 +72,10 @@
     -->
     <Compile Include="..\Api.Tests\Integration\Infra\TestDatabaseCluster.cs"
              Link="Infra\TestDatabaseCluster.cs" />
+    <!-- The cluster's host-side connects go through this (a bounded retry of a connect
+         stall, with the evidence kept); it depends only on Npgsql and xunit. -->
+    <Compile Include="..\Api.Tests\Integration\Infra\HarnessConnect.cs"
+             Link="Infra\HarnessConnect.cs" />
     <!-- Migration 264's register display before and after, read the same way by the
          API's upgrade tests and the importer's vintage tests. -->
     <Compile Include="..\Api.Tests\Integration\Infra\RegisterDisplay.cs"

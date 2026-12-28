@@ -171,14 +171,25 @@ export function todayInputValue(): string {
 }
 
 /**
+ * The server's day (UTC) as `YYYY-MM-DD`: the latest day the server accepts for a value it
+ * refuses to date after its own clock (an exchange rate, an account's Sync from). A date
+ * field bounded by a server rule stops here, not at `todayInputValue`: east of UTC the local
+ * day can be ahead of the server's.
+ */
+export function serverDayInputValue(): string {
+    return new Date().toISOString().slice(0, 10);
+}
+
+/**
  * Shift a `YYYY-MM-DD` value by `delta` days. Used by editor
  * keyboard nav (+/- to step a day). UTC-arithmetic to avoid DST
- * edge cases at the local-midnight boundary.
+ * edge cases at the local-midnight boundary. An empty or unreadable value steps from
+ * today, the day it is where the person is (`todayInputValue`), not the UTC day.
  */
 export function shiftDateInputValue(current: string, delta: number): string {
     const base = current.length > 0 && !Number.isNaN(Date.parse(current))
         ? new Date(current)
-        : new Date();
+        : new Date(todayInputValue());
     base.setUTCDate(base.getUTCDate() + delta);
     return `${base.getUTCFullYear().toString().padStart(4, '0')}-${
         (base.getUTCMonth() + 1).toString().padStart(2, '0')}-${

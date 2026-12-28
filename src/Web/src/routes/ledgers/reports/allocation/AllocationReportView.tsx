@@ -1,45 +1,33 @@
-import { useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useRef } from 'react';
+import { Link } from '@tanstack/react-router';
 
 import { LedgerConversionNote } from '@/components/LedgerConversionNote';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
-import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
-import { fetchAccounts, fetchAllocationReport, specToQuery } from '@/lib/api';
 import { cn } from '@/lib/cn';
-import { todayInputValue } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import type { AllocationRow } from '@/lib/types';
-import type { ReportGrouping, ReportSpec, ReportViewMode } from '@/types/report';
+import type { ReportGrouping } from '@/types/report';
 
 import { ListError } from '../../structure/StructureStates';
-import { resolveAsOf } from '../asOf';
 import { AsOfPicker } from '../AsOfPicker';
 import { ALLOCATION_REPORT_NAME } from '../catalog';
 import { describeSpec, GROUPING_LABELS } from '../describeSpec';
 import { ExportMenu } from '../ExportMenu';
 import { FiltersPrintLine } from '../FiltersPrintLine';
-import { GROUPINGS_BY_KIND, kindSpecFromSearch } from '../kindSpecs';
-import { exportFileName } from '../reportExport';
+import { GROUPINGS_BY_KIND } from '../kindSpecs';
+import { VIEW_OPTIONS } from '../reportControlLabels';
 import { ReportFilterChips } from '../ReportFilterChips';
 import { ReportFilterControls } from '../ReportFilterControls';
-import { goneFilterMessage, type SpecNames } from '../reportFilters';
 import { ReportHeader } from '../ReportHeader';
 import { Select } from '../ReportSelect';
-import type { ReportSearch } from '../reportSpec';
 import { RunStatus } from '../RunStatus';
 import { AllocationChart } from './AllocationChart';
 import { AllocationHoldingsPanel } from './AllocationHoldingsPanel';
-import { allocationGrouping, chartLabel } from './allocationLabels';
-import { allocationTableCsv, bucketKey, rankedBuckets } from './allocationModel';
+import { chartLabel } from './allocationLabels';
 import { AllocationNotes } from './AllocationNotes';
 import { AllocationTable } from './AllocationTable';
-
-const VIEW_OPTIONS: readonly SegmentedOption<ReportViewMode>[] = [
-    { value: 'table', label: 'Table' },
-    { value: 'chart', label: 'Chart' },
-];
+import { useAllocationReport } from './useAllocationReport';
 
 /**
  * The Asset allocation report (ADR-0118 D7): how the investments split on the
@@ -50,56 +38,16 @@ const VIEW_OPTIONS: readonly SegmentedOption<ReportViewMode>[] = [
  *
  * Every figure is the server's (ADR-0109 D8). A bar or a bucket's value opens its
  * holdings, read by the code that computed the bucket (ADR-0118 D4).
+ *
+ * The page's reads, patch and drill are useAllocationReport's, which the phone's page
+ * reads too; this is the desktop's drawing of them.
  */
 export function AllocationReportView() {
-    const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
-    const search = useSearch({ strict: false }) as ReportSearch;
-    const navigate = useNavigate();
-    const queryClient = useQueryClient();
     const filterRef = useRef<HTMLButtonElement>(null);
-
-    const spec = useMemo(() => kindSpecFromSearch(search), [search]);
-    const title = search.name ?? ALLOCATION_REPORT_NAME;
-    const today = todayInputValue();
-    const grouping = allocationGrouping(spec.grouping);
-    const chart = spec.view === 'chart';
-
-    // Replaces the history entry, as every report's controls do: Back leaves the report.
-    const patch = (next: Partial<ReportSpec>) => {
-        void navigate({
-            to: '/ledgers/$ledgerId/reports/view',
-            params: { ledgerId },
-            search: { ...search, kind: 'allocation', ...next },
-            replace: true,
-        });
-    };
-
-    const requestKey = specToQuery(spec);
-    const allocationQuery = {
-        queryKey: ['allocation-report', ledgerId, requestKey],
-        queryFn: () => fetchAllocationReport(ledgerId, spec),
-    };
-    const query = useQuery({ ...allocationQuery, placeholderData: keepPreviousData });
-    // What the account filter names: every account, closed ones included.
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: true }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
-    });
-    const names: SpecNames = { accounts: accountsQuery.data };
-    const gone = goneFilterMessage(spec, names);
-
-    // The bucket whose holdings are open. It belongs to the question that drew it: a
-    // change of date, grouping or accounts closes it; Table or Chart keeps it.
-    const [drillState, setDrillState] = useState<{ request: string; row: AllocationRow } | null>(null);
-    if (drillState !== null && drillState.request !== requestKey) setDrillState(null);
-    const drilled = drillState !== null && drillState.request === requestKey ? drillState.row : null;
-    const openDrill = (row: AllocationRow) => setDrillState({ request: requestKey, row });
-
-    const result = query.data;
-    const running = query.isPending || query.isPlaceholderData;
-    const asOfDay = resolveAsOf(spec.asOf, today);
-    const rows = result ? rankedBuckets(result) : [];
-    const drilledKey = drilled === null ? null : bucketKey(drilled);
+    const {
+        ledgerId, search, spec, title, today, patch, requestKey, accountsQuery, names, grouping, chart, query, result,
+        running, rows, drilled, drilledKey, openDrill, closeDrill, holdingsAsOf, empty, emptyText, csv,
+    } = useAllocationReport();
     // While the panel is open the figures leave it room on a wide window; a printout
     // puts the panel under them (index.css).
     const panelRoom = drilled !== null ? 'lg:mr-fixed-480px print:mr-0' : undefined;
@@ -136,10 +84,7 @@ export function AllocationReportView() {
                             <ExportMenu
                                 ledgerId={ledgerId}
                                 question={requestKey}
-                                table={result ? {
-                                    fileName: exportFileName(title, asOfDay),
-                                    build: async () => allocationTableCsv(await queryClient.ensureQueryData(allocationQuery), grouping),
-                                } : undefined}
+                                table={result ? csv : undefined}
                             />
                         )}
                     >
@@ -192,8 +137,8 @@ export function AllocationReportView() {
                             message={errorMessage(query.error, 'Could not run the report.')}
                             onRetry={() => void query.refetch()}
                         />
-                    ) : result === undefined || rows.length === 0 ? (
-                        <p className="text-xs text-text-muted">{gone ?? `Nothing was held on ${asOfDay}.`}</p>
+                    ) : result === undefined || empty ? (
+                        <p className="text-xs text-text-muted">{emptyText}</p>
                     ) : (
                         <div className={cn('min-h-0 flex-1 overflow-auto pb-2', panelRoom)}>
                             {chart ? (
@@ -226,8 +171,8 @@ export function AllocationReportView() {
                             spec={spec}
                             grouping={grouping}
                             row={drilled}
-                            asOf={result?.asOf.slice(0, 10) ?? asOfDay}
-                            onClose={() => setDrillState(null)}
+                            asOf={holdingsAsOf}
+                            onClose={closeDrill}
                         />
                     ) : null}
                 </div>

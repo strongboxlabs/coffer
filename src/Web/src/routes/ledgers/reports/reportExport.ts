@@ -165,7 +165,7 @@ export function tableCsv(
 }
 
 /** A fraction (one hundredth is 1%) as the percent the Returns table prints, to one place. */
-const fractionCell = (f: number): string => percentCell(Math.round(f * 1000) / 10);
+export const fractionCell = (f: number): string => percentCell(Math.round(f * 1000) / 10);
 
 /**
  * The Returns report's table as CSV: a row per period end of each series, with the

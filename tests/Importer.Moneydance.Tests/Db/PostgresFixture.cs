@@ -124,10 +124,9 @@ public sealed class PostgresFixture : IAsyncLifetime
     /// provides one explicitly rather than tests inheriting a seeded row by luck. In the
     /// template, so every test's clone starts with it.
     /// </remarks>
-    private static async Task SeedTestLedgerAsync(string connectionString)
+    private async Task SeedTestLedgerAsync(string connectionString)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await HarnessConnect.OpenAsync(connectionString, _diagnostics).ConfigureAwait(false);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = "INSERT INTO ledgers (id, name) VALUES (@id, @name);";
         cmd.Parameters.AddWithValue("id", TestLedger.Id);

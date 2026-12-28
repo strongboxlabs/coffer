@@ -1,16 +1,5 @@
-import { useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useRef } from 'react';
 
-import {
-    fetchAdminUsers,
-    setUserDisabled,
-    setUserAdmin,
-    signUserOutEverywhere,
-    fetchAdminInvites,
-    createAdminInvite,
-    revokeAdminInvite,
-} from '@/lib/api';
 import { errorMessage } from '@/lib/errorMessage';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import { Button } from '@/components/ui/Button';
@@ -18,8 +7,7 @@ import { Checkbox } from '@/components/ui/Checkbox';
 import { InviteLinkModal } from '@/components/invites/InviteLinkModal';
 import { PendingInvitesList } from '@/components/invites/PendingInvitesList';
 
-const USERS_KEY = ['admin-users'] as const;
-const INVITES_KEY = ['admin-invites'] as const;
+import { SOLE_ADMIN_LOCK, useUsers } from './useUsers';
 
 /**
  * System → Users (admin, ADR-0083): every user on this deployment — enable/disable, sign
@@ -33,47 +21,12 @@ const INVITES_KEY = ['admin-invites'] as const;
  * Making someone an admin, and an invite that does, ask for a passkey tap (ADR-0105 D1).
  */
 export function UsersPanel() {
-    const queryClient = useQueryClient();
-    const query = useQuery({ queryKey: USERS_KEY, queryFn: fetchAdminUsers, retry: false });
-    const invalidateUsers = () => queryClient.invalidateQueries({ queryKey: USERS_KEY });
-
-    const disabled = useMutation({
-        mutationFn: (v: { userId: string; disabled: boolean }) => setUserDisabled(v.userId, v.disabled),
-        onSuccess: invalidateUsers,
-    });
-    const admin = useMutation({
-        mutationFn: (v: { userId: string; isAdmin: boolean }) => setUserAdmin(v.userId, v.isAdmin),
-        onSuccess: invalidateUsers,
-    });
-    const [signedOut, setSignedOut] = useState<string | null>(null);
-    const signOut = useMutation({
-        mutationFn: (v: { userId: string; name: string }) => signUserOutEverywhere(v.userId),
-        onSuccess: (result, v) => {
-            setSignedOut(
-                `Signed ${v.name} out: ${result.sessionsEnded} session(s) ended, `
-                + `${result.mcpTokensRevoked + result.appConnectionsRevoked} app connection(s) revoked.`,
-            );
-        },
-    });
-
-    // Invites. Create invite link is where focus goes when the last one is revoked.
-    const invitesQuery = useQuery({ queryKey: INVITES_KEY, queryFn: fetchAdminInvites, retry: false });
+    const {
+        query, users, busy, isSoleEnabledAdmin, disabled, admin, signOut, signedOut,
+        invitesQuery, grantAdmin, setGrantAdmin, createdToken, dismissInvite, createInvite, revokeInvite,
+    } = useUsers();
+    // Create invite link is where focus goes when the last one is revoked.
     const createInviteRef = useRef<HTMLButtonElement | null>(null);
-    const invalidateInvites = () => queryClient.invalidateQueries({ queryKey: INVITES_KEY });
-    const [grantAdmin, setGrantAdmin] = useState(false);
-    const [createdToken, setCreatedToken] = useState<string | null>(null);
-    const createInvite = useMutation({
-        mutationFn: () => createAdminInvite({ grantsAdmin: grantAdmin }),
-        onSuccess: (data) => { setCreatedToken(data.token); setGrantAdmin(false); invalidateInvites(); },
-    });
-    const revokeInvite = useMutation({
-        mutationFn: (id: string) => revokeAdminInvite(id),
-        onSuccess: invalidateInvites,
-    });
-
-    const users = query.data;
-    const enabledAdminCount = users?.filter((u) => u.isAdmin && !u.isDisabled).length ?? 0;
-    const busy = disabled.isPending || admin.isPending || signOut.isPending;
 
     return (
         <section className="space-y-4">
@@ -98,13 +51,9 @@ export function UsersPanel() {
                         <ul className="divide-y divide-border">
                             {users.map((u) => {
                                 // The deployment must keep ≥1 enabled admin, so the sole enabled
-                                // admin's "Remove admin" / "Disable" are locked (the API enforces
-                                // it too — this mirrors the sole-owner lock in MembersPanel).
-                                const isSoleEnabledAdmin =
-                                    u.isAdmin && !u.isDisabled && enabledAdminCount <= 1;
-                                const lockNote = isSoleEnabledAdmin
-                                    ? 'The deployment must keep at least one enabled admin.'
-                                    : undefined;
+                                // admin's "Remove admin" / "Disable" are locked (useUsers).
+                                const locked = isSoleEnabledAdmin(u);
+                                const lockNote = locked ? SOLE_ADMIN_LOCK : undefined;
                                 return (
                                     <li key={u.id} className="flex items-center justify-between gap-4 py-2">
                                         <div className="min-w-0 text-sm">
@@ -140,7 +89,7 @@ export function UsersPanel() {
                                             <Button
                                                 variant="secondary"
                                                 size="sm"
-                                                disabled={isSoleEnabledAdmin}
+                                                disabled={locked}
                                                 pending={busy}
                                                 title={lockNote}
                                                 onClick={() => admin.mutate({ userId: u.id, isAdmin: !u.isAdmin })}
@@ -150,7 +99,7 @@ export function UsersPanel() {
                                             <Button
                                                 variant={u.isDisabled ? 'secondary' : 'danger'}
                                                 size="sm"
-                                                disabled={isSoleEnabledAdmin}
+                                                disabled={locked}
                                                 pending={busy}
                                                 title={lockNote}
                                                 onClick={() => disabled.mutate({ userId: u.id, disabled: !u.isDisabled })}
@@ -244,7 +193,7 @@ export function UsersPanel() {
                 </Panel>
             </div>
 
-            <InviteLinkModal token={createdToken} onClose={() => setCreatedToken(null)} />
+            <InviteLinkModal token={createdToken} onClose={dismissInvite} />
         </section>
     );
 }

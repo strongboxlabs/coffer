@@ -1,22 +1,14 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
-import {
-    useQuery,
-    useQueryClient,
-} from '@tanstack/react-query';
+import { useEffect, useId, useState } from 'react';
 import { useMutation } from '@/lib/mutation';
 import { useNavigate, useParams } from '@tanstack/react-router';
 
 import {
-    fetchSetupInfo,
-    performSetup,
     restoreFromBackup,
     waitForRestoreOutcome,
     rememberPendingRestore,
     pendingRestoreAttempt,
     forgetPendingRestore,
     uploadSetupRestoreParts,
-    type SetupCompleteResponse,
-    type SetupInfoResponse,
 } from '@/lib/auth';
 import {
     backupPartCount,
@@ -26,16 +18,26 @@ import {
 } from '@/lib/api/backup';
 import { formatBytes } from '@/lib/format';
 import { errorMessage } from '@/lib/errorMessage';
-import { usernameProblem } from '@/lib/username';
+import { useLayoutHold } from '@/lib/layoutMode';
 import { RecoveryCodes } from '@/components/RecoveryCodes';
 import { WelcomePanel } from '@/components/WelcomePanel';
 import { Button } from '@/components/ui/Button';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { Input } from '@/components/ui/Input';
-import { Panel, PanelBody } from '@/components/ui/Panel';
 import { pendingChoiceProps, usePendingButtonProps } from '@/components/ui/pending';
+import { Panel, PanelBody } from '@/components/ui/Panel';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { BrandHeader } from '@/components/ui/BrandHeader';
+import { useFieldText } from '@/components/ui/fieldSize';
+import { cn } from '@/lib/cn';
+
+import { PhoneTextButton } from '../ledgers/home/phone/phoneParts';
+import { DesktopOnlyNote } from '../ledgers/phone/DesktopOnlyNote';
+import { usePublicPhone } from '../ledgers/phone/usePublicPhone';
+import { PublicDesktopShell } from '../PublicDesktopShell';
+import { PUBLIC_CARD_BODY } from '../publicCardBodies';
+import { PUBLIC_PHONE_ALERT, PUBLIC_PHONE_LINK, PUBLIC_PHONE_SENTENCE } from '../publicPhoneLink';
+import { useSetupForm, useSetupInfo, type SetupFormState } from './useSetupForm';
 
 // Username rules live in @/lib/username so this form and the invite form can't
 // drift apart the way they had (ADR-0089).
@@ -72,55 +74,31 @@ import { BrandHeader } from '@/components/ui/BrandHeader';
  *      backups (ADR-0095). Setup itself ends at the codes: they are the one secret
  *      that cannot be recovered, so they are the only one it gates on.
  *   7. Continue → `/`, the ledger hub.
+ *
+ * The cards of those states (`SetupVerifyingCard`, `SetupUnavailableCard`, `SetupChooserCard`,
+ * `SetupFormCard`, `SetupResultView`) are drawn without a shell, so the phone mounts the same
+ * bodies in its own frame; the page is the desktop's shell around them, and the state is
+ * `useSetupForm`'s. Inside that frame the cards draw their touch form (48px buttons, 13px notes,
+ * a 44px Back), and the chooser offers no restore: that is drawn only on the desktop layout
+ * (ADR-0135 D6).
  */
 export function SetupPage() {
     const { token } = useParams({ strict: false }) as { token: string };
-    const infoQuery = useQuery<SetupInfoResponse, Error>({
-        queryKey: ['setup-info', token],
-        queryFn: () => fetchSetupInfo(token),
-        retry: false,
-    });
+    const infoQuery = useSetupInfo(token);
 
     if (infoQuery.isLoading) {
         return (
-            <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6 py-12">
-                <BrandHeader />
-                <Panel>
-                    <PanelBody>
-                        <p className="text-sm text-text-muted">
-                            Verifying setup link…
-                        </p>
-                    </PanelBody>
-                </Panel>
-            </main>
+            <PublicDesktopShell bodyClassName={PUBLIC_CARD_BODY.setupVerifying}>
+                <SetupVerifyingCard />
+            </PublicDesktopShell>
         );
     }
 
     if (infoQuery.error !== null && infoQuery.error !== undefined) {
         return (
-            <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6 py-12">
-                <BrandHeader />
-                <Panel>
-                    <PanelBody className="space-y-3">
-                        <h1 className="text-lg font-semibold tracking-tight">
-                            Setup link unavailable
-                        </h1>
-                        <p
-                            role="alert"
-                            className="rounded border border-state-danger/40 bg-state-danger-soft px-3 py-2 text-sm text-state-danger"
-                        >
-                            {errorMessage(
-                                infoQuery.error,
-                                'The setup link is invalid, expired, or already consumed.',
-                            )}
-                        </p>
-                        <p className="text-sm text-text-muted">
-                            Ask the operator to mint a fresh bootstrap token
-                            from the API logs.
-                        </p>
-                    </PanelBody>
-                </Panel>
-            </main>
+            <PublicDesktopShell bodyClassName={PUBLIC_CARD_BODY.setupUnavailable}>
+                <SetupUnavailableCard error={infoQuery.error} />
+            </PublicDesktopShell>
         );
     }
 
@@ -132,6 +110,46 @@ export function SetupPage() {
             token={token}
             partSizeBytes={infoQuery.data?.restorePartSizeBytes ?? BACKUP_PART_SIZE_FALLBACK}
         />
+    );
+}
+
+/** The card while the setup link is verified. */
+export function SetupVerifyingCard() {
+    const phone = usePublicPhone();
+    const { note } = useFieldText();
+    return (
+        <p className={cn('text-sm text-text-muted', note, phone && PUBLIC_PHONE_SENTENCE)}>
+            Verifying setup link…
+        </p>
+    );
+}
+
+/** The card when the setup link is refused. */
+export function SetupUnavailableCard({ error }: { error: Error }) {
+    const phone = usePublicPhone();
+    const { note } = useFieldText();
+    return (
+        <>
+            <h1 className="text-lg font-semibold tracking-tight">
+                Setup link unavailable
+            </h1>
+            <p
+                role="alert"
+                className={cn(
+                    'rounded border border-state-danger/40 bg-state-danger-soft px-3 py-2 text-sm text-state-danger',
+                    phone && PUBLIC_PHONE_ALERT,
+                )}
+            >
+                {errorMessage(
+                    error,
+                    'The setup link is invalid, expired, or already consumed.',
+                )}
+            </p>
+            <p className={cn('text-sm text-text-muted', note, phone && PUBLIC_PHONE_SENTENCE)}>
+                Ask the operator to mint a fresh bootstrap token
+                from the API logs.
+            </p>
+        </>
     );
 }
 
@@ -157,55 +175,88 @@ function SetupChooser({ token, partSizeBytes }: { token: string; partSizeBytes: 
     }
 
     return (
-        <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6 py-12">
-            <BrandHeader />
-            <Panel>
-                <PanelBody className="space-y-5">
-                    <header className="space-y-1">
-                        <h1 className="text-lg font-semibold tracking-tight">
-                            Welcome to Coffer
-                        </h1>
-                        <p className="text-sm text-text-muted">
-                            Set up a new install, or restore from a backup. This
-                            link works once.
+        <PublicDesktopShell bodyClassName={PUBLIC_CARD_BODY.setupChooser}>
+            <SetupChooserCard onCreate={() => setMode('create')} onRestore={() => setMode('restore')} />
+        </PublicDesktopShell>
+    );
+}
+
+/** The chooser card: set up a new install, or restore from a backup. */
+export function SetupChooserCard({
+    onCreate,
+    onRestore,
+}: {
+    onCreate: () => void;
+    onRestore: () => void;
+}) {
+    const phone = usePublicPhone();
+    const { note } = useFieldText();
+    return (
+        <>
+            <header className="space-y-1">
+                <h1 className="text-lg font-semibold tracking-tight">
+                    Welcome to Coffer
+                </h1>
+                <p className={cn('text-sm text-text-muted', note)}>
+                    Set up a new install, or restore from a backup. This
+                    link works once.
+                </p>
+            </header>
+
+            {phone ? (
+                <div className="space-y-3">
+                    <div className="space-y-2">
+                        <Button type="button" size="touch" className="w-full" onClick={onCreate}>
+                            Set up a new install
+                        </Button>
+                        <p className={cn('text-text-muted', note)}>
+                            Create the first user and register a passkey.
                         </p>
-                    </header>
-
-                    <div className="space-y-3">
-                        <button
-                            type="button"
-                            onClick={() => setMode('create')}
-                            className="w-full rounded border border-border bg-surface px-4 py-3 text-left transition hover:border-accent hover:bg-surface-muted"
-                        >
-                            <span className="block text-sm font-medium text-text">
-                                Set up a new install
-                            </span>
-                            {/* No ledger here: setup creates none (ADR-0088, as amended
-                                by ADR-0115 D2), and the Demo is added from the hub. So
-                                the copy promises the first user and a passkey, not a
-                                ledger. */}
-                            <span className="block text-[0.6875rem] text-text-muted">
-                                Create the first user and register a passkey.
-                            </span>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => setMode('restore')}
-                            className="w-full rounded border border-border bg-surface px-4 py-3 text-left transition hover:border-accent hover:bg-surface-muted"
-                        >
-                            <span className="block text-sm font-medium text-text">
-                                Restore from a backup
-                            </span>
-                            <span className="block text-[0.6875rem] text-text-muted">
-                                Upload an encrypted <code>.cofferbak</code> and its
-                                passphrase. Replaces the database, then restarts.
-                            </span>
-                        </button>
                     </div>
-                </PanelBody>
-            </Panel>
-        </main>
+
+                    {/* A restore needs a backup file from a computer, so the phone says where to do it and
+                        offers none. No link: the layout is chosen in a signed-in page, and a fresh install
+                        has no account to sign in to (ADR-0135, the first-run chooser). */}
+                    <div className="space-y-1 rounded border border-border bg-surface-muted p-3">
+                        <p className="text-sm font-medium text-text">Restore from a backup</p>
+                        <DesktopOnlyNote sentence="Restore a backup on the desktop layout." link={false} />
+                    </div>
+                </div>
+            ) : (
+                <div className="space-y-3">
+                    <button
+                        type="button"
+                        onClick={onCreate}
+                        className="w-full rounded border border-border bg-surface px-4 py-3 text-left transition hover:border-accent hover:bg-surface-muted"
+                    >
+                        <span className="block text-sm font-medium text-text">
+                            Set up a new install
+                        </span>
+                        {/* No ledger here: setup creates none (ADR-0088, as amended
+                            by ADR-0115 D2), and the Demo is added from the hub. So
+                            the copy promises the first user and a passkey, not a
+                            ledger. */}
+                        <span className="block text-[0.6875rem] text-text-muted">
+                            Create the first user and register a passkey.
+                        </span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={onRestore}
+                        className="w-full rounded border border-border bg-surface px-4 py-3 text-left transition hover:border-accent hover:bg-surface-muted"
+                    >
+                        <span className="block text-sm font-medium text-text">
+                            Restore from a backup
+                        </span>
+                        <span className="block text-[0.6875rem] text-text-muted">
+                            Upload an encrypted <code>.cofferbak</code> and its
+                            passphrase. Replaces the database, then restarts.
+                        </span>
+                    </button>
+                </div>
+            )}
+        </>
     );
 }
 
@@ -214,265 +265,245 @@ interface SetupFormProps {
     onBack: () => void;
 }
 
+/** The desktop's create step: the form, then (once the account is made) the result page. */
 function SetupForm({ token, onBack }: SetupFormProps) {
+    const setup = useSetupForm(token);
+
+    // Result + acknowledgement path
+    // `!= null`, not `!== null`: an undefined response would slip past a
+    // null-only check and throw on `result.username` while rendering.
+    if (setup.result != null) {
+        return (
+            <PublicDesktopShell wide bodyClassName={PUBLIC_CARD_BODY.setupResult}>
+                <SetupResultView setup={setup} />
+            </PublicDesktopShell>
+        );
+    }
+
+    return (
+        <PublicDesktopShell bodyClassName={PUBLIC_CARD_BODY.setupForm}>
+            <SetupFormCard setup={setup} onBack={onBack} />
+        </PublicDesktopShell>
+    );
+}
+
+/**
+ * The page once the account is made: who is signed in, then the recovery codes, then the
+ * welcome panel with the master key. Reads `setup.result`, so it is drawn only when that is set.
+ */
+export function SetupResultView({ setup }: { setup: SetupFormState }) {
+    const result = setup.result;
+    const phone = usePublicPhone();
+    const { note } = useFieldText();
+    if (result == null) return null;
+    return (
+        <>
+            <header className="space-y-1">
+                <h1 className="text-lg font-semibold tracking-tight">
+                    Account created
+                </h1>
+                <p className={cn('text-sm text-text-muted', note)}>
+                    Signed in as{' '}
+                    <span className="font-medium text-text">
+                        {result.username}
+                    </span>
+                    .
+                </p>
+            </header>
+            {/* Setup gates on ONE secret: the recovery codes, which are
+                one-time and the only way back in without the
+                authenticator. The master key follows on the welcome
+                screen (ADR-0095) — it is re-viewable, costs three
+                reconnections rather than any data, and can only be
+                explained next to the backups advice it belongs with. */}
+            {setup.savedRecoveryCodes ? (
+                <WelcomePanel
+                    keyBase64={result.masterKeyBase64}
+                    onContinue={setup.finish}
+                    touch={phone}
+                />
+            ) : (
+                <RecoveryCodes
+                    codes={result.recoveryCodes}
+                    onAcknowledge={setup.saveRecoveryCodes}
+                    touch={phone}
+                />
+            )}
+        </>
+    );
+}
+
+/** The create-account form card: three fields, their hints and Create account. */
+export function SetupFormCard({ setup, onBack }: { setup: SetupFormState; onBack: () => void }) {
     const pendingProps = usePendingButtonProps();
-    const navigate = useNavigate();
-    const queryClient = useQueryClient();
+    const phone = usePublicPhone();
+    const { note } = useFieldText();
 
     const usernameId = useId();
     const displayNameId = useId();
     const credentialNicknameId = useId();
 
-    const [username, setUsername] = useState('');
-    const [displayName, setDisplayName] = useState('');
-    const [credentialNickname, setCredentialNickname] = useState('');
-
-    const [ceremonyStarted, setCeremonyStarted] = useState(false);
-    const [result, setResult] = useState<SetupCompleteResponse | null>(null);
-    /** Advances the completion panel from the recovery codes to the master key
-     *  (ADR-0092 D2). Two secrets, shown one at a time. */
-    const [savedRecoveryCodes, setSavedRecoveryCodes] = useState(false);
-
-    const setupMutation = useMutation({
-        mutationFn: performSetup,
-        onMutate: () => {
-            setCeremonyStarted(false);
-        },
-        onError: () => {
-            // A WebAuthn cancellation or attestation failure resets the
-            // "ceremony in progress" indicator so the button label
-            // returns to "Create account."
-            setCeremonyStarted(false);
-        },
-        onSuccess: async (response) => {
-            await queryClient.invalidateQueries({ queryKey: ['me'] });
-            setResult(response);
-        },
-    });
-
-    const usernameError = usernameProblem(username);
-    const usernameValid = usernameError === null;
-    const displayNameValid = displayName.trim().length > 0;
-    const credentialNicknameValid = credentialNickname.trim().length > 0;
-
-    // Only complain once there's something to complain about — an empty field on
-    // first paint isn't an error yet.
-    const usernameShowsError = username.length > 0 && !usernameValid;
-
-    function handleSubmit(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        if (!usernameValid || !displayNameValid || !credentialNicknameValid) {
-            return;
-        }
-
-        setupMutation.mutate({
-            token,
-            username: username.trim(),
-            displayName: displayName.trim(),
-            credentialNickname: credentialNickname.trim(),
-            onCeremonyStart: () => setCeremonyStarted(true),
-        });
-    }
-
-    // Result + acknowledgement path
-    // `!= null`, not `!== null`: an undefined response would slip past a
-    // null-only check and throw on `result.username` while rendering.
-    if (result != null) {
-        return (
-            <main className="mx-auto max-w-xl px-6 py-12">
-                <BrandHeader />
-                <Panel>
-                    <PanelBody className="space-y-6">
-                        <header className="space-y-1">
-                            <h1 className="text-lg font-semibold tracking-tight">
-                                Account created
-                            </h1>
-                            <p className="text-sm text-text-muted">
-                                Signed in as{' '}
-                                <span className="font-medium text-text">
-                                    {result.username}
-                                </span>
-                                .
-                            </p>
-                        </header>
-                        {/* Setup gates on ONE secret: the recovery codes, which are
-                            one-time and the only way back in without the
-                            authenticator. The master key follows on the welcome
-                            screen (ADR-0095) — it is re-viewable, costs three
-                            reconnections rather than any data, and can only be
-                            explained next to the backups advice it belongs with. */}
-                        {savedRecoveryCodes ? (
-                            <WelcomePanel
-                                keyBase64={result.masterKeyBase64}
-                                onContinue={() => navigate({ to: '/' })}
-                            />
-                        ) : (
-                            <RecoveryCodes
-                                codes={result.recoveryCodes}
-                                onAcknowledge={() => setSavedRecoveryCodes(true)}
-                            />
-                        )}
-                    </PanelBody>
-                </Panel>
-            </main>
-        );
-    }
-
-    const setupError = setupMutation.error
-        ? errorMessage(setupMutation.error, 'Account setup failed.')
-        : null;
-    const submitDisabled = !usernameValid || !displayNameValid || !credentialNicknameValid;
-
     // What Create account reads while pending, in two stages, both laid out from
     // the first render so the button never changes size (PendingLabel).
     const submittingLabel = (
-        <PendingLabel pending={ceremonyStarted} label="Creating account…" pendingLabel="Tap or insert your authenticator…" />
+        <PendingLabel
+            pending={setup.ceremonyStarted}
+            label={setup.stageLabels.first}
+            pendingLabel={setup.stageLabels.second}
+        />
     );
 
     return (
-        <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6 py-12">
-            <BrandHeader />
-            <Panel>
-                <PanelBody className="space-y-5">
-                    <header className="space-y-1">
-                        <button
-                            type="button"
-                            {...pendingProps(setupMutation.isPending, onBack)}
-                            className="text-[0.6875rem] text-text-muted hover:text-text disabled:opacity-50 aria-disabled:opacity-50"
-                        >
-                            ← Back
-                        </button>
-                        <h1 className="text-lg font-semibold tracking-tight">
-                            Set up your account
-                        </h1>
-                        <p className="text-sm text-text-muted">
-                            Choose your username and register a passkey. This
-                            link works once.
-                        </p>
-                    </header>
-
-                    <form
-                        onSubmit={handleSubmit}
-                        className="space-y-4"
-                        noValidate
+        <>
+            <header className="space-y-1">
+                {phone ? (
+                    <PhoneTextButton
+                        textSize="note"
+                        className={PUBLIC_PHONE_LINK}
+                        pending={setup.isPending}
+                        onClick={onBack}
                     >
-                        <div className="space-y-1.5">
-                            <FieldLabel htmlFor={usernameId}>Username</FieldLabel>
-                            <Input
-                                id={usernameId}
-                                type="text"
-                                autoComplete="username"
-                                autoCapitalize="off"
-                                autoCorrect="off"
-                                spellCheck={false}
-                                required
-                                pending={setupMutation.isPending}
-                                value={username}
-                                onChange={(event) =>
-                                    setUsername(event.target.value)
-                                }
-                                aria-invalid={usernameShowsError ? true : undefined}
-                                aria-describedby={
-                                    usernameShowsError
-                                        ? `${usernameId}-error`
-                                        : `${usernameId}-hint`
-                                }
-                            />
-                            {usernameShowsError ? (
-                                // Say WHY, next to the field. "Create account" is
-                                // disabled until every field is valid, and an
-                                // unexplained disabled button is indistinguishable
-                                // from a broken one.
-                                <p
-                                    id={`${usernameId}-error`}
-                                    role="alert"
-                                    className="text-[0.6875rem] text-state-danger"
-                                >
-                                    {usernameError}
-                                </p>
-                            ) : (
-                                <p
-                                    id={`${usernameId}-hint`}
-                                    className="text-[0.6875rem] text-text-muted"
-                                >
-                                    An email address or a handle — whatever you'd
-                                    rather sign in with. Capitalisation doesn't
-                                    matter.
-                                </p>
-                            )}
-                        </div>
+                        ← Back
+                    </PhoneTextButton>
+                ) : (
+                    <button
+                        type="button"
+                        {...pendingProps(setup.isPending, onBack)}
+                        className="text-[0.6875rem] text-text-muted hover:text-text disabled:opacity-50 aria-disabled:opacity-50"
+                    >
+                        ← Back
+                    </button>
+                )}
+                <h1 className="text-lg font-semibold tracking-tight">
+                    Set up your account
+                </h1>
+                <p className={cn('text-sm text-text-muted', note)}>
+                    Choose your username and register a passkey. This
+                    link works once.
+                </p>
+            </header>
 
-                        <div className="space-y-1.5">
-                            <FieldLabel htmlFor={displayNameId}>Display name</FieldLabel>
-                            <Input
-                                id={displayNameId}
-                                type="text"
-                                autoComplete="name"
-                                required
-                                pending={setupMutation.isPending}
-                                value={displayName}
-                                onChange={(event) =>
-                                    setDisplayName(event.target.value)
-                                }
-                                aria-describedby={`${displayNameId}-hint`}
-                            />
-                            <p
-                                id={`${displayNameId}-hint`}
-                                className="text-[0.6875rem] text-text-muted"
-                            >
-                                Shown in the app header. Any characters are
-                                fine.
-                            </p>
-                        </div>
-
-                        <div className="space-y-1.5">
-                            <FieldLabel htmlFor={credentialNicknameId}>
-                                Passkey label
-                            </FieldLabel>
-                            <Input
-                                id={credentialNicknameId}
-                                type="text"
-                                autoComplete="off"
-                                placeholder="e.g. MacBook Touch ID"
-                                required
-                                pending={setupMutation.isPending}
-                                value={credentialNickname}
-                                onChange={(event) =>
-                                    setCredentialNickname(event.target.value)
-                                }
-                                aria-describedby={`${credentialNicknameId}-hint`}
-                            />
-                            <p
-                                id={`${credentialNicknameId}-hint`}
-                                className="text-[0.6875rem] text-text-muted"
-                            >
-                                A nickname for the credential you're enrolling.
-                                Helps if you add more devices later.
-                            </p>
-                        </div>
-
-                        {setupError ? (
-                            <p
-                                role="alert"
-                                className="rounded border border-state-danger/40 bg-state-danger-soft px-3 py-2 text-sm text-state-danger"
-                            >
-                                {setupError}
-                            </p>
-                        ) : null}
-
-                        <Button
-                            type="submit"
-                            disabled={submitDisabled}
-                            pending={setupMutation.isPending}
-                            pendingLabel={submittingLabel}
-                            className="w-full"
+            <form
+                onSubmit={setup.submit}
+                className="space-y-4"
+                noValidate
+            >
+                <div className="space-y-1.5">
+                    <FieldLabel htmlFor={usernameId}>Username</FieldLabel>
+                    <Input
+                        id={usernameId}
+                        type="text"
+                        autoComplete="username"
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        required
+                        pending={setup.isPending}
+                        value={setup.username}
+                        onChange={(event) =>
+                            setup.setUsername(event.target.value)
+                        }
+                        aria-invalid={setup.usernameError !== null ? true : undefined}
+                        aria-describedby={
+                            setup.usernameError !== null
+                                ? `${usernameId}-error`
+                                : `${usernameId}-hint`
+                        }
+                    />
+                    {setup.usernameError !== null ? (
+                        // Say WHY, next to the field. "Create account" is
+                        // disabled until every field is valid, and an
+                        // unexplained disabled button is indistinguishable
+                        // from a broken one.
+                        <p
+                            id={`${usernameId}-error`}
+                            role="alert"
+                            className={cn('text-[0.6875rem] text-state-danger', note)}
                         >
-                            Create account
-                        </Button>
-                    </form>
-                </PanelBody>
-            </Panel>
-        </main>
+                            {setup.usernameError}
+                        </p>
+                    ) : (
+                        <p
+                            id={`${usernameId}-hint`}
+                            className={cn('text-[0.6875rem] text-text-muted', note)}
+                        >
+                            An email address or a handle — whatever you'd
+                            rather sign in with. Capitalisation doesn't
+                            matter.
+                        </p>
+                    )}
+                </div>
+
+                <div className="space-y-1.5">
+                    <FieldLabel htmlFor={displayNameId}>Display name</FieldLabel>
+                    <Input
+                        id={displayNameId}
+                        type="text"
+                        autoComplete="name"
+                        required
+                        pending={setup.isPending}
+                        value={setup.displayName}
+                        onChange={(event) =>
+                            setup.setDisplayName(event.target.value)
+                        }
+                        aria-describedby={`${displayNameId}-hint`}
+                    />
+                    <p
+                        id={`${displayNameId}-hint`}
+                        className={cn('text-[0.6875rem] text-text-muted', note)}
+                    >
+                        Shown in the app header. Any characters are
+                        fine.
+                    </p>
+                </div>
+
+                <div className="space-y-1.5">
+                    <FieldLabel htmlFor={credentialNicknameId}>
+                        Passkey label
+                    </FieldLabel>
+                    <Input
+                        id={credentialNicknameId}
+                        type="text"
+                        autoComplete="off"
+                        placeholder="e.g. MacBook Touch ID"
+                        required
+                        pending={setup.isPending}
+                        value={setup.credentialNickname}
+                        onChange={(event) =>
+                            setup.setCredentialNickname(event.target.value)
+                        }
+                        aria-describedby={`${credentialNicknameId}-hint`}
+                    />
+                    <p
+                        id={`${credentialNicknameId}-hint`}
+                        className={cn('text-[0.6875rem] text-text-muted', note)}
+                    >
+                        A nickname for the credential you're enrolling.
+                        Helps if you add more devices later.
+                    </p>
+                </div>
+
+                {setup.setupError ? (
+                    <p
+                        role="alert"
+                        className="rounded border border-state-danger/40 bg-state-danger-soft px-3 py-2 text-sm text-state-danger"
+                    >
+                        {setup.setupError}
+                    </p>
+                ) : null}
+
+                <Button
+                    type="submit"
+                    disabled={setup.submitDisabled}
+                    pending={setup.isPending}
+                    pendingLabel={submittingLabel}
+                    size={phone ? 'touch' : undefined}
+                    className="w-full"
+                >
+                    Create account
+                </Button>
+            </form>
+        </>
     );
 }
 
@@ -493,6 +524,9 @@ function RestoreFlow({
     onBack: () => void;
 }) {
     const pendingProps = usePendingButtonProps();
+    // The restore is desk-only: a chosen file, a typed passphrase, an upload in flight and an accepted
+    // attempt would all be dropped by a window that flips to the phone, whose chooser starts over.
+    useLayoutHold();
     const fileId = useId();
     const passphraseId = useId();
     const sourceKeyId = useId();
@@ -788,7 +822,7 @@ function RestoringScreen({ attemptId, onBack }: { attemptId: string; onBack: () 
                     {state.phase === 'timedOut' ? (
                         <p className="text-sm text-text-muted">
                             The restore is taking longer than expected. It may still be running —
-                            reload this page in a moment.
+                            reload Coffer in a moment.
                         </p>
                     ) : null}
                     {state.phase === 'applied' ? (

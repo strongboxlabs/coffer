@@ -1,5 +1,7 @@
 import { Globe, FileText, Pencil, GitMerge } from 'lucide-react';
 
+import { provenanceLabel } from '@/lib/registerRowFacts';
+
 /**
  * Register provenance indicator (mig 107). Visualises the source
  * mechanism a transaction came from — online feed, file upload, or
@@ -29,10 +31,8 @@ export function ProvenanceIcon({
     providerKey,
     isMergeWinner,
 }: ProvenanceIconProps) {
-    const { Icon, label, hue } = pickIcon(origin, providerKey);
-    const fullLabel = isMergeWinner
-        ? `${label} · merged ←`
-        : label;
+    const { Icon, hue } = pickIcon(origin);
+    const fullLabel = provenanceLabel(origin, providerKey, isMergeWinner);
     return (
         <span
             className="relative inline-flex size-icon-xs items-center justify-center"
@@ -54,20 +54,16 @@ export function ProvenanceIcon({
     );
 }
 
-function pickIcon(origin: string, providerKey: string | null): {
+// The label text (the hover detail, with the provider when the row names one) is
+// `provenanceLabel`'s; only the icon and its hue are chosen here.
+function pickIcon(origin: string): {
     Icon: typeof Globe;
-    label: string;
     hue: string;
 } {
     switch (origin) {
         case 'online_import':
             return {
                 Icon: Globe,
-                // Use providerKey for the hover detail when present;
-                // falls back to the generic label when null.
-                label: providerKey
-                    ? `Online import · ${providerLabel(providerKey)}`
-                    : 'Online import',
                 // Muted blue — feed/online association without
                 // grabbing attention. Same palette family the SPA
                 // uses for accent.
@@ -76,9 +72,6 @@ function pickIcon(origin: string, providerKey: string | null): {
         case 'file_import':
             return {
                 Icon: FileText,
-                label: providerKey
-                    ? `File import · ${providerLabel(providerKey)}`
-                    : 'File import',
                 // Muted text, as a manual row's: amber only ever means a
                 // warning, and a file import is not one (ADR-0035 as
                 // amended 2026-11-03). The icon's shape tells it apart.
@@ -88,24 +81,9 @@ function pickIcon(origin: string, providerKey: string | null): {
         default:
             return {
                 Icon: Pencil,
-                label: 'Manual entry',
                 // Muted text — manual rows are the baseline; the
                 // icon shouldn't draw eye away from the row content.
                 hue: 'text-text-subtle',
             };
-    }
-}
-
-function providerLabel(providerKey: string): string {
-    switch (providerKey) {
-        case 'simplefin': return 'SimpleFIN';
-        case 'mdplus':    return 'MD+';
-        case 'ofx':       return 'OFX';
-        case 'qif':       return 'QIF';
-        case 'csv':       return 'CSV';
-        // A CSV file import's rows carry their reader's key (IngestOrchestrator's origin map).
-        case 'csv-generic':  return 'CSV';
-        case 'csv-fidelity': return 'Fidelity CSV';
-        default:          return providerKey;
     }
 }

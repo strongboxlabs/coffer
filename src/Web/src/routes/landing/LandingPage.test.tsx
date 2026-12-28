@@ -120,6 +120,8 @@ describe('LandingPage', () => {
 
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent(/could not load your ledgers/i);
+        // An installed app has no page to refresh; the instruction names the app.
+        expect(alert).toHaveTextContent('Try reloading Coffer.');
     });
 
     // ADR-0114 D7: a new ledger's reporting currency is chosen as it is created, USD

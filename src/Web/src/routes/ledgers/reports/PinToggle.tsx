@@ -11,6 +11,8 @@ import {
 } from '@/lib/api';
 import { IconButton } from '@/components/ui/IconButton';
 
+import { PhonePinButton } from './phone/PhonePinButton';
+
 /**
  * Pin or unpin a report (ADR-0104 D2).
  *
@@ -43,14 +45,18 @@ export function usePinned(ledgerId: string) {
  * ones, which made one action look like two and put the saved half somewhere
  * the canned half could never be. Pinning is a decision about the list, so it
  * belongs where the list is.
+ *
+ * `touch` is the phone's drawing (ADR-0135): the same toggle as a 44px target (`PhonePinButton`);
+ * what it asks and sends is the same.
  */
 export function ReportPinToggle({
-    ledgerId, target, name,
+    ledgerId, target, name, touch = false,
 }: {
     ledgerId: string;
     /** Which kind, and which one. Exactly as the two routes take it. */
     target: { kind: 'saved'; id: string } | { kind: 'catalog'; key: string };
     name: string;
+    touch?: boolean;
 }) {
     const queryClient = useQueryClient();
     const { isCatalogPinned, isSavedPinned, loading } = usePinned(ledgerId);
@@ -71,6 +77,10 @@ export function ReportPinToggle({
         },
         onSuccess: () => queryClient.invalidateQueries({ queryKey: ['report-pins', ledgerId] }),
     });
+
+    if (touch) {
+        return <PhonePinButton pinned={pinned} name={name} busy={toggle.isPending || loading} onPress={() => toggle.mutate()} />;
+    }
 
     return (
         <IconButton

@@ -1,7 +1,8 @@
 # 0124 — Bulk edits, a securities match in the OFX import, and the register's position
 
 * Status: Accepted (extends [0024](0024-register-bulk-selection.md): five more bulk actions;
-  extends [0038](0038-ingest-security-id-resolved-via-view.md): mappings recorded before an import)
+  extends [0038](0038-ingest-security-id-resolved-via-view.md): mappings recorded before an import);
+  amended 2026-12-28: the position indicator is the readout alone, with no gutter marker (D6)
 * Date: 2026-12-10
 * Related: [0036](0036-originating-vs-target-register-entries.md) (a row another account owns is
   read-only), [0065](0065-transfer-shares-in-kind.md) (the in-kind lock),
@@ -49,8 +50,10 @@ nothing is suggested. The user confirms or changes every choice before importing
 `firstEntryRank` (how many entries come strictly before its first, under the active filter and sort)
 and `totalEntries`, counted in entries, read in the same snapshot as the page. A date-sorted page
 skips the count (both 0): the date order has its own month rail, and that is the hottest read. A
-non-date sort shows a gutter marker and a "first to last of total" readout. It is an indicator, not a
-seek; the native scrollbar is kept, and `aria-rowcount` stays -1.
+non-date sort shows a "first to last of total" readout. It is an indicator, not a seek; the native
+scrollbar is kept, and `aria-rowcount` stays -1. *(Amended 2026-12-28: the gutter marker that
+also drew the window's span is removed. It sat beside the native scrollbar and read as a second
+scrollbar whose thumb disagreed with the first; the readout carries the same position as text.)*
 
 ## Consequences
 

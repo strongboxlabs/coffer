@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 
-import { CheckList, type CheckListOption } from '@/components/ui/CheckList';
+import { CheckList } from '@/components/ui/CheckList';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { PillField } from '@/components/ui/PillField';
 import {
@@ -11,9 +11,20 @@ import {
 } from '@/components/ui/popoverDismissal';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { accountOptions, categoryOptions, securityOptions } from '@/routes/ledgers/reports/reportFilterOptions';
-import { sameRegisterFilter, type RegisterFilterArgs } from '@/lib/api/register';
+import type { RegisterFilterArgs } from '@/lib/api/register';
 import { counterpartyWords, type CounterpartyKind } from '@/lib/counterparty';
 import type { AccountSummary, SecuritySummary, TagDto } from '@/lib/types';
+
+import {
+    amountBoundOf,
+    counterpartyNamer,
+    filterDimensionCount,
+    idsOrNone,
+    patchedFilter,
+    securityNamer,
+    tagNameOptions,
+} from './registerFilterModel';
+import { useDebouncedSearch } from './useDebouncedSearch';
 
 /**
  * Register search + structured-filter controls (mig 164 UI). A compact live
@@ -80,24 +91,7 @@ export function RegisterFilterControls({
 
     // Search is debounced locally so each keystroke doesn't re-seed the window;
     // the rest apply immediately (they change less often). Enter applies it at once.
-    const [searchText, setSearchText] = useState(filter.search ?? '');
-    // The box follows the filter when it changes from elsewhere (a chip, Clear all),
-    // but not when the filter has only taken the box's own text trimmed: a pause
-    // after a space would otherwise eat the space, and run the next word on.
-    useEffect(() => {
-        setSearchText((typed) => (typed.trim() === (filter.search ?? '') ? typed : filter.search ?? ''));
-    }, [filter.search]);
-    const applySearch = () => {
-        const trimmed = searchText.trim();
-        if (trimmed !== (filter.search ?? '')) onChange({ ...filter, search: trimmed || undefined });
-    };
-    useEffect(() => {
-        const trimmed = searchText.trim();
-        const current = filter.search ?? '';
-        if (trimmed === current) return;
-        const t = setTimeout(() => onChange({ ...filter, search: trimmed || undefined }), 300);
-        return () => clearTimeout(t);
-    }, [searchText, filter, onChange]);
+    const { searchText, setSearchText, applySearch } = useDebouncedSearch(filter, onChange);
 
     // Close the popover on a press outside it. A pick in the category picker is
     // a press inside, though it takes the option pressed off the page before
@@ -123,13 +117,13 @@ export function RegisterFilterControls({
     // re-reads its rows and clears its selection on a new filter object, and
     // a field can report a value the filter already has.
     const set = (patch: Partial<RegisterFilterArgs>) => {
-        const next = { ...filter, ...patch };
-        if (!sameRegisterFilter(next, filter)) onChange(next);
+        const next = patchedFilter(filter, patch);
+        if (next !== null) onChange(next);
     };
 
     // The rows of each list, built when what they read changes. A list's
     // selection is the explicit ids, and none is no filter (absent, never []).
-    const list = (ids: readonly string[]): string[] | undefined => (ids.length > 0 ? [...ids] : undefined);
+    const list = idsOrNone;
     const counterpartyIds = filter.categoryIds ?? NONE;
     const tagNames = filter.tags ?? NONE;
     const securityIds = filter.securityIds ?? NONE;
@@ -150,27 +144,16 @@ export function RegisterFilterControls({
     );
     const tagRows = useMemo(() => tagNameOptions(tags), [tags]);
     const securityRows = useMemo(() => securityOptions(securities ?? []), [securities]);
-    const counterpartyName = useMemo(() => {
-        const byId = new Map(counterpartyAll.map((o) => [o.id, o.label]));
-        return (id: string) => byId.get(id) ?? `Unknown ${counterpartyWords(counterpartyKind).lower}`;
-    }, [counterpartyAll, counterpartyKind]);
-    const securityName = useMemo(() => {
-        const byId = new Map((securities ?? []).map((s) => [s.id, s.ticker ?? s.name]));
-        return (id: string) => byId.get(id) ?? '(no longer exists)';
-    }, [securities]);
-    const num = (v: string): number | undefined => {
-        const n = Number(v);
-        return v.trim() === '' || Number.isNaN(n) ? undefined : n;
-    };
+    const counterpartyName = useMemo(
+        () => counterpartyNamer(counterpartyAll, counterpartyKind),
+        [counterpartyAll, counterpartyKind],
+    );
+    const securityName = useMemo(() => securityNamer(securities), [securities]);
+    const num = amountBoundOf;
 
     // The "Filter · N" badge counts the POPOVER dimensions only — search has its
     // own box (and its own chip), so it isn't part of this count.
-    const popoverCount =
-        (filter.dateFrom || filter.dateTo ? 1 : 0)
-        + (filter.amountMin !== undefined || filter.amountMax !== undefined ? 1 : 0)
-        + (counterpartyIds.length > 0 ? 1 : 0)
-        + (tagNames.length > 0 ? 1 : 0)
-        + (securityIds.length > 0 ? 1 : 0);
+    const popoverCount = filterDimensionCount(filter);
     const anyPopover = popoverCount > 0;
 
     const fieldClass = 'h-control-28px rounded border border-border bg-surface px-2 text-xs';
@@ -308,13 +291,6 @@ export function RegisterFilterControls({
 const NONE: readonly string[] = [];
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
-/** The ledger's tags by name; a row's id is the name, which the API's `tag` matches. */
-function tagNameOptions(tags: readonly TagDto[]): CheckListOption[] {
-    return [...tags]
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map((t) => ({ id: t.name, label: t.name }));
-}
 
 function FilterField({ label, children }: { label: string; children: ReactNode }) {
     return (

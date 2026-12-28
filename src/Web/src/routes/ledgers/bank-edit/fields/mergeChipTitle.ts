@@ -9,9 +9,12 @@
  *
  * @param dateLabel the candidate's posted date, `yyyy-MM-dd`.
  * @param origin the candidate's `origin` (`manual`, `online_import`, `file_import`).
+ * @param input how the chip is pressed: a `click` (the desktop, the default) or a `tap`
+ *   (the phone's cards), which only changes the verb of the last sentence.
  */
-export function mergeChipTitle(dateLabel: string, origin: string): string {
+export function mergeChipTitle(dateLabel: string, origin: string, input: 'click' | 'tap' = 'click'): string {
+    const cancel = input === 'tap' ? 'Tap again to cancel.' : 'Click again to cancel.';
     return origin === 'manual'
-        ? `Folds this feed row into your manual row of ${dateLabel}, which is kept as you entered it. Click again to cancel.`
-        : `Folds this feed row into the imported row of ${dateLabel}, which is kept as it is. Click again to cancel.`;
+        ? `Folds this feed row into your manual row of ${dateLabel}, which is kept as you entered it. ${cancel}`
+        : `Folds this feed row into the imported row of ${dateLabel}, which is kept as it is. ${cancel}`;
 }

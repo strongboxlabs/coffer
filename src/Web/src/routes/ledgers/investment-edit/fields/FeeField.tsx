@@ -1,7 +1,8 @@
-import { useCallback, useId } from 'react';
+import { useId } from 'react';
 import { cn } from '@/lib/cn';
+import { FEE_CATEGORY_PLACEHOLDER, isCategoryEligible } from './pickerEligibility';
 import { FieldLabel } from '@/components/ui/FieldLabel';
-import { useFieldSizeClass } from '@/components/ui/fieldSize';
+import { FIELD_ERROR_CLASS, FIELD_HINT_CLASS, useFieldSizeClass, useFieldText } from '@/components/ui/fieldSize';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { parseMoneyText } from './moneyText';
 import type {
@@ -41,6 +42,92 @@ interface FeeFieldProps {
 }
 
 /**
+ * The Fee pair's frame, one for every layout: the caption "Fee (optional)", a row holding a
+ * category control and the amount input, and under it the paired rule's one error, else the
+ * hint. The amount input, its ids and aria wiring, and the two lines under it are written here
+ * once; a layout supplies only the category control (the desktop's picker, the phone's
+ * sheet-opening row) and how the row is laid out.
+ */
+export function FeeFieldFrame({
+    categoryControl, rowClassName, rowStyle, amountWrapperClassName, amountClassName, figureWidth,
+    amountCaption, currency, amount, onChangeAmount, error, hint, pending,
+}: {
+    /** The category control, placed first in the row. */
+    categoryControl: React.ReactNode;
+    rowClassName: string;
+    rowStyle?: React.CSSProperties;
+    /** The amount's wrapper, which places the field in the row. */
+    amountWrapperClassName: string;
+    /** Added to the amount input's own classes. */
+    amountClassName?: string;
+    /** The amount's fixed width before its symbol; none lets the row's track size it. */
+    figureWidth?: string;
+    /** A visible line above the amount input, in a layout that names each control. */
+    amountCaption?: React.ReactNode;
+    currency: string | null;
+    amount: number | null;
+    onChangeAmount: (next: number | null) => void;
+    error?: string | null;
+    hint?: string | null;
+    pending?: boolean;
+}) {
+    const amountId = useId();
+    const sizeClass = useFieldSizeClass();
+    const { note } = useFieldText();
+    const amountInput = (
+        <MoneyInput
+            id={amountId}
+            currency={currency}
+            min="0"
+            value={amount ?? ''}
+            pending={pending}
+            onValueChange={(text) => onChangeAmount(parseMoneyText(text))}
+            wrapperClassName={amountWrapperClassName}
+            // A fixed figure width leaves room for the symbol: a three-character
+            // symbol would otherwise cut an ordinary fee short (ADR-0114 D14).
+            figureWidth={figureWidth}
+            aria-label="Fee amount"
+            aria-invalid={!!error}
+            aria-describedby={error ? `${amountId}-error` : undefined}
+            className={cn(
+                'h-control-28px rounded border bg-surface px-2 text-right font-mono text-xs tabular-nums',
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
+                error ? 'border-state-danger' : 'border-border',
+                sizeClass,
+                amountClassName,
+            )}
+        />
+    );
+    return (
+        <fieldset className="flex min-w-0 flex-col gap-1 text-xs">
+            <FieldLabel htmlFor={amountId}>Fee (optional)</FieldLabel>
+            <div className={rowClassName} style={rowStyle}>
+                {categoryControl}
+                {amountCaption === undefined ? amountInput : (
+                    <div className="flex min-w-0 flex-col gap-1">
+                        {amountCaption}
+                        {amountInput}
+                    </div>
+                )}
+            </div>
+            {error ? (
+                <span
+                    id={`${amountId}-error`}
+                    className={cn(FIELD_ERROR_CLASS, note)}
+                >
+                    {error}
+                </span>
+            ) : hint ? (
+                <span className={cn(FIELD_HINT_CLASS, note)}>
+                    {hint}
+                </span>
+            ) : null}
+        </fieldset>
+    );
+}
+
+/**
  * Combined fee category + fee amount widget. Optional on every
  * action except `transfer` (which doesn't carry a fee per
  * ADR-0027). Layout: category picker on the left (the shared
@@ -51,70 +138,39 @@ export function FeeField({
     accounts, frequent, feeAccountId, onChangeFeeAccount,
     feeAmount, onChangeFeeAmount, currency, error, pending, contextualHint,
 }: FeeFieldProps) {
-    const amountId = useId();
-    const sizeClass = useFieldSizeClass();
-    // Kind is DISCLOSED, not filtered (ADR-0017). A fee is normally an expense
-    // category and the picker says so on every row, but what makes this leg a
+    // Kind is DISCLOSED, not filtered (ADR-0017): isCategoryEligible. A fee is normally an
+    // expense category and the picker says so on every row, but what makes this leg a
     // fee is its posting_role — stamped from the header, netted against return
     // on the standard net-of-fees basis — not the kind of the category it faces.
     // Filtering by kind here prevented nothing that matters and blocked
     // categories a user may legitimately want, including the 'adjustment' kind
     // added by mig 224.
-    const isEligible = useCallback(
-        (a: AccountSummary) => a.isActive && a.accountType === 'category',
-        [],
-    );
     return (
-        <fieldset className="flex min-w-0 flex-col gap-1 text-xs">
-            <FieldLabel htmlFor={amountId}>Fee (optional)</FieldLabel>
-            <div className="flex min-w-0 items-start gap-2">
+        <FeeFieldFrame
+            categoryControl={(
                 <div className="min-w-0 flex-1">
                     <AccountCategoryPicker
                         accounts={accounts}
-                        isEligible={isEligible}
+                        isEligible={isCategoryEligible}
                         frequent={frequent}
                         valueId={feeAccountId}
                         onChangeId={onChangeFeeAccount}
-                        placeholder="Fee category…"
+                        placeholder={FEE_CATEGORY_PLACEHOLDER}
                         ariaLabel="Fee category"
                         pending={pending}
                     />
                 </div>
-                <MoneyInput
-                    id={amountId}
-                    currency={currency}
-                    min="0"
-                    value={feeAmount ?? ''}
-                    pending={pending}
-                    onValueChange={(text) => onChangeFeeAmount(parseMoneyText(text))}
-                    wrapperClassName="shrink-0"
-                    // 96px for the figure, plus the symbol's room: a three-character
-                    // symbol would otherwise cut an ordinary fee short (ADR-0114 D14).
-                    figureWidth={FEE_FIGURE_WIDTH}
-                    aria-label="Fee amount"
-                    aria-invalid={!!error}
-                    aria-describedby={error ? `${amountId}-error` : undefined}
-                    className={cn(
-                        'h-control-28px rounded border bg-surface px-2 text-right font-mono text-xs tabular-nums',
-                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                        'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
-                        error ? 'border-state-danger' : 'border-border',
-                        sizeClass,
-                    )}
-                />
-            </div>
-            {error ? (
-                <span
-                    id={`${amountId}-error`}
-                    className="text-[0.6875rem] leading-tight text-state-danger"
-                >
-                    {error}
-                </span>
-            ) : contextualHint ? (
-                <span className="text-[0.625rem] leading-tight text-text-subtle">
-                    {contextualHint}
-                </span>
-            ) : null}
-        </fieldset>
+            )}
+            rowClassName="flex min-w-0 items-start gap-2"
+            amountWrapperClassName="shrink-0"
+            // 96px for the figure, plus the symbol's room.
+            figureWidth={FEE_FIGURE_WIDTH}
+            currency={currency}
+            amount={feeAmount}
+            onChangeAmount={onChangeFeeAmount}
+            error={error}
+            hint={contextualHint}
+            pending={pending}
+        />
     );
 }

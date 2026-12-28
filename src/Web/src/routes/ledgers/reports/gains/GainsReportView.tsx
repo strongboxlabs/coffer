@@ -1,37 +1,30 @@
-import { useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useRef } from 'react';
+import { Link } from '@tanstack/react-router';
 
 import { ExchangeRatesLink, MissingRateNote } from '@/components/ConversionNote';
 import { LedgerConversionNote } from '@/components/LedgerConversionNote';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
-import { fetchAccounts, fetchGains, fetchSecurities, specToQuery } from '@/lib/api';
 import { cn } from '@/lib/cn';
-import { todayInputValue } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import type { RateUnavailable } from '@/lib/types';
-import type { GainsResult, ReportGrouping, ReportSpec, ReportTimeBucket } from '@/types/report';
+import type { ReportGrouping, ReportTimeBucket } from '@/types/report';
 
 import { ListError } from '../../structure/StructureStates';
 import { GAINS_REPORT_NAME } from '../catalog';
 import { describeSpec, GROUPING_LABELS } from '../describeSpec';
 import { ExportMenu } from '../ExportMenu';
 import { FiltersPrintLine } from '../FiltersPrintLine';
-import { BUCKETS_BY_KIND, GROUPINGS_BY_KIND, kindSpecFromSearch } from '../kindSpecs';
-import { RangePicker, describeRange } from '../RangePicker';
-import { rangeInSentence } from '../rangeWords';
-import { exportFileName } from '../reportExport';
+import { BUCKETS_BY_KIND, GROUPINGS_BY_KIND } from '../kindSpecs';
+import { RangePicker } from '../RangePicker';
 import { ReportFilterChips } from '../ReportFilterChips';
 import { ReportFilterControls } from '../ReportFilterControls';
-import { goneFilterMessage, type SpecNames } from '../reportFilters';
 import { ReportHeader } from '../ReportHeader';
 import { Select } from '../ReportSelect';
-import { rangePatch, type ReportSearch } from '../reportSpec';
+import { rangePatch } from '../reportSpec';
 import { RunStatus } from '../RunStatus';
 import { GainSalesPanel } from './GainSalesPanel';
-import { gainsTableCsv, hasSales, type GainsFigureTarget } from './gainsModel';
 import { GainsTable } from './GainsTable';
+import { useGainsReport } from './useGainsReport';
 
 /**
  * The Capital gains report (ADR-0118 D8): gains and losses realized by
@@ -44,57 +37,16 @@ import { GainsTable } from './GainsTable';
  * Every figure is the server's (ADR-0109 D8). Any figure of a row opens the sales
  * behind it, each with the lots it sold from, read by the code that computed the
  * figure (ADR-0118 D4).
+ *
+ * The page's reads, patch and drill are useGainsReport's, which the phone's page reads
+ * too; this is the desktop's drawing of them.
  */
 export function GainsReportView() {
-    const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
-    const search = useSearch({ strict: false }) as ReportSearch;
-    const navigate = useNavigate();
-    const queryClient = useQueryClient();
     const filterRef = useRef<HTMLButtonElement>(null);
-
-    const spec = useMemo(() => kindSpecFromSearch(search), [search]);
-    const title = search.name ?? GAINS_REPORT_NAME;
-    const today = todayInputValue();
-    const grouping: ReportGrouping = spec.grouping ?? 'Security';
-
-    // Replaces the history entry, as every report's controls do: Back leaves the report.
-    const patch = (next: Partial<ReportSpec>) => {
-        void navigate({
-            to: '/ledgers/$ledgerId/reports/view',
-            params: { ledgerId },
-            search: { ...search, kind: 'gains', ...next },
-            replace: true,
-        });
-    };
-
-    const requestKey = specToQuery(spec);
-    const gainsQuery = {
-        queryKey: ['gains-report', ledgerId, requestKey],
-        queryFn: () => fetchGains(ledgerId, spec),
-    };
-    const query = useQuery({ ...gainsQuery, placeholderData: keepPreviousData });
-    // What the filters name: every account, closed ones included, and the securities
-    // (the key the filter's own picker reads).
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: true }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
-    });
-    const securitiesQuery = useQuery({
-        queryKey: ['securities', ledgerId],
-        queryFn: () => fetchSecurities(ledgerId),
-        enabled: (spec.securityIds?.length ?? 0) > 0,
-    });
-    const names: SpecNames = { accounts: accountsQuery.data, securities: securitiesQuery.data };
-    const gone = goneFilterMessage(spec, names);
-
-    // The figure whose sales are open. It belongs to the question that drew it: any
-    // change to the report closes it.
-    const [drillState, setDrillState] = useState<{ request: string; target: GainsFigureTarget } | null>(null);
-    if (drillState !== null && drillState.request !== requestKey) setDrillState(null);
-    const drilled = drillState !== null && drillState.request === requestKey ? drillState.target : null;
-
-    const result = query.data;
-    const running = query.isPending || query.isPlaceholderData;
+    const {
+        ledgerId, search, spec, title, today, patch, requestKey, accountsQuery, names, grouping, query, result, running,
+        drilled, openDrill, closeDrill, rangeWords, empty, emptyText, missing, csv,
+    } = useGainsReport();
     // While the panel is open the figures leave it room on a wide window; a printout
     // puts the panel under them (index.css).
     const panelRoom = drilled !== null ? 'lg:mr-fixed-480px print:mr-0' : undefined;
@@ -130,10 +82,7 @@ export function GainsReportView() {
                             <ExportMenu
                                 ledgerId={ledgerId}
                                 question={requestKey}
-                                table={result ? {
-                                    fileName: exportFileName(title, describeRange(spec)),
-                                    build: async () => gainsTableCsv(await queryClient.ensureQueryData(gainsQuery), grouping),
-                                } : undefined}
+                                table={result ? csv : undefined}
                             />
                         )}
                     >
@@ -184,8 +133,8 @@ export function GainsReportView() {
                             message={errorMessage(query.error, 'Could not run the report.')}
                             onRetry={() => void query.refetch()}
                         />
-                    ) : result === undefined || !hasSales(result) ? (
-                        <p className="text-xs text-text-muted">{gone ?? 'No sales in this range. Widen the range, or change the filters.'}</p>
+                    ) : result === undefined || empty ? (
+                        <p className="text-xs text-text-muted">{emptyText}</p>
                     ) : (
                         <>
                             <GainsTable
@@ -193,12 +142,12 @@ export function GainsReportView() {
                                 grouping={grouping}
                                 label={GAINS_REPORT_NAME}
                                 drilled={drilled}
-                                onOpen={(target) => setDrillState({ request: requestKey, target })}
+                                onOpen={openDrill}
                                 scrollClassName={cn('min-h-0 overflow-auto', panelRoom)}
                             />
                             <MissingRateNote
                                 className={cn('mt-2', panelRoom)}
-                                missing={missingRatesOf(result)}
+                                missing={missing}
                                 ratesLink={<ExchangeRatesLink ledgerId={ledgerId} />}
                             />
                         </>
@@ -209,29 +158,12 @@ export function GainsReportView() {
                             spec={spec}
                             target={drilled}
                             reportName={title}
-                            rangeWords={rangeInSentence(spec)}
-                            onClose={() => setDrillState(null)}
+                            rangeWords={rangeWords}
+                            onClose={closeDrill}
                         />
                     ) : null}
                 </div>
             </MainPane>
         </MainArea>
     );
-}
-
-/** Every rate a figure needed and the ledger lacks, each pair and day once. */
-function missingRatesOf(result: GainsResult): RateUnavailable[] {
-    const all = [
-        ...(result.rateUnavailable ?? []),
-        ...result.groupTotals.flatMap((g) => g.rateUnavailable ?? []),
-        ...result.rows.flatMap((r) => r.rateUnavailable ?? []),
-        ...result.periodTotals.flatMap((p) => p.rateUnavailable ?? []),
-    ];
-    const seen = new Set<string>();
-    return all.filter((m) => {
-        const key = `${m.fromCurrency}\u0000${m.toCurrency}\u0000${m.date}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
 }

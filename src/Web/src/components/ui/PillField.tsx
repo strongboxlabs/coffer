@@ -1,6 +1,49 @@
 import { useEffect, useRef, type MutableRefObject, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
+import { cn } from '@/lib/cn';
+
+/**
+ * One value of a list filter: its name and the ✕ that takes it off. The register's popover
+ * draws it at text size; `touch` is the phone's, a taller pill with a 44px ✕ to press, the
+ * same colours and the same mark.
+ */
+export function FilterPill({
+    name, onRemove, removeRef, touch = false,
+}: {
+    name: string;
+    onRemove: () => void;
+    removeRef?: (el: HTMLButtonElement | null) => void;
+    touch?: boolean;
+}) {
+    return (
+        <li
+            className={cn(
+                'inline-flex items-center rounded border border-border bg-surface-header text-text',
+                touch
+                    ? 'h-control-40px max-w-full pl-2.5 text-sm'
+                    : 'gap-1 py-px pr-1 pl-1.5 text-[0.6875rem]',
+            )}
+        >
+            {touch ? <span className="min-w-0 truncate">{name}</span> : name}
+            <button
+                ref={removeRef}
+                type="button"
+                aria-label={`Remove ${name}`}
+                onClick={onRemove}
+                className={cn(
+                    'rounded text-text-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                    touch
+                        ? 'flex size-control-44px flex-none items-center justify-center'
+                        : 'hover:text-text',
+                )}
+            >
+                <X aria-hidden className={touch ? 'size-icon-lg' : 'size-icon-xs'} />
+            </button>
+        </li>
+    );
+}
+
 /**
  * A list filter: its values as pills, each with its ✕, over the field that adds
  * one (a CheckList). Removing a pill takes away the button that held focus, so
@@ -37,27 +80,18 @@ export function PillField({
             {values.length > 0 ? (
                 <ul className="mb-0.5 flex flex-wrap gap-1" aria-label={label}>
                     {values.map((v, i) => (
-                        <li
+                        <FilterPill
                             key={v.key}
-                            className="inline-flex items-center gap-1 rounded border border-border bg-surface-header py-px pr-1 pl-1.5 text-[0.6875rem] text-text"
-                        >
-                            {v.name}
-                            <button
-                                ref={(el) => {
-                                    if (el) removeRefs.current.set(v.key, el);
-                                    else removeRefs.current.delete(v.key);
-                                }}
-                                type="button"
-                                aria-label={`Remove ${v.name}`}
-                                onClick={() => {
-                                    focusNext.current = values[i + 1]?.key ?? null;
-                                    onRemove(v.key);
-                                }}
-                                className="rounded text-text-subtle hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                            >
-                                <X aria-hidden className="size-icon-xs" />
-                            </button>
-                        </li>
+                            name={v.name}
+                            removeRef={(el) => {
+                                if (el) removeRefs.current.set(v.key, el);
+                                else removeRefs.current.delete(v.key);
+                            }}
+                            onRemove={() => {
+                                focusNext.current = values[i + 1]?.key ?? null;
+                                onRemove(v.key);
+                            }}
+                        />
                     ))}
                 </ul>
             ) : null}

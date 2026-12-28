@@ -909,7 +909,12 @@ it('toggles the Scheduled filter', async () => {
     });
 
     it('Accept (approve) invalidates the per-ledger accounts query (resets the sidebar review-dot)', async () => {
-        const txn = makeTxn({ id: 't1', payee: 'Synced', needsReview: true });
+        // A counterparty, so the editor's Accept is enabled and the menu offers it.
+        const txn = makeTxn({
+            id: 't1', payee: 'Synced', needsReview: true,
+            counterpartyAccountId: '00000000-0000-0000-0000-0000000000c1',
+            counterpartyAccountName: 'Category A',
+        });
         vi.spyOn(apiModule, 'fetchRegister').mockResolvedValue({
             entries: [entryOf(txn)],
             cursorForOlder: null,
@@ -959,6 +964,96 @@ it('toggles the Scheduled filter', async () => {
             });
         });
         expectHomeRefreshedNotRegister(invalidateSpy);
+    });
+
+    describe('Accept follows the editor\'s Accept', () => {
+        const CATEGORY_A = '00000000-0000-0000-0000-0000000000c1';
+        const READY = makeTxn({
+            id: 'a-ready', headerId: '00000000-0000-0000-0000-0000000000f1', payee: 'Ready',
+            needsReview: true, counterpartyAccountId: CATEGORY_A, counterpartyAccountName: 'Category A',
+        });
+        const NO_COUNTERPARTY = makeTxn({
+            id: 'a-bare', headerId: '00000000-0000-0000-0000-0000000000f2', payee: 'Bare',
+            needsReview: true, counterpartyAccountId: null, counterpartyAccountName: null,
+            counterpartyAccountType: null,
+        });
+
+        function mockRows(rows: BankRow[]) {
+            vi.spyOn(apiModule, 'fetchRegister').mockResolvedValue({
+                entries: rows.map(entryOf), cursorForOlder: null, cursorForNewer: null,
+            });
+            vi.spyOn(apiModule, 'fetchVisibleLedgers').mockResolvedValue([TEST_LEDGER]);
+            vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([TEST_ACCOUNT]);
+        }
+
+        it('shows the row menu\'s Accept disabled, with the editor\'s reason, on a row with no counterparty', async () => {
+            mockRows([NO_COUNTERPARTY]);
+            const approveSpy = vi.spyOn(apiModule, 'approveTransaction').mockResolvedValue([]);
+            renderRegister();
+
+            const user = userEvent.setup();
+            await user.pointer({ keys: '[MouseRight]', target: await screen.findByText('Bare') });
+
+            const item = await screen.findByRole('menuitem', { name: /^Accept$/ });
+            expect(item).toBeDisabled();
+            expect(item).toHaveAttribute('title', 'Posting 1: pick a counterparty.');
+            await user.click(item);
+            expect(approveSpy).not.toHaveBeenCalled();
+        });
+
+        it('accepts the picked rows its editor would accept, and leaves the rest in the queue, named', async () => {
+            mockRows([READY, NO_COUNTERPARTY]);
+            const bulkSpy = vi.spyOn(apiModule, 'bulkApproveTransactions').mockResolvedValue({ approved: 1 });
+            vi.spyOn(apiModule, 'fetchSelectionSummary').mockResolvedValue({
+                count: 2, totalCount: 2, readOnlyCount: 0, sumOnAccount: -2, currencyCode: 'USD',
+            });
+            renderRegister();
+
+            const user = userEvent.setup();
+            await user.click(await screen.findByRole('checkbox', { name: `Select transaction ${READY.id}` }));
+            await user.click(screen.getByRole('checkbox', { name: `Select transaction ${NO_COUNTERPARTY.id}` }));
+            await user.click(await screen.findByRole('button', { name: /^Accept$/ }));
+
+            const notice = await screen.findByRole('dialog', { name: /^Accept$/ });
+            expect(notice).toHaveTextContent('1 accepted.');
+            expect(notice).toHaveTextContent('Bare (Posting 1: pick a counterparty.)');
+            expect(bulkSpy).toHaveBeenCalledTimes(1);
+            expect(bulkSpy.mock.calls[0]![1]).toMatchObject({
+                kind: 'explicit', headerIds: [READY.headerId], headerVersions: { [READY.headerId]: READY.version },
+            });
+        });
+
+        it('judges a split by all its lines: one without a counterparty keeps the whole split out', async () => {
+            const SPLIT = '00000000-0000-0000-0000-0000000000f3';
+            const lines = [
+                makeTxn({
+                    id: 's-1', headerId: SPLIT, txnGroupId: SPLIT, payee: 'Split', needsReview: true,
+                    amount: -60, counterpartyAccountId: CATEGORY_A, counterpartyAccountName: 'Category A',
+                }),
+                makeTxn({
+                    id: 's-2', headerId: SPLIT, txnGroupId: SPLIT, payee: 'Split', needsReview: true,
+                    amount: -40, legIndex: 1, counterpartyAccountId: null, counterpartyAccountName: null,
+                    counterpartyAccountType: null,
+                }),
+            ];
+            vi.spyOn(apiModule, 'fetchRegister').mockResolvedValue({
+                entries: [{ kind: 'group', txn: null, groupId: SPLIT, legs: lines }],
+                cursorForOlder: null, cursorForNewer: null,
+            });
+            vi.spyOn(apiModule, 'fetchVisibleLedgers').mockResolvedValue([TEST_LEDGER]);
+            vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([TEST_ACCOUNT]);
+            const approveSpy = vi.spyOn(apiModule, 'approveTransaction').mockResolvedValue([]);
+            renderRegister();
+
+            const user = userEvent.setup();
+            await user.pointer({ keys: '[MouseRight]', target: await screen.findByText('Split') });
+
+            const item = await screen.findByRole('menuitem', { name: /^Accept$/ });
+            expect(item).toBeDisabled();
+            expect(item).toHaveAttribute('title', 'Posting 2: pick a counterparty.');
+            await user.click(item);
+            expect(approveSpy).not.toHaveBeenCalled();
+        });
     });
 
     it('Accept from the editor refreshes the home screen\'s reads, and not the register window', async () => {

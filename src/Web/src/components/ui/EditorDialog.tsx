@@ -1,7 +1,7 @@
 import { type ReactNode, type RefObject } from 'react';
 
 import { cn } from '@/lib/cn';
-import { Modal } from './Modal';
+import { Modal, type ModalPlacement } from './Modal';
 
 // EditorDialog — the dialog that hosts a transaction editor: the reminder
 // occurrence's Post or skip, the reminder series editor and the home screen's
@@ -30,15 +30,34 @@ export interface EditorDialogProps {
     /** Where focus goes on close when nothing on the page opened the dialog (one a
      *  link's search param opened), or what did is gone (Modal). */
     fallbackFocusRef?: RefObject<HTMLElement | null>;
+    /**
+     * `sheet` seats the dialog as a full-height bottom sheet whose body scrolls under the
+     * header (the phone's); default `centred`, the wide card.
+     */
+    placement?: ModalPlacement;
     children: ReactNode;
 }
 
 export function EditorDialog({
-    ariaLabel, title, subtitle, onClose, bodyClassName, fallbackFocusRef, children,
+    ariaLabel, title, subtitle, onClose, bodyClassName, fallbackFocusRef, placement = 'centred', children,
 }: EditorDialogProps): React.JSX.Element {
+    const sheet = placement === 'sheet';
     return (
-        <Modal open onClose={onClose} ariaLabel={ariaLabel} className="@container/dialog max-w-5xl" fallbackFocusRef={fallbackFocusRef}>
-            <EditorDialogFrame title={title} subtitle={subtitle} onClose={onClose} bodyClassName={bodyClassName}>
+        <Modal
+            open
+            onClose={onClose}
+            ariaLabel={ariaLabel}
+            placement={placement}
+            fullHeight={sheet}
+            className={sheet ? '@container/dialog max-h-sheet-tall' : '@container/dialog max-w-5xl'}
+            fallbackFocusRef={fallbackFocusRef}
+        >
+            <EditorDialogFrame
+                title={title}
+                subtitle={subtitle}
+                onClose={onClose}
+                bodyClassName={cn(bodyClassName, sheet && 'min-h-0 flex-1 overflow-y-auto')}
+            >
                 {children}
             </EditorDialogFrame>
         </Modal>
@@ -51,7 +70,7 @@ export function EditorDialog({
  */
 export function EditorDialogFrame({
     title, subtitle, onClose, bodyClassName, children,
-}: Omit<EditorDialogProps, 'ariaLabel' | 'fallbackFocusRef'>): React.JSX.Element {
+}: Omit<EditorDialogProps, 'ariaLabel' | 'fallbackFocusRef' | 'placement'>): React.JSX.Element {
     return (
         <>
             <div className="flex items-baseline justify-between gap-3 border-b border-border px-5 py-3 @max-3xl/dialog:items-start @max-3xl/dialog:gap-2 @max-3xl/dialog:px-4">

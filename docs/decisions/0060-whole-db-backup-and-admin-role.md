@@ -225,3 +225,9 @@ plus every C# step name, taken from `MigrationRunner.CSharpSteps`, the one list 
 registers from, so the two cannot drift. `PostUpgradeBackupRestoreTests` brings a database
 migrated by this build, holding data, through the restore's migration step, and checks that a
 journal row from a newer build is still refused.
+
+## Amendment — 2026-12-27: a phone draws Backups, and leaves Restore and Download to the desktop layout (ADR-0135)
+
+[ADR-0135](0135-phone-layout-for-the-remaining-pages.md): on a phone, System, Backups draws the backups list with Create
+backup, Pin and Delete and the passphrase and Drive cards, over the same hooks and request bodies. Restore, Download
+and connecting a Drive stay on the desktop layout, each with a note and a link. Nothing here changes.

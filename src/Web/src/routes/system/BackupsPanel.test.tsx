@@ -63,6 +63,22 @@ describe('BackupsPanel', () => {
         ).toBeInTheDocument();
     });
 
+    // The warning's emphasised word is followed by a space: JSX drops the one that sits at a line break.
+    it('reads the dialog\'s warning with a space after the emphasised word', async () => {
+        vi.spyOn(apiModule, 'fetchBackups').mockResolvedValue([]);
+        vi.spyOn(backupModule, 'fetchBackups').mockResolvedValue([]);
+        vi.spyOn(backupModule, 'fetchRestoreLimits')
+            .mockResolvedValue({ partSizeBytes: 49 * 1024 * 1024 });
+        vi.spyOn(apiModule, 'fetchBackupSchedule').mockResolvedValue(SCHEDULE_OFF);
+        const user = userEvent.setup();
+
+        renderPanel();
+        await user.click(await screen.findByRole('button', { name: /set passphrase/i }));
+        const dialog = await screen.findByRole('dialog');
+
+        expect(within(dialog).getByRole('note')).toHaveTextContent('a server you\'ve lost can\'t tell you anything.');
+    });
+
     // ADR-0023 §L: the passphrase dialog's fields are pending while its save is in
     // flight; the save sends what was typed at the press and its success closes it.
     it('refuses typing in the passphrase dialog while it saves', async () => {

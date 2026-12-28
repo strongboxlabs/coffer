@@ -1,4 +1,6 @@
-import { useFieldSizeClass } from '@/components/ui/fieldSize';
+import { useId } from 'react';
+
+import { useFieldSizeClass, useFieldText } from '@/components/ui/fieldSize';
 import { pendingTextProps } from '@/components/ui/pending';
 import { cn } from '@/lib/cn';
 import { shiftDateInputValue, todayInputValue } from '@/lib/dates';
@@ -34,6 +36,12 @@ export interface DateFieldProps {
      * a `FieldLabel htmlFor` this field's `id`.
      */
     bare?: boolean;
+    /**
+     * Why the date cannot be saved, shown under the field and tied to it for assistive
+     * technology. Null or absent: none. Ignored by a `bare` field, which has no place for
+     * the message: its caller shows its own.
+     */
+    error?: string | null;
 }
 
 export function DateField({
@@ -47,8 +55,12 @@ export function DateField({
     placeholder,
     hint,
     bare,
+    error: errorProp,
 }: DateFieldProps) {
     const sizeClass = useFieldSizeClass();
+    const text = useFieldText();
+    const messageId = useId();
+    const error = bare === true ? null : errorProp;
     const input = (
         <input
             id={id}
@@ -57,6 +69,8 @@ export function DateField({
             disabled={disabled}
             autoFocus={autoFocus}
             aria-label={label}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? messageId : undefined}
             placeholder={placeholder}
             title={`${label} — keys: t today, y yesterday, +/- shift by day${hint ? `. ${hint}` : ''}`}
             onChange={(e) => onChange(e.target.value)}
@@ -84,20 +98,36 @@ export function DateField({
             // 4px buys legibility without costing an alignment that was
             // never the browser's to honour anyway.
             className={cn(
-                'h-control-28px w-full rounded border border-border bg-surface px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                'h-control-28px w-full rounded border bg-surface px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
+                error ? 'border-state-danger' : 'border-border',
                 sizeClass,
             )}
             {...pendingTextProps<HTMLInputElement>(pending)}
         />
     );
     if (bare === true) return input;
+    // One root whether or not there is a message, so the input stays mounted (and keeps
+    // focus) as the message comes and goes. The message hangs below the field without taking
+    // part in its height: a row that lines its fields up by their bottoms (the editor's first
+    // row) would otherwise lift this input out of line with its neighbours while it shows.
     return (
-        <label className="flex min-w-0 flex-col gap-1">
-            <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">
+        <label className="relative flex min-w-0 flex-col gap-1">
+            <span className={cn(
+                'text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted',
+                text.label,
+            )}>
                 {label}
             </span>
             {input}
+            {error ? (
+                <span
+                    id={messageId}
+                    className="absolute left-0 top-full mt-0.5 whitespace-nowrap text-[0.6875rem] leading-tight text-state-danger"
+                >
+                    {error}
+                </span>
+            ) : null}
         </label>
     );
 }

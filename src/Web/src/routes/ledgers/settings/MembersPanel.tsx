@@ -1,21 +1,5 @@
-import { useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useMemo, useRef } from 'react';
 
-import {
-    fetchCurrentUser,
-    fetchLedgerMembers,
-    setLedgerMemberRole,
-    removeLedgerMember,
-    fetchLedgerInvites,
-    createLedgerInvite,
-    revokeLedgerInvite,
-    type LedgerMember,
-} from '@/lib/api';
-import { errorMessage } from '@/lib/errorMessage';
-import { isLedgerOwner } from '@/lib/ledgerRole';
-import { useLeaveLedger } from '@/lib/useLeaveLedger';
-import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -24,39 +8,7 @@ import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { InviteLinkModal } from '@/components/invites/InviteLinkModal';
 import { PendingInvitesList } from '@/components/invites/PendingInvitesList';
 
-import { invalidateSavedReports } from '../reports/useSavedReport';
-
-/**
- * What a removal does, said before it is done: the member loses access, and their
- * saved reports go as the server hands them over (ADR-0104 D3): their shared reports
- * pass to the owner removing them, or, when an owner removes themselves, to the ledger's
- * longest-standing other owner, renamed where the heir already uses the name; their
- * private reports and their pins are deleted.
- *
- * An owner removing themselves is told it in the second person, and that another owner
- * can invite them back: they cannot do it themselves once they are out (a sole owner
- * cannot be removed, so another owner exists). Until the reader is known, neither the
- * heir nor who can invite back is named past "an owner", which holds either way.
- */
-function removalBody(removingSelf: boolean | undefined): string {
-    if (removingSelf === true) {
-        return 'You lose access to this ledger. Another owner can invite you back later. '
-            + 'Your shared reports pass to the ledger’s longest-standing other owner, renamed where that owner '
-            + 'already has a report of that name, and your private reports and your pins are deleted.';
-    }
-    const [inviter, heir, heirHas] = removingSelf === false
-        ? ['You can', 'you', 'you already have']
-        : ['An owner can', 'an owner of this ledger', 'that owner already has'];
-    return `They lose access to this ledger. ${inviter} invite them back later. `
-        + `Their shared reports pass to ${heir}, renamed where ${heirHas} a report of that name, `
-        + 'and their private reports and their pins are deleted.';
-}
-
-const ROLE_OPTIONS = [
-    { value: 'owner', label: 'Owner' },
-    { value: 'editor', label: 'Editor' },
-    { value: 'viewer', label: 'Viewer' },
-] as const;
+import { ROLE_OPTIONS, SOLE_OWNER_NOTE, removalBody, useMembers } from './useMembers';
 
 /**
  * Ledger → Settings → Members (ADR-0083): who can access this ledger and at what role
@@ -64,61 +16,21 @@ const ROLE_OPTIONS = [
  * via a one-time link; everyone else sees the list read-only. A ledger must keep ≥1
  * owner, so the sole owner's controls are locked (the API enforces it too). The
  * endpoints are the authority — this is UX.
+ *
+ * The reads and the writes are `useMembers`'s, which the phone's Members reads too; this is the
+ * desktop drawing.
  */
 export function MembersPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
     // A role change writes: it holds its select from the change (pending.ts).
     const pendingChoiceProps = usePendingChoiceProps();
-    const membersKey = ['ledger-members', ledgerId] as const;
-    const invitesKey = ['ledger-invites', ledgerId] as const;
+    const {
+        isOwner, membersQuery, members, isSoleOwner, busy, changeRole, actionError,
+        removeTarget, setRemoveTarget, removingSelf, removing, confirmRemove,
+        invitesQuery, inviteRole, setInviteRole, createdToken, dismissInvite,
+        createInvite, creatingInvite, createInviteError,
+        revokeInvite, revokingInvite, revokeInviteError,
+    } = useMembers(ledgerId);
 
-    const membersQuery = useQuery({ queryKey: membersKey, queryFn: () => fetchLedgerMembers(ledgerId) });
-    const { isOwner } = useLedgerRole(ledgerId);
-
-    const invalidateMembers = () => queryClient.invalidateQueries({ queryKey: membersKey });
-    const setRole = useMutation({
-        mutationFn: (v: { userId: string; role: string }) => setLedgerMemberRole(ledgerId, v.userId, v.role),
-        onSuccess: invalidateMembers,
-    });
-    // Who inherits the member's shared reports depends on who removes them (ADR-0104 D3).
-    const me = useQuery({ queryKey: ['me'], queryFn: fetchCurrentUser });
-    // A removal also hands the member's shared reports to the remover, renamed on a
-    // clash, and deletes their private reports and their pins (ADR-0104 D3), so the
-    // saved reports and the rail's pins are read again with the members. An owner who
-    // removed themselves can no longer read this ledger: the app leaves it, as it leaves
-    // a deleted one.
-    const leaveLedger = useLeaveLedger(ledgerId);
-    const remove = useMutation({
-        mutationFn: (userId: string) => removeLedgerMember(ledgerId, userId),
-        onSuccess: (_, userId) => (userId === me.data?.id
-            ? leaveLedger()
-            : Promise.all([invalidateMembers(), invalidateSavedReports(queryClient, ledgerId)])),
-    });
-
-    // Invites (owner only).
-    const invitesQuery = useQuery({
-        queryKey: invitesKey,
-        queryFn: () => fetchLedgerInvites(ledgerId),
-        enabled: isOwner,
-    });
-    const invalidateInvites = () => queryClient.invalidateQueries({ queryKey: invitesKey });
-    const [inviteRole, setInviteRole] = useState('viewer');
-    const [createdToken, setCreatedToken] = useState<string | null>(null);
-    const createInvite = useMutation({
-        mutationFn: () => createLedgerInvite(ledgerId, inviteRole),
-        onSuccess: (data) => { setCreatedToken(data.token); invalidateInvites(); },
-    });
-    const revokeInvite = useMutation({
-        mutationFn: (id: string) => revokeLedgerInvite(ledgerId, id),
-        onSuccess: invalidateInvites,
-    });
-
-    const [removeTarget, setRemoveTarget] = useState<LedgerMember | null>(null);
-    const removingSelf = me.data === undefined || removeTarget === null ? undefined : removeTarget.userId === me.data.id;
-
-    const members = membersQuery.data;
-    const ownerCount = members?.filter((m) => isLedgerOwner(m.role)).length ?? 0;
-    const busy = setRole.isPending || remove.isPending;
     // A member removed, or an invite revoked, takes its row's button with it:
     // focus goes to the next row's, the previous row's, or Create invite link
     // (ADR-0023 §L).
@@ -148,10 +60,8 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
                     ) : (
                         <ul className="divide-y divide-border">
                             {members.map((m) => {
-                                const isSoleOwner = isLedgerOwner(m.role) && ownerCount <= 1;
-                                const lockNote = isSoleOwner
-                                    ? 'A ledger must keep at least one owner.'
-                                    : undefined;
+                                const soleOwner = isSoleOwner(m);
+                                const lockNote = soleOwner ? SOLE_OWNER_NOTE : undefined;
                                 return (
                                     <li
                                         key={m.userId}
@@ -171,12 +81,11 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
                                                     <select
                                                         aria-label={`Role for ${m.displayName}`}
                                                         value={m.role}
-                                                        disabled={isSoleOwner}
+                                                        disabled={soleOwner}
                                                         title={lockNote}
                                                         className="rounded border border-border bg-surface px-2 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60 aria-disabled:opacity-60"
                                                         {...pendingChoiceProps<HTMLSelectElement>(busy, {
-                                                            onChange: (e) =>
-                                                                setRole.mutate({ userId: m.userId, role: e.target.value }),
+                                                            onChange: (e) => changeRole(m.userId, e.target.value),
                                                         })}
                                                     >
                                                         {ROLE_OPTIONS.map((o) => (
@@ -189,7 +98,7 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
                                                         ref={removeControl(m.userId)}
                                                         variant="danger"
                                                         size="sm"
-                                                        disabled={isSoleOwner}
+                                                        disabled={soleOwner}
                                                         pending={busy}
                                                         title={lockNote}
                                                         onClick={() => setRemoveTarget(m)}
@@ -208,9 +117,9 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
                             })}
                         </ul>
                     )}
-                    {setRole.isError || remove.isError ? (
+                    {actionError !== null ? (
                         <p className="mt-2 text-xs text-state-danger">
-                            {errorMessage(setRole.error ?? remove.error, 'Action failed.')}
+                            {actionError}
                         </p>
                     ) : null}
                 </PanelBody>
@@ -243,16 +152,16 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
                                         ref={createInviteRef}
                                         variant="secondary"
                                         size="sm"
-                                        pending={createInvite.isPending}
+                                        pending={creatingInvite}
                                         pendingLabel="Creating…"
-                                        onClick={() => createInvite.mutate()}
+                                        onClick={createInvite}
                                     >
                                         Create invite link
                                     </Button>
                                 </div>
-                                {createInvite.isError ? (
+                                {createInviteError !== null ? (
                                     <p className="mt-2 text-xs text-state-danger">
-                                        {errorMessage(createInvite.error, 'Couldn’t create the invite.')}
+                                        {createInviteError}
                                     </p>
                                 ) : null}
                             </PanelBody>
@@ -272,16 +181,16 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
                                 {invitesQuery.data ? (
                                     <PendingInvitesList
                                         invites={invitesQuery.data}
-                                        onRevoke={(id) => revokeInvite.mutate(id)}
-                                        revoking={revokeInvite.isPending}
+                                        onRevoke={revokeInvite}
+                                        revoking={revokingInvite}
                                         addRef={createInviteRef}
                                     />
                                 ) : (
                                     <p className="text-sm text-text-muted">Loading…</p>
                                 )}
-                                {revokeInvite.isError ? (
+                                {revokeInviteError !== null ? (
                                     <p className="mt-2 text-xs text-state-danger">
-                                        {errorMessage(revokeInvite.error, 'Couldn’t revoke the invite.')}
+                                        {revokeInviteError}
                                     </p>
                                 ) : null}
                             </PanelBody>
@@ -298,15 +207,11 @@ export function MembersPanel({ ledgerId }: { ledgerId: string }) {
                 body={removalBody(removingSelf)}
                 confirmLabel="Remove"
                 variant="danger"
-                isConfirming={remove.isPending}
-                onConfirm={() => {
-                    if (removeTarget) {
-                        remove.mutate(removeTarget.userId, { onSuccess: () => setRemoveTarget(null) });
-                    }
-                }}
+                isConfirming={removing}
+                onConfirm={confirmRemove}
                 onCancel={() => setRemoveTarget(null)}
             />
-            <InviteLinkModal token={createdToken} onClose={() => setCreatedToken(null)} />
+            <InviteLinkModal token={createdToken} onClose={dismissInvite} />
         </section>
     );
 }

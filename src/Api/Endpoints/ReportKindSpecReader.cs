@@ -151,6 +151,55 @@ internal static class ReportKindSpecReader
         return null;
     }
 
+    /// <summary>
+    /// The Holdings performance report: the Returns report's window (since inception unless
+    /// the keys name one), its interval (Month, Quarter or Year: <c>interval</c> when given,
+    /// else the spec's <c>bucket</c> when that is Quarter or Year, else Month), the accounts
+    /// as the Returns report reads them, the securities, the benchmark symbol as named, and
+    /// <c>showInactive</c> (true when absent; only <c>false</c> hides inactive securities, ADR-0127).
+    /// </summary>
+    /// <remarks>Which holdings a chart draws is a reader's choice in the browser and is no key
+    /// here. A key the report does not read is inert.</remarks>
+    internal static string? ReadHoldingsPerformance(
+        ReportSpec core, Func<string, IReadOnlyList<string?>> values, out HoldingsPerformanceSpec? spec)
+    {
+        ArgumentNullException.ThrowIfNull(core);
+        ArgumentNullException.ThrowIfNull(values);
+        spec = null;
+        if (Once(values, "interval", "benchmark", "showInactive") is { } twice) return twice;
+        if (ReadReturnsAccounts(core, values, out var accountIds, out _) is { } badAccounts) return badAccounts;
+        if (ReadSecurityIds(values, out var securityIds) is { } badSecurities) return badSecurities;
+
+        // showInactive: absent or empty shows them (as the benchmark key reads empty); the
+        // words true and false are the only others, exactly as written (a JSON boolean reads as
+        // those words), so the browser and every other reader see the same spec.
+        var showInactive = true;
+        var shownWord = One(values, "showInactive");
+        if (!string.IsNullOrEmpty(shownWord))
+        {
+            if (shownWord == "true") showInactive = true;
+            else if (shownWord == "false") showInactive = false;
+            else return ReportsEndpoints.Problem("showInactive", "true or false");
+        }
+
+        var interval = core.TimeBucket is ReportTimeBucket.Quarter or ReportTimeBucket.Year
+            ? core.TimeBucket
+            : ReportTimeBucket.Month;
+        if (!string.IsNullOrEmpty(One(values, "interval")))
+        {
+            if (!ReportsEndpoints.TryName(One(values, "interval"), out ReportTimeBucket? asked)
+                || asked is not (ReportTimeBucket.Month or ReportTimeBucket.Quarter or ReportTimeBucket.Year))
+                return ReportsEndpoints.Problem("interval", "Month, Quarter or Year");
+            interval = asked.Value;
+        }
+
+        var benchmark = One(values, "benchmark");
+        spec = new HoldingsPerformanceSpec(
+            ReportsEndpoints.ReturnsWindow(core, values, interval), interval, accountIds, securityIds,
+            string.IsNullOrEmpty(benchmark) ? null : benchmark, showInactive);
+        return null;
+    }
+
     /// <summary>The Loan schedule report: the loan account, or none for the ledger's first
     /// loan by name.</summary>
     internal static string? ReadLoanSchedule(

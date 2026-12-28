@@ -1,43 +1,33 @@
-import { useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useMemo, useRef } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { Scale, TrendingDown, TrendingUp } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
-import { deleteCategory, fetchAccounts, fetchCategories } from '@/lib/api';
 import type { CategoryNode } from '@/lib/types';
-import { formatCurrency, sumAmounts } from '@/lib/money';
+import { formatCurrency } from '@/lib/money';
 import { errorMessage } from '@/lib/errorMessage';
 import { cn } from '@/lib/cn';
 import { usePersistedDisclosure } from '@/lib/usePersistedDisclosure';
 import { useLedgerRole } from '@/lib/useLedgerRole';
-import { buildAccountPathMap } from '@/lib/accountPath';
 import { NO_RATE_LABEL, rateUnavailableTitle } from '@/lib/conversion';
-import type { RateUnavailable } from '@/lib/types';
-import { invalidateHomeReads } from '@/lib/registerInvalidation';
 import { Button } from '@/components/ui/Button';
 import { Panel } from '@/components/ui/Panel';
-import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
+import { ContextMenu } from '@/components/ui/ContextMenu';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 
 import { LedgerConversionNote } from '@/components/LedgerConversionNote';
 
 import { NoRate } from '../home/Money';
 import { DeactivateConfirm } from '../structure/DeactivateConfirm';
-import { normalizeQuery, rowLinkClass, transactionCountLabel } from '../structure/rowStyles';
+import { rowLinkClass, transactionCountLabel } from '../structure/rowStyles';
 import { StructureGroupHeading } from '../structure/StructureGroupHeading';
 import { StructureBadge, StructureRow } from '../structure/StructureRow';
 import { ActionError, ListEmpty, ListError, ListLoading, ListNoMatches } from '../structure/StructureStates';
 import { StructureToolbar } from '../structure/StructureToolbar';
 import { useRowMenu } from '../structure/useRowMenu';
-import { useSetActive } from '../structure/useSetActive';
 import {
     buildForest,
-    canMergeAway,
-    categoryIdsMatching,
     flattenForest,
     type CategoryTreeNode,
 } from './categoryTree';
@@ -47,33 +37,13 @@ import {
     CategoryMoveDialog,
     CategoryRenameDialog,
 } from './CategoryDialogs';
+import { categoryDeleteFacts } from './categoryDeleteFacts';
+import { CategoryDeleteBody } from './categoryDialogParts';
+import { categoryRowMenu } from './categoryRowMenu';
+import { displayTotal, kindTotal, SECTION_KINDS } from './categoryTotals';
 import { categoryMergeSummaryText } from './mergeSummary';
-import { invalidateSavedReports } from '../reports/useSavedReport';
-
-/**
- * Normalize a category's raw signed total to a positive-natural display
- * magnitude: expense nets positive (stays as-is), income nets negative so
- * earnings read positive under the Income header.
- *
- * `adjustment` (mig 224) is deliberately NOT normalized, and the arm is written
- * out rather than left to fall through a default. The
- * other two kinds have a natural direction — money earned, money spent — and
- * the negation exists to make each read positive under its own header. An
- * adjustment has no such direction: marking a house up and reconciling a
- * retirement balance down are the same kind of entry with opposite signs.
- * Negating it would assert the income reading; leaving it signed states what
- * happened.
- */
-/** The kinds the panel draws, each as its own section, in this order. */
-const SECTION_KINDS = ['income', 'expense', 'adjustment'] as const;
-
-function displayTotal(total: number, kind: string): number {
-    switch (kind) {
-        case 'income': return -total;
-        case 'adjustment': return total;
-        default: return total;
-    }
-}
+import { useCategoriesList } from './useCategoriesList';
+import { useCategoryDialogs } from './useCategoryDialogs';
 
 /**
  * The Categories tab of Structure (ADR-0017 / ADR-0068 Slice A, ADR-0111). Manage the budget
@@ -86,150 +56,43 @@ function displayTotal(total: number, kind: string): number {
  *
  * The toolbar, the row, the menu and the states are the ones the other two tabs use. What is
  * this list's own is the kind sections, which collapse and carry a total, and the tree.
+ *
+ * What the list reads is `useCategoriesList`, and what the flows write is `useCategoryDialogs` and
+ * the form hooks beside it, which the phone's sheets read too; this file is the desktop's drawing.
  */
 export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
     const navigate = useNavigate();
     const { canEdit } = useLedgerRole(ledgerId);
-    const [showInactive, setShowInactive] = useState(false);
-    const [query, setQuery] = useState('');
-
-    const categoriesQuery = useQuery({
-        queryKey: ['categories', ledgerId, showInactive],
-        queryFn: () => fetchCategories(ledgerId, { includeInactive: showInactive }),
-        // Ticking "Show inactive" changes the key. Keeping the rows already drawn until the new
-        // ones land means the list does not blink to a skeleton and the toolbar, with the box the
-        // reader is standing on, is not disabled under them.
-        placeholderData: keepPreviousData,
-    });
-    // The dialogs' parent / merge-target pickers reuse AccountCategoryPicker,
-    // which wants the full ledger account list (it builds parent-name
-    // qualifiers + filters via isEligible).
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId],
-        queryFn: () => fetchAccounts(ledgerId),
-    });
-    const categories = useMemo(() => categoriesQuery.data?.categories ?? [], [categoriesQuery.data]);
-    const accounts = useMemo(() => accountsQuery.data ?? [], [accountsQuery.data]);
-    // A category has no currency of its own: its lines carry the paying account's
-    // (ADR-0109 D9). Every figure here is converted into the ledger's reporting currency
-    // (ADR-0114 D7), which the categories read carries beside the rows, as the budget
-    // month does, so a figure never waits on another read and never wears a code stored
-    // on a category.
-    const ledgerCurrency = useMemo(
-        () => (categoriesQuery.data === undefined ? null : { code: categoriesQuery.data.currencyCode }),
-        [categoriesQuery.data],
-    );
-
-    // The TREE below keeps its bare leaf names — indentation is the answer there.
-    // These paths are for everything that leaves the tree: the confirm dialogs,
-    // and the tooltip and screen-reader label on each row. That label matters
-    // more than it looks: this panel is not an ARIA tree (no role="tree", no
-    // aria-level), so the indentation is purely visual and a screen reader gets
-    // no ancestry at all without it.
-    const categoryPaths = useMemo(() => buildAccountPathMap(accounts), [accounts]);
-    const pathOf = (node: CategoryNode) => categoryPaths.get(node.id) ?? node.name;
-
-    // What a search keeps: the categories that match and every ancestor of one, so a match is
-    // never shown without the path to it. Null when nothing is being searched for.
-    const q = normalizeQuery(query);
-    const visible = useMemo(
-        () => (q === '' ? null : categoryIdsMatching(categories, q)),
-        [categories, q],
-    );
-    const shown = useMemo(
-        () => (visible === null ? categories : categories.filter((c) => visible.has(c.id))),
-        [categories, visible],
-    );
-
-    // A category mutation ripples beyond the tree: names/active state feed
-    // the register chips + pickers (accounts), the register itself
-    // (['register', …] is the ADR-0079 canonical key that reloads it) and the
-    // home screen and the budget, whose spending and review rows name categories.
-    const onSaved = () => {
-        void queryClient.invalidateQueries({ queryKey: ['categories', ledgerId] });
-        void queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
-        invalidateHomeReads(queryClient, ledgerId);
-        void queryClient.invalidateQueries({ queryKey: ['register', ledgerId] });
-    };
-    // A merge also repoints every saved report filtered on the merged-away category
-    // (ADR-0104 D3), so the saved reports and the rail's pins, which carry each report's
-    // spec, are read again, as after a tag merge. A pin left holding the old category
-    // would open its report filtered on one that takes no postings, and a Save from
-    // there would write it back over the repoint.
-    const onMergeSaved = () => {
-        onSaved();
-        void invalidateSavedReports(queryClient, ledgerId);
-    };
-
-    type DialogState =
-        | { kind: 'create'; presetKind?: string; presetParentId?: string | null }
-        | { kind: 'rename'; node: CategoryNode }
-        | { kind: 'move'; node: CategoryNode }
-        | { kind: 'merge'; node: CategoryNode };
-    const [dialog, setDialog] = useState<DialogState | null>(null);
-    // The confirmation of the last merge, until the next merge replaces it.
-    const [mergeNotice, setMergeNotice] = useState<string | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<CategoryNode | null>(null);
-    const [deactivating, setDeactivating] = useState<CategoryNode | null>(null);
+    const list = useCategoriesList(ledgerId);
+    const {
+        categories, accounts, ledgerCurrency, pathOf, query, setQuery, visible, shown, failed, loading,
+    } = list;
+    const flows = useCategoryDialogs({ ledgerId, categories });
+    const {
+        dialog, setDialog, mergeNotice, setMergeNotice, onSaved, onMergeSaved,
+        deleteTarget, setDeleteTarget, deleteMut, deactivating, setActive,
+    } = flows;
     const rowMenu = useRowMenu<CategoryNode>();
-    const setActive = useSetActive(ledgerId);
     // A category deleted or merged away takes its row's kebab with it: focus goes
     // to the next row's in the order drawn (each kind's tree, kind by kind), the
     // previous row's, or New category (ADR-0023 §L). A row in a folded group has
     // no kebab on the page and is passed over.
     const newCategoryRef = useRef<HTMLButtonElement | null>(null);
-    const drawnOrder = useMemo(
-        () => SECTION_KINDS.flatMap((kind) =>
-            flattenForest(buildForest(shown.filter((c) => c.categoryKind === kind))).map((r) => r.node.id)),
-        [shown],
-    );
-    const rowControl = useRowRemovalFocus(drawnOrder, newCategoryRef);
+    const rowControl = useRowRemovalFocus(list.drawnOrder, newCategoryRef);
 
-    // A menu action acts on the row as the list holds it NOW, the list being what the person is
-    // looking at. A dialog or a confirm does not: it keeps the row it was opened on (its
-    // version with it), so a write made meanwhile conflicts rather than being overwritten.
-    const live = (node: CategoryNode): CategoryNode => categories.find((c) => c.id === node.id) ?? node;
-    const conflict = useEntityConflict();
-
-    const deleteMut = useMutation({
-        mutationFn: (node: CategoryNode) => conflict.guard<void, unknown>({
-            noun: 'category',
-            action: 'delete',
-            version: node.version,
-            send: (version) => deleteCategory(ledgerId, node.id, version),
+    const menuItems = (node: CategoryNode) => categoryRowMenu(node, accounts, {
+        onOpenRegister: (n) => void navigate({
+            to: '/ledgers/$ledgerId/accounts/$accountId',
+            params: { ledgerId, accountId: n.id },
         }),
-        // Use current abandons the delete: the list is read again and the confirm closes.
-        onSuccess: () => { onSaved(); setDeleteTarget(null); },
+        onAddSubCategory: (n) => setDialog({ kind: 'create', presetParentId: n.id }),
+        onRename: (n) => setDialog({ kind: 'rename', node: n }),
+        onMove: (n) => setDialog({ kind: 'move', node: n }),
+        onMerge: (n) => setDialog({ kind: 'merge', node: n }),
+        onDeactivate: flows.askDeactivate,
+        onReactivate: flows.reactivate,
+        onDelete: flows.askDelete,
     });
-
-    const menuItems = (node: CategoryNode): ContextMenuItem[] => [
-        { id: 'open', label: 'Open register',
-            onSelect: () => void navigate({
-                to: '/ledgers/$ledgerId/accounts/$accountId',
-                params: { ledgerId, accountId: node.id },
-            }) },
-        // A sub-category of a category that cannot be chosen is not worth making.
-        ...(node.isActive
-            ? [{ id: 'add', label: 'Add sub-category',
-                onSelect: () => setDialog({ kind: 'create', presetParentId: node.id }) }]
-            : []),
-        { id: 'rename', label: 'Rename…',
-            onSelect: () => setDialog({ kind: 'rename', node }) },
-        { id: 'move', label: 'Move…',
-            onSelect: () => setDialog({ kind: 'move', node }) },
-        // Enabled by the rule the dialog's targets follow, so the menu never offers a merge
-        // that the dialog then says it has nothing to merge into.
-        { id: 'merge', label: 'Merge…', disabled: !canMergeAway(node.id, accounts),
-            onSelect: () => setDialog({ kind: 'merge', node }) },
-        node.isActive
-            ? { id: 'deactivate', label: 'Deactivate',
-                onSelect: () => { setActive.reset(); setDeactivating(node); } }
-            : { id: 'reactivate', label: 'Reactivate',
-                onSelect: () => setActive.mutate({ accountId: node.id, active: true, version: live(node).version, noun: 'category' }) },
-        { id: 'delete', label: 'Delete', danger: true,
-            onSelect: () => { deleteMut.reset(); setDeleteTarget(node); } },
-    ];
 
     const renderRow = (row: CategoryTreeNode) => {
         const { node, depth } = row;
@@ -272,8 +135,6 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
         );
     };
 
-    const failed = categoriesQuery.isError;
-    const loading = categoriesQuery.isPending;
     const sections = [
         { kind: SECTION_KINDS[0], label: 'Income', icon: TrendingUp, iconClass: 'text-state-success' },
         { kind: SECTION_KINDS[1], label: 'Expense', icon: TrendingDown, iconClass: 'text-state-danger' },
@@ -289,8 +150,8 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                 noun="categories"
                 query={query}
                 onQuery={setQuery}
-                showInactive={showInactive}
-                onShowInactive={setShowInactive}
+                showInactive={list.showInactive}
+                onShowInactive={list.setShowInactive}
                 createLabel={canEdit ? 'New category' : undefined}
                 onCreate={canEdit ? () => setDialog({ kind: 'create' }) : undefined}
                 createRef={newCategoryRef}
@@ -310,8 +171,8 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
 
             {failed ? (
                 <ListError
-                    message={errorMessage(categoriesQuery.error, 'Could not load categories.')}
-                    onRetry={() => void categoriesQuery.refetch()}
+                    message={errorMessage(list.categoriesQuery.error, 'Could not load categories.')}
+                    onRetry={() => void list.categoriesQuery.refetch()}
                 />
             ) : loading ? (
                 <ListLoading noun="categories" />
@@ -400,11 +261,8 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                     name={pathOf(deactivating)}
                     isConfirming={setActive.isPending}
                     error={setActive.isError ? errorMessage(setActive.error, 'Could not deactivate the category.') : null}
-                    onConfirm={() => setActive.mutate(
-                        { accountId: deactivating.id, active: false, version: deactivating.version, noun: 'category' },
-                        { onSuccess: () => setDeactivating(null) },
-                    )}
-                    onCancel={() => { setActive.reset(); setDeactivating(null); }}
+                    onConfirm={() => flows.confirmDeactivate(deactivating)}
+                    onCancel={flows.cancelDeactivate}
                 />
             ) : null}
 
@@ -417,15 +275,11 @@ export function CategoriesPanel({ ledgerId }: { ledgerId: string }) {
                         ? errorMessage(deleteMut.error, 'Could not delete the category.')
                         : null}
                     onConfirmDelete={() => deleteMut.mutate(deleteTarget)}
-                    onMergeInstead={() => {
-                        const node = deleteTarget;
-                        setDeleteTarget(null);
-                        setDialog({ kind: 'merge', node });
-                    }}
+                    onMergeInstead={() => flows.mergeInstead(deleteTarget)}
                     onCancel={() => setDeleteTarget(null)}
                 />
             ) : null}
-            {conflict.dialog}
+            {flows.conflictDialog}
             {setActive.dialog}
         </div>
     );
@@ -484,17 +338,10 @@ function KindSection({
         () => flattenForest(buildForest(categories.filter((c) => c.categoryKind === kind))),
         [categories, kind],
     );
-    const sectionTotal = useMemo((): { amount: number; missing: RateUnavailable[] } | null => {
-        if (totalOf === null || ledgerCurrency === null) return null;
-        const ofKind = totalOf.filter((c) => c.categoryKind === kind);
-        // In the ledger's reporting currency, every total converted; a category whose
-        // total needs a missing rate makes the sum "no rate", never a partial sum
-        // (ADR-0114 D9).
-        const missing = ofKind.flatMap((c) => (c.total === null ? (c.rateUnavailable ?? []) : []));
-        if (ofKind.some((c) => c.total === null)) return { amount: 0, missing };
-        const rawSum = sumAmounts(ofKind.map((c) => c.total!));
-        return { amount: displayTotal(rawSum, kind), missing };
-    }, [totalOf, ledgerCurrency, kind]);
+    const sectionTotal = useMemo(
+        () => kindTotal(totalOf, ledgerCurrency !== null, kind),
+        [totalOf, ledgerCurrency, kind],
+    );
 
     if (rows.length === 0) return null;
 
@@ -551,41 +398,16 @@ function DeleteCategoryConfirm({
     onMergeInstead: () => void;
     onCancel: () => void;
 }) {
-    const inUse = node.transactionCount > 0 || node.childCount > 0;
-    const txns = node.transactionCount;
-    const kids = node.childCount;
+    const facts = categoryDeleteFacts(node, path);
     return (
         <ConfirmDialog
             open
-            variant={inUse ? 'neutral' : 'danger'}
-            title={inUse ? `Can’t delete “${path}”` : `Delete “${path}”?`}
-            confirmLabel={inUse ? 'Merge instead…' : 'Delete'}
+            variant={facts.variant}
+            title={facts.title}
+            confirmLabel={facts.confirmLabel}
             isConfirming={isDeleting}
-            body={
-                <>
-                    {inUse ? (
-                        <>
-                            It still has{' '}
-                            <span className="font-medium text-text">{txns} transaction{txns === 1 ? '' : 's'}</span>
-                            {kids > 0 ? (
-                                <> and <span className="font-medium text-text">{kids} sub-categor{kids === 1 ? 'y' : 'ies'}</span></>
-                            ) : null}
-                            , so deleting it would orphan them. Merge it into another category to fold those in.
-                        </>
-                    ) : (
-                        // The server counts transactions and sub-categories before it deletes and not
-                        // budget targets, which go with the category, so the line says so.
-                        <>
-                            This permanently deletes the category. It has no transactions or
-                            sub-categories, and any budget targets set on it go with it.
-                        </>
-                    )}
-                    {error !== null ? (
-                        <p role="alert" className="mt-2 text-state-danger">{error}</p>
-                    ) : null}
-                </>
-            }
-            onConfirm={inUse ? onMergeInstead : onConfirmDelete}
+            body={<CategoryDeleteBody node={node} error={error} />}
+            onConfirm={facts.inUse ? onMergeInstead : onConfirmDelete}
             onCancel={onCancel}
         />
     );

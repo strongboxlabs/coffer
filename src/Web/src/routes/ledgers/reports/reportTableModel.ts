@@ -216,6 +216,15 @@ export function parentKeys(rows: readonly PivotRow[]): Set<string> {
     return out;
 }
 
+/**
+ * The keys of the rows that fold: those with rows under them, when the table discloses at all (a Category
+ * roll-up on a collapsible table). Sorting keeps every row under its parent, so the set is the same in
+ * whatever order the rows are in, and a page can compute it from the rows it hands the table.
+ */
+export function rollupParentKeys(spec: ReportSpec, rows: readonly PivotRow[], collapsible: boolean): ReadonlySet<string> {
+    return collapsible && spec.rollup === true && spec.groupBy === 'Category' ? parentKeys(rows) : new Set<string>();
+}
+
 /** The rows a reader sees: every row but those under a collapsed one. */
 export function visibleRows(rows: readonly PivotRow[], collapsed: ReadonlySet<string>): PivotRow[] {
     const out: PivotRow[] = [];

@@ -14,6 +14,7 @@ import { SetupPage } from './SetupPage';
 import { ApiError } from '@/lib/api';
 import * as authModule from '@/lib/auth';
 import type { SetupInfoResponse } from '@/lib/auth';
+import { stubFetch } from '@/lib/annotations/fetchStub';
 
 // Smoke tests for the setup ceremony page. Behaviour we lock down:
 //
@@ -562,6 +563,42 @@ describe('SetupPage', () => {
         expect(await screen.findByText(/restore failed — nothing was changed/i)).toBeInTheDocument();
         expect(screen.getByText(/could not read archive/i)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /go to sign in/i })).not.toBeInTheDocument();
+    });
+
+    it('tells a reader whose restore outlasted the wait to reload Coffer, not "this page"', async () => {
+        // An installed app has no reload button to find, so the instruction names the app.
+        // Mocked at `fetch`: the restore is accepted, then the server never answers the
+        // outcome probe (it is down while it restores), until the client gives up waiting.
+        vi.restoreAllMocks();
+        const stub = stubFetch()
+            .on('GET', /\/api\/auth\/setup\/[^/]+\/info$/, DEFAULT_INFO)
+            .on('POST', /\/api\/auth\/setup\/[^/]+\/restore$/, { attemptId: 'attempt-1' })
+            .on('GET', /\/api\/restore-outcome\/attempt-1$/, () => {
+                throw new TypeError('Failed to fetch');
+            });
+        try {
+            renderSetupRaw();
+
+            fireEvent.click(await screen.findByRole('button', { name: /restore from a backup/i }));
+            const file = new File(['ciphertext'], 'dr.cofferbak', { type: 'application/octet-stream' });
+            fireEvent.change(await screen.findByLabelText(/backup file/i), { target: { files: [file] } });
+            fireEvent.change(screen.getByLabelText(/passphrase/i), { target: { value: 'correct horse' } });
+
+            // Timers go fake only now, so the client's wait (30 minutes of 2-second probes)
+            // runs on the fake clock and the rest of the test keeps the real one.
+            vi.useFakeTimers();
+            fireEvent.click(screen.getByRole('button', { name: /^restore$/i }));
+            await vi.advanceTimersByTimeAsync(1_900_000);
+            vi.useRealTimers();
+
+            expect(await screen.findByText(/taking longer than expected/i)).toHaveTextContent(
+                'It may still be running — reload Coffer in a moment.',
+            );
+            expect(stub.callsTo('POST', /\/restore$/)).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+            vi.unstubAllGlobals();
+        }
     });
 
     it('says what an applied restore reset before sending you to sign in', async () => {

@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { Link } from '@tanstack/react-router';
 
 import { Button } from '@/components/ui/Button';
+import { PHONE_FIELD_TEXT } from '@/components/ui/fieldSize';
 import { MarkBar } from '@/components/ui/MarkBar';
 import { SkeletonRows } from '@/components/ui/Skeleton';
 import { buildAccountPathMap } from '@/lib/accountPath';
@@ -15,6 +16,7 @@ import { markIsBudgeted, pastMark } from '../../budget/cumulative';
 import { typicalBasis, usualSpan } from '../../budget/usualSpan';
 import { useHome, useWidgetFrame } from '../homeContext';
 import { NoRate } from '../Money';
+import { PhoneTextButton } from '../phone/phoneParts';
 import { useBudgetProgress, useRailAccounts } from '../queries';
 import { WidgetError, WidgetPanel } from '../WidgetPanel';
 
@@ -40,6 +42,9 @@ interface Watched {
  * Figures are in the ledger's reporting currency, each converted (ADR-0114 D7). A
  * spend that needs a missing rate reads "no rate" beside its mark, with no bar
  * (ADR-0114 D9): it is neither "nothing spent yet" nor a figure to be over by.
+ *
+ * On the phone's Overview (`home.phone`) each row is a 44px link, its figures and note at the
+ * phone's 13px note size.
  */
 export function WatchlistWidget() {
     const home = useHome();
@@ -105,7 +110,12 @@ function NoneChosen() {
         <p className="flex flex-wrap items-center gap-x-1.5 p-4 text-sm text-text-muted">
             <span>No categories chosen</span>
             <span aria-hidden>·</span>
-            <Button variant="link" size="xs" onClick={frame.openSettings} disabled={!home.layoutWritable}>Settings…</Button>
+            {home.phone ? (
+                // A 44px text button; offered while the layout can be written, as the desktop's is enabled.
+                home.layoutWritable ? <PhoneTextButton onClick={frame.openSettings}>Settings…</PhoneTextButton> : null
+            ) : (
+                <Button variant="link" size="xs" onClick={frame.openSettings} disabled={!home.layoutWritable}>Settings…</Button>
+            )}
         </p>
     );
 }
@@ -118,6 +128,9 @@ function WatchRow({ watched, data, scaleMax, systemIds }: {
     systemIds: ReadonlySet<string>;
 }) {
     const home = useHome();
+    const phone = home.phone === true;
+    // Figures and the note under the bar: the desktop's 12px and 11px, the phone's 13px.
+    const figureSize = phone ? PHONE_FIELD_TEXT.note : 'text-xs';
     const { row } = watched;
     const currency = data.currencyCode;
     // A spend that needs a missing rate is no figure (ADR-0114 D9): it reads "no rate",
@@ -144,12 +157,16 @@ function WatchRow({ watched, data, scaleMax, systemIds }: {
             to="/ledgers/$ledgerId/accounts/$accountId"
             params={{ ledgerId: home.ledgerId, accountId: watched.id }}
             search={{ subcategories: true }}
-            className="group flex flex-col gap-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+            className={cn(
+                'group flex flex-col gap-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
+                // The whole row is the target, however few lines it holds.
+                phone && 'min-h-control-44px justify-center',
+            )}
         >
             {noRate ? (
                 <span className="flex items-baseline justify-between gap-2">
                     {name}
-                    <span className="shrink-0 text-xs">
+                    <span className={cn('shrink-0', figureSize)}>
                         <NoRate missing={row.rateUnavailable ?? []} />{' '}
                         {mark === null ? null : (
                             <span className="font-mono font-medium tabular-nums text-text-muted">of {formatCurrency(mark, currency)}</span>
@@ -159,13 +176,13 @@ function WatchRow({ watched, data, scaleMax, systemIds }: {
             ) : actual === 0 ? (
                 <span className="flex items-baseline justify-between gap-2">
                     {name}
-                    <span className="shrink-0 text-xs text-text-muted">nothing spent yet</span>
+                    <span className={cn('shrink-0 text-text-muted', figureSize)}>nothing spent yet</span>
                 </span>
             ) : (
                 <>
                     <span className="flex items-baseline justify-between gap-2">
                         {name}
-                        <span className="shrink-0 text-xs">
+                        <span className={cn('shrink-0', figureSize)}>
                             <span className="font-mono font-semibold tabular-nums text-text">{formatCurrency(actual, currency)}</span>{' '}
                             {mark === null && markNoRate ? (
                                 <NoRate missing={row.rateUnavailable ?? []} />
@@ -178,7 +195,7 @@ function WatchRow({ watched, data, scaleMax, systemIds }: {
                     </span>
                     <MarkBar actual={actual} mark={mark} scaleMax={scaleMax} />
                     {mark !== null ? (
-                        <span className="text-[0.6875rem] text-text-muted">
+                        <span className={cn('text-text-muted', phone ? PHONE_FIELD_TEXT.note : 'text-[0.6875rem]')}>
                             {watched.budgeted ? 'budgeted' : typicalBasis(usualSpan(data))}
                             {over ? (
                                 <>

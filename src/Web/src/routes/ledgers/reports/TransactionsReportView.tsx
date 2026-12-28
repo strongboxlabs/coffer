@@ -1,42 +1,34 @@
-import { useMemo, useRef } from 'react';
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useRef } from 'react';
+import { Link } from '@tanstack/react-router';
 import { ArrowLeft } from 'lucide-react';
 
-import { fetchAccounts, fetchReportLines, fetchTags, isTransactionsSort, reportLinesQuery, specToQuery } from '@/lib/api';
-import { buildAccountNameMap, buildAccountPathMap } from '@/lib/accountPath';
-import { systemCategoryIds } from '@/lib/categoryChip';
 import { cn } from '@/lib/cn';
-import { rateUnavailableTitle } from '@/lib/conversion';
 import { errorMessage } from '@/lib/errorMessage';
 import { formatCurrency, formatSignedChange } from '@/lib/money';
-import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { Button } from '@/components/ui/Button';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
 import { ExchangeRatesLink } from '@/components/ConversionNote';
-import type {
-    ReportDateBasis, ReportLine, ReportLinesResult, ReportSortDir, ReportSpec, TransactionsSortBy,
-} from '@/types/report';
+import type { ReportDateBasis, ReportLine, ReportSortDir, TransactionsSortBy } from '@/types/report';
 
 import { ListError } from '../structure/StructureStates';
-import { AGGREGATION_REPORT_NAME, TRANSACTIONS_REPORT_NAME } from './catalog';
 import { describeTransactionsSpec } from './describeSpec';
 import { ExportMenu } from './ExportMenu';
 import { FiltersPrintLine } from './FiltersPrintLine';
 import { KindsPicker } from './KindsPicker';
-import { RangePicker, describeRange } from './RangePicker';
-import { exportFileName } from './reportExport';
+import { RangePicker } from './RangePicker';
+import { DATE_BASES, TRANSACTION_SORTS } from './reportControlOptions';
+import { DATE_BASIS_LABELS, TRANSACTION_SORT_LABELS } from './reportControlLabels';
 import { ReportFilterChips } from './ReportFilterChips';
 import { ReportFilterControls } from './ReportFilterControls';
-import {
-    activeFilterCount, amountCurrencyOf, goneFilterMessage, ledgerHasSeveralCurrencies, type SpecNames,
-} from './reportFilters';
+import { activeFilterCount } from './reportFilters';
 import { ReportHeader } from './ReportHeader';
 import { LineAmount, LineCategory, LineDate, LinePayee, LineStatus } from './ReportLineCells';
 import { Select } from './ReportSelect';
-import { rangePatch, specFromSearch, type ReportSearch } from './reportSpec';
+import { rangePatch } from './reportSpec';
 import { RunStatus } from './RunStatus';
+import type { TransactionsTotals } from './transactionsTotalsModel';
+import { useTransactionsReport } from './useTransactionsReport';
 
 /**
  * The Transactions report (ADR-0117 D5): every transaction in a range, filtered
@@ -54,92 +46,17 @@ import { RunStatus } from './RunStatus';
  * missing they are withheld and the note says which.
  */
 
-const SORTS: readonly string[] = ['Date:desc', 'Date:asc', 'Amount:desc', 'Amount:asc', 'Payee:asc', 'Payee:desc'];
-const SORT_LABELS: Readonly<Record<string, string>> = {
-    'Date:desc': 'Date ↓',
-    'Date:asc': 'Date ↑',
-    'Amount:desc': 'Amount ↓',
-    'Amount:asc': 'Amount ↑',
-    'Payee:asc': 'Payee A–Z',
-    'Payee:desc': 'Payee Z–A',
-};
-
-const DATE_BASES: readonly ReportDateBasis[] = ['Posted', 'Tax'];
-const DATE_BASIS_LABELS: Readonly<Record<ReportDateBasis, string>> = { Posted: 'Posted', Tax: 'Tax date' };
-
 const COUNT = new Intl.NumberFormat();
 
 const TH = 'sticky top-0 z-10 border-b border-border bg-surface-header px-3 py-2 text-left text-[0.625rem] font-semibold uppercase tracking-wider text-text-subtle';
 
 export function TransactionsReportView() {
-    const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
-    const search = useSearch({ strict: false }) as ReportSearch;
-    const navigate = useNavigate();
-
-    const spec = useMemo(() => specFromSearch({ ...search, kind: 'transactions' }), [search]);
-    const title = search.name ?? TRANSACTIONS_REPORT_NAME;
-    const back = search.back;
-    const backName = back ? back.name ?? AGGREGATION_REPORT_NAME : null;
-
-    // Replaces the history entry, as every report's controls do: Back leaves the report.
-    // An unsaved report a figure opened is named for that figure (ADR-0117 D6) only
-    // while it lists the figure's lines: a change to which lines it lists lets the
-    // name go, so the title, the file name and Save as stop naming a figure the page
-    // no longer shows. A sort lists the same lines and keeps it; a saved report keeps
-    // its own name and says Edited.
-    const patch = (next: Partial<ReportSpec>) => {
-        const sameLines = Object.keys(next).every((k) => k === 'sortBy' || k === 'sortDir');
-        void navigate({
-            to: '/ledgers/$ledgerId/reports/view',
-            params: { ledgerId },
-            search: {
-                ...search,
-                kind: 'transactions',
-                ...next,
-                name: search.saved === undefined && !sameLines ? undefined : search.name,
-            },
-            replace: true,
-        });
-    };
+    const {
+        ledgerId, search, spec, title, patch, back, backName, linesQuery, first, lines, totals, pairs, running,
+        sortBy, sortDir, names, accounts, severalCurrencies, gone, paths, ownNames, systemIds, exportQuestion,
+        exportTransactions,
+    } = useTransactionsReport();
     const filterRef = useRef<HTMLButtonElement>(null);
-
-    const requestKey = specToQuery(spec);
-    const linesQuery = useInfiniteQuery({
-        queryKey: ['report-lines', ledgerId, requestKey],
-        initialPageParam: 0,
-        queryFn: ({ pageParam }) => fetchReportLines(ledgerId, spec, null, pageParam),
-        getNextPageParam: (last) => (last.hasMore ? last.offset + last.limit : undefined),
-        // A changed control keeps the bar where it is while the body says Running.
-        placeholderData: keepPreviousData,
-    });
-    const first = linesQuery.data?.pages[0];
-    const lines = useMemo(() => linesQuery.data?.pages.flatMap((p) => p.lines) ?? [], [linesQuery.data]);
-
-    // What names the filters, as the aggregation view reads them (ReportView).
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: true }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
-    });
-    const tagsQuery = useQuery({
-        queryKey: ['tags', ledgerId],
-        queryFn: () => fetchTags(ledgerId),
-        enabled: (spec.tagIds?.length ?? 0) > 0,
-    });
-    const reporting = useLedgerRole(ledgerId).ledger?.currencyCode;
-    const names: SpecNames = {
-        accounts: accountsQuery.data,
-        tags: tagsQuery.data,
-        amountCurrency: amountCurrencyOf(reporting, accountsQuery.data),
-    };
-    const gone = goneFilterMessage(spec, names);
-    const paths = useMemo(() => (accountsQuery.data ? buildAccountPathMap(accountsQuery.data) : undefined), [accountsQuery.data]);
-    const ownNames = useMemo(() => (accountsQuery.data ? buildAccountNameMap(accountsQuery.data) : undefined), [accountsQuery.data]);
-    const systemIds = useMemo(() => systemCategoryIds(accountsQuery.data), [accountsQuery.data]);
-
-    const running = linesQuery.isPending || linesQuery.isPlaceholderData;
-    const sortBy: TransactionsSortBy = isTransactionsSort(spec.sortBy) ? spec.sortBy : 'Date';
-    const sortDir: ReportSortDir = spec.sortDir ?? 'desc';
-    const pairs = transferPairs(lines);
 
     return (
         <MainArea>
@@ -190,12 +107,8 @@ export function TransactionsReportView() {
                             // shows only while the question it was of is on screen.
                             <ExportMenu
                                 ledgerId={ledgerId}
-                                question={reportLinesQuery(spec, null).toString()}
-                                transactions={{
-                                    fileName: exportFileName(title, describeRange(spec), 'transactions'),
-                                    spec,
-                                    count: running ? undefined : first?.count,
-                                }}
+                                question={exportQuestion}
+                                transactions={exportTransactions}
                             />
                         )}
                     >
@@ -213,8 +126,8 @@ export function TransactionsReportView() {
                         <Select
                             label="Sort"
                             value={`${sortBy}:${sortDir}`}
-                            options={SORTS}
-                            labels={SORT_LABELS}
+                            options={TRANSACTION_SORTS}
+                            labels={TRANSACTION_SORT_LABELS}
                             onChange={(v) => {
                                 const [by, dir] = v.split(':') as [TransactionsSortBy, ReportSortDir];
                                 patch({ sortBy: by, sortDir: dir });
@@ -228,9 +141,9 @@ export function TransactionsReportView() {
                             ledgerId={ledgerId}
                             spec={spec}
                             onChange={patch}
-                            accounts={accountsQuery.data}
+                            accounts={accounts}
                             amountCurrency={names.amountCurrency ?? null}
-                            severalCurrencies={ledgerHasSeveralCurrencies(reporting, accountsQuery.data)}
+                            severalCurrencies={severalCurrencies}
                             toggleRef={filterRef}
                         />
                         <ReportFilterChips spec={spec} names={names} onChange={patch} fallbackFocusRef={filterRef} />
@@ -250,7 +163,7 @@ export function TransactionsReportView() {
                         </p>
                     ) : (
                         <>
-                            <Totals result={first} ledgerId={ledgerId} />
+                            {totals !== null ? <Totals totals={totals} ledgerId={ledgerId} /> : null}
                             <div className="flex min-h-0 flex-1 flex-col rounded border border-border bg-surface">
                                 <div className="min-h-0 flex-1 overflow-auto">
                                     <table className="w-full text-sm">
@@ -314,71 +227,38 @@ export function TransactionsReportView() {
  * The range's totals over every line, not one page: money in, money out and
  * the net, converted into the reporting currency. Withheld, with the note that says
  * which rate is missing, when any of them needs one: a total that left a line out
- * would read as the whole.
+ * would read as the whole (transactionsTotals).
  */
-function Totals({ result, ledgerId }: { result: ReportLinesResult; ledgerId: string }) {
-    const cur = result.currencyCode;
-    const scope = result.count === 1
-        ? `1 transaction, converted to ${cur}`
-        : `All ${COUNT.format(result.count)} transactions, converted to ${cur}`;
+function Totals({ totals, ledgerId }: { totals: TransactionsTotals; ledgerId: string }) {
     const box = 'mb-3 flex flex-wrap items-baseline gap-x-5 gap-y-1 rounded border border-border bg-surface px-3 py-1.5 text-xs';
-    if (result.moneyIn === null || result.moneyOut === null || result.net === null) {
-        const missing = result.rateUnavailable ?? [];
+    if (totals.withheld) {
         return (
             <p data-totals="withheld" className={cn(box, 'text-text-muted')}>
-                <span>
-                    Money in, money out and net are withheld: {missing.length > 0 ? rateUnavailableTitle(missing) : 'a rate they need is missing.'}
-                </span>
+                <span>{totals.text}</span>
                 <ExchangeRatesLink ledgerId={ledgerId} />
             </p>
         );
     }
+    const cur = totals.currency;
     const figure = 'font-mono text-[0.8125rem] font-semibold tabular-nums text-text';
     return (
         <div data-totals className={box} aria-label="Totals">
             <span className="flex items-baseline gap-1.5">
                 <span className="text-text-muted">Money in</span>
-                <span className={figure}>{formatCurrency(result.moneyIn, cur)}</span>
+                <span className={figure}>{formatCurrency(totals.moneyIn, cur)}</span>
             </span>
             <span className="flex items-baseline gap-1.5">
                 <span className="text-text-muted">Money out</span>
                 {/* Sent as the negative it is; said as an amount, as its label says which way it went. */}
-                <span className={figure}>{formatCurrency(Math.abs(result.moneyOut), cur)}</span>
+                <span className={figure}>{formatCurrency(totals.moneyOut, cur)}</span>
             </span>
             <span className="flex items-baseline gap-1.5">
                 <span className="text-text-muted">Net</span>
-                <span className={figure}>{formatSignedChange(result.net, cur)}</span>
+                <span className={figure}>{formatSignedChange(totals.net, cur)}</span>
             </span>
-            <span className="ml-auto text-text-subtle">{scope}</span>
+            <span className="ml-auto text-text-subtle">{totals.scope}</span>
         </div>
     );
-}
-
-/**
- * Where each line sits in a transfer's pair: the two lines of one transfer between
- * the ledger's own accounts, when the sort puts them side by side, are drawn as a
- * pair. Lines a sort puts apart are drawn alone.
- *
- * The two sides of ONE posting, not any two transfer lines of one transaction: a
- * transfer split two ways has four lines, and an amount sort or an account filter
- * can put two that are not each other's other side together. Each side names the
- * other's account, and the money goes out of one and into the other. A line that
- * names no other side (a brokerage's buy or sell) is never one side of a pair.
- */
-function transferPairs(lines: readonly ReportLine[]): ('first' | 'second' | null)[] {
-    const out: ('first' | 'second' | null)[] = lines.map(() => null);
-    for (let i = 0; i + 1 < lines.length; i++) {
-        const a = lines[i]!;
-        const b = lines[i + 1]!;
-        const sides = a.kind === 'Transfer' && b.kind === 'Transfer' && a.headerId === b.headerId
-            && a.accountId === b.counterpartyAccountId && b.accountId === a.counterpartyAccountId
-            && Math.sign(a.amount) === -Math.sign(b.amount);
-        if (out[i] === null && sides) {
-            out[i] = 'first';
-            out[i + 1] = 'second';
-        }
-    }
-    return out;
 }
 
 function LineRow({ line, ledgerId, pair, countedIn, taxDates, paths, names, systemIds }: {

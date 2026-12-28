@@ -3,12 +3,14 @@
 # test-class-timings.sh — seconds of test time per test class, from .trx files.
 # =============================================================================
 #
-# WHY. The test shards run in parallel inside one job, so the job costs what its
-# slowest shard costs (scripts/dotnet-shard-filters.sh). Balancing them needs the
-# cost of each test class, and the cost of a class is only known by measuring it
-# on the machine and under the load the shards run under.
+# WHY. The test processes run in parallel inside one job, so the job costs what its
+# slowest process costs: a static shard (scripts/dotnet-shard-filters.sh) or, in the
+# queue topology, the worker that finishes last (scripts/dotnet-queue.sh). Balancing
+# needs the cost of each test class, and the cost of a class is only known by measuring
+# it on the machine and under the load the tests run under. The queue orders its work
+# by these figures, longest first.
 #
-# WHAT. Reads the .trx files the shards write and prints one line per class:
+# WHAT. Reads the .trx files the shards or workers write and prints one line per class:
 #
 #     <seconds>\t<namespace.Class>
 #

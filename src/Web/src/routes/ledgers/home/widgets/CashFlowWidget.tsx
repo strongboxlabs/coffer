@@ -5,6 +5,7 @@ import { ChartFrame, VIEWBOX } from '@/components/chart/ChartFrame';
 import { ExchangeRatesLink, MissingRateNote } from '@/components/ConversionNote';
 import { Bar } from '@/components/chart/Series';
 import { band, extent, vertical } from '@/components/chart/scale';
+import { PHONE_FIELD_TEXT } from '@/components/ui/fieldSize';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { fetchReportSummary } from '@/lib/api';
 import { cn } from '@/lib/cn';
@@ -92,7 +93,7 @@ export function CashFlowWidget() {
                 {reportRateUnavailable(result).length > 0
                     ? <MissingRateNote missing={reportRateUnavailable(result)} ratesLink={<ExchangeRatesLink ledgerId={home.ledgerId} />} />
                     : <CashFlowChart result={result} thisMonth={home.today.slice(0, 7)} />}
-                <p className="text-xs text-text-muted">Income and expense categories; transfers excluded.</p>
+                <p className={cn('text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-xs')}>Income and expense categories; transfers excluded.</p>
                 {showTable ? <CashFlowTable result={result} months={months} today={home.today} /> : null}
             </div>
         </WidgetPanel>
@@ -187,6 +188,7 @@ function CashFlowChart({ result, thisMonth }: { result: ReportResult; thisMonth:
 }
 
 function CashFlowTable({ result, months, today }: { result: ReportResult; months: number; today: string }) {
+    const { phone } = useHome();
     const thisMonth = today.slice(0, 7);
     const lastMonth = previousMonth(thisMonth);
     const currency = result.currencyCode;
@@ -201,12 +203,13 @@ function CashFlowTable({ result, months, today }: { result: ReportResult; months
     };
     const head = 'px-2 py-1 text-right text-[0.625rem] font-semibold uppercase tracking-wider text-text-subtle';
     const num = 'px-2 py-1 text-right';
-    // "Last month" drops first on a narrow widget; This month and the window stay.
-    const narrowHide = 'hidden @xs/panel:table-cell';
+    // "Last month" drops first on a narrow widget; This month and the window stay. A phone always
+    // draws the compact form (ADR-0134 H6): its panel is wider than the container query's threshold.
+    const narrowHide = phone ? 'hidden' : 'hidden @xs/panel:table-cell';
 
     return (
         // Two figure columns of a long amount each need the smaller size to fit a compact panel.
-        <table className="w-full border-collapse text-xs @xs/panel:text-sm">
+        <table className={cn('w-full border-collapse text-xs', !phone && '@xs/panel:text-sm')}>
             <thead>
                 <tr>
                     <th className="sr-only">Row</th>

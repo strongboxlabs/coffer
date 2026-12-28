@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 
 import type { RegisterRowNotes } from '@/lib/types';
-import { displayAccountPath } from '@/lib/accountPath';
+import { inheritedFromName } from '@/lib/registerRowFacts';
 import { InheritedText } from '@/components/register/InheritedMarker';
 import { TagLine } from '@/components/tags/TagLine';
 
@@ -15,12 +15,7 @@ import { TagLine } from '@/components/tags/TagLine';
  * `…Inherited` flags already say it.
  */
 
-function fromName(
-    row: Pick<RegisterRowNotes, 'inheritFromAccountId'>,
-    accountPaths: ReadonlyMap<string, string> | undefined,
-): string | null {
-    return displayAccountPath(accountPaths, row.inheritFromAccountId, null) ?? null;
-}
+const fromName = inheritedFromName;
 
 /** The memo subtitle under the payee; nothing when the row shows no memo. */
 export function renderRowMemo(

@@ -30,9 +30,11 @@ export const account = (over: Partial<AccountSummary> & Pick<AccountSummary, 'id
  * Renders `/ledgers/ledger-1/reports/view?<search>` with the ledger list, its accounts
  * and no saved reports answered; the caller routes the report's own endpoints.
  */
-export function renderReportView(search: string, accounts: AccountSummary[] = []): { stub: FetchStub; router: ReturnType<typeof createRouter> } {
+export function renderReportView(
+    search: string, accounts: AccountSummary[] = [], role = 'owner',
+): { stub: FetchStub; router: ReturnType<typeof createRouter> } {
     const stub = stubFetch()
-        .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Synthetic', role: 'owner', currencyCode: 'USD' }])
+        .on('GET', /^\/api\/ledgers$/, [{ id: LEDGER, name: 'Synthetic', role, currencyCode: 'USD' }])
         .on('GET', /\/reports\/saved$/, [])
         .on('GET', /\/accounts$/, accounts);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

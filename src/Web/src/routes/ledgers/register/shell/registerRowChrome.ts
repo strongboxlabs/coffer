@@ -34,6 +34,20 @@ export interface RowChrome {
     boxShadow: string | undefined;
 }
 
+/**
+ * The text treatment of a transaction row whose own state is hidden or scheduled: a hidden
+ * row is subtle and faded, a scheduled one subtle and italic (hidden wins). It sits on the
+ * whole row, so every part that sets no colour of its own takes it; a part that does keeps
+ * its colour and takes the italic. One source for the register's row and the phone's card.
+ */
+export function registerRowStateClass(
+    state: { hidden: boolean; scheduled: boolean },
+): string | undefined {
+    if (state.hidden) return 'text-text-subtle opacity-60';
+    if (state.scheduled) return 'italic text-text-subtle';
+    return undefined;
+}
+
 export function registerRowChrome(state: RowChromeState): RowChrome {
     const { focused, selected = false, needsReview = false, nested = false } = state;
 

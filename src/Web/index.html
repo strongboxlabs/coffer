@@ -2,8 +2,17 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Coffer</title>
+    <!-- Installable (public/manifest.webmanifest): the icons are in public/icons. The
+         theme-color is the app's own surface for the stored theme and accent, set before
+         paint by theme-init.js and on change by theme.ts; #ffffff is the light default. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icons/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/icons/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/icons/favicon-16.png" type="image/png" sizes="16x16" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#ffffff" />
     <!-- Pre-paint theme (public/theme-init.js): a plain blocking script, so it runs before
          the first paint, and a file rather than inline, so the CSP's script-src 'self'
          allows it (FU-091). The fonts are bundled from @fontsource in main.tsx: loading them

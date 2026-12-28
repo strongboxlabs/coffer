@@ -6,6 +6,8 @@ import { atDisplayPrecision, formatCurrency, formatSignedChange } from '@/lib/mo
 import type { NetWorthHistoryPoint } from '@/lib/types';
 
 import { NoRate } from '../../home/Money';
+import { TouchFrame } from '../phone/PhoneDataTable';
+import { TOUCH_FIGURE, TOUCH_FIRST_CELL, TOUCH_FIRST_HEAD, TOUCH_ROW } from '../phone/touchTable';
 import { pointDay } from './netWorthModel';
 
 const HEAD = 'sticky top-0 z-10 border-b border-border bg-surface-muted px-2 py-1 text-right text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted';
@@ -21,8 +23,12 @@ export const BALANCES_HINT = 'Click for balances';
  * marked "today". A point before the ledger began reads "—" throughout; a figure that
  * needed a missing rate reads "no rate". Each point's net worth opens the balances
  * behind it. Every figure is the server's.
+ *
+ * `touch` is the phone's drawing (ADR-0135 D2): 44px rows, the Date column held at the left, the table
+ * in a sideways scroller of its own (`PhoneDataTable`) and no hover hint. `scrollClassName` is the
+ * desktop's scroll box and is not used with it.
  */
-export function NetWorthTable({ points, currency, today, drilled, onOpen, scrollClassName }: {
+export function NetWorthTable({ points, currency, today, drilled, onOpen, scrollClassName, touch = false }: {
     points: readonly NetWorthHistoryPoint[];
     currency: string;
     /** The user's today, `yyyy-MM-dd`: its point is marked. */
@@ -31,6 +37,7 @@ export function NetWorthTable({ points, currency, today, drilled, onOpen, scroll
     drilled: string | null;
     onOpen: (day: string) => void;
     scrollClassName?: string;
+    touch?: boolean;
 }) {
     const hintId = useId();
     const [hinted, setHinted] = useState<string | null>(null);
@@ -38,12 +45,13 @@ export function NetWorthTable({ points, currency, today, drilled, onOpen, scroll
         (amount === null ? <NoRate missing={p.rateUnavailable} /> : formatCurrency(amount, currency));
 
     return (
-        // Relative, so the hint beside a figure is placed within the scroll box.
-        <div className={cn('relative', scrollClassName)}>
+        <TouchFrame touch={touch} label="Net worth at each date" watch={points.length}>
+        {/* Relative, so the hint beside a figure is placed within the scroll box. */}
+        <div className={cn('relative', touch ? undefined : scrollClassName)}>
             <table aria-label="Net worth at each date" className="w-full border-collapse text-xs">
                 <thead>
-                    <tr>
-                        <th scope="col" aria-sort="descending" className={cn(HEAD, 'text-left text-text')}>
+                    <tr className={touch ? TOUCH_ROW : undefined}>
+                        <th scope="col" aria-sort="descending" className={cn(HEAD, 'text-left text-text', touch && TOUCH_FIRST_HEAD)}>
                             <span className="inline-flex items-center gap-0.5">
                                 Date
                                 <ArrowDown aria-hidden className="size-icon-2xs" />
@@ -61,9 +69,9 @@ export function NetWorthTable({ points, currency, today, drilled, onOpen, scroll
                         const open = drilled === day;
                         const change = p.change;
                         return (
-                            <tr key={p.asOf}>
+                            <tr key={p.asOf} className={touch ? TOUCH_ROW : undefined}>
                                 {/* The date heads its row, so each figure is read with it. */}
-                                <th scope="row" className="whitespace-nowrap border-b border-border py-1 pr-2 text-left font-mono font-normal tabular-nums text-text">
+                                <th scope="row" className={cn('whitespace-nowrap border-b border-border py-1 pr-2 text-left font-mono font-normal tabular-nums text-text', touch && TOUCH_FIRST_CELL)}>
                                     {day}
                                     {day === today ? <span className="ml-1.5 font-sans text-[0.625rem] text-text-subtle">today</span> : null}
                                 </th>
@@ -82,10 +90,10 @@ export function NetWorthTable({ points, currency, today, drilled, onOpen, scroll
                                         <td className={cn(CELL, 'relative p-0')}>
                                             <button
                                                 type="button"
-                                                aria-describedby={hinted === day ? hintId : undefined}
+                                                aria-describedby={hinted === day && !touch ? hintId : undefined}
                                                 aria-current={open ? 'true' : undefined}
                                                 className={cn(
-                                                    'block w-full rounded-sm px-2 py-1 text-right',
+                                                    touch ? TOUCH_FIGURE : 'block w-full rounded-sm px-2 py-1 text-right',
                                                     'hover:outline-2 hover:-outline-offset-2 hover:outline-accent',
                                                     'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                                                     open && 'bg-accent-soft font-semibold text-accent-soft-text outline-2 -outline-offset-2 outline-accent',
@@ -98,7 +106,7 @@ export function NetWorthTable({ points, currency, today, drilled, onOpen, scroll
                                             >
                                                 {figure(p.netWorth, p)}
                                             </button>
-                                            {hinted === day ? (
+                                            {hinted === day && !touch ? (
                                                 <span
                                                     id={hintId}
                                                     role="tooltip"
@@ -123,5 +131,6 @@ export function NetWorthTable({ points, currency, today, drilled, onOpen, scroll
                 </tbody>
             </table>
         </div>
+        </TouchFrame>
     );
 }

@@ -71,6 +71,7 @@ export function readStoredTheme(): ThemeId {
 /** Stamps the attribute the CSS keys off. Safe to call repeatedly. */
 export function applyTheme(theme: ThemeId): void {
     document.documentElement.setAttribute('data-theme', theme);
+    applyThemeColor();
 }
 
 export const ACCENT_IDS = ['teal', 'indigo', 'rust'] as const;
@@ -102,6 +103,41 @@ export function readStoredAccent(): AccentId {
 
 export function applyAccent(accent: AccentId): void {
     document.documentElement.setAttribute('data-accent', accent);
+    applyThemeColor();
+}
+
+/**
+ * The colour of the browser's own chrome around the page: the status bar of an
+ * installed app, the address bar of a phone browser. It is the app's `--color-surface`
+ * for the theme x accent in force, so the bar reads as part of the app rather than as
+ * a fixed strip that is bright over a dark theme.
+ *
+ * The CSS cannot be read before it loads, and `<meta name="theme-color">` is wanted
+ * before first paint, so this is a table: the same one `public/theme-init.js` holds.
+ * `theme.test.ts` fails if either differs from the `--color-surface` of the generated
+ * CSS (`themes.generated.css`, and the `[data-theme]` blocks of `index.css` for teal).
+ */
+export const THEME_COLORS: Record<ThemeId, Record<AccentId, string>> = {
+    light: { teal: '#ffffff', indigo: '#ffffff', rust: '#ffffff' },
+    'light-hc': { teal: '#ffffff', indigo: '#ffffff', rust: '#ffffff' },
+    dark: { teal: '#1e293b', indigo: '#35212f', rust: '#272b16' },
+    'dark-hc': { teal: '#0f172a', indigo: '#23101e', rust: '#161a04' },
+};
+
+export function themeColor(theme: ThemeId, accent: AccentId): string {
+    return THEME_COLORS[theme][accent];
+}
+
+/** Points the page's theme-color meta at the colour of the theme and accent now on
+ *  `<html>`. A page without the meta is left alone. */
+export function applyThemeColor(): void {
+    const meta = document.head.querySelector('meta[name="theme-color"]');
+    if (!meta) return;
+    const root = document.documentElement;
+    meta.setAttribute(
+        'content',
+        themeColor(coerceTheme(root.getAttribute('data-theme')), coerceAccent(root.getAttribute('data-accent'))),
+    );
 }
 
 export function setAccent(accent: AccentId): void {

@@ -63,7 +63,10 @@ function renderMove() {
             selection: { kind: 'explicit', accountId: SOURCE, headerIds: ['h-1', 'h-2'] },
             clear: () => { cleared(); setCount(0); },
         }) as unknown as UseSelectionResult, []);
-        const recovery = useRegisterBulkRecovery({ ledgerId: LEDGER, accountId: SOURCE, selection, onRefresh, entries: WINDOW });
+        const recovery = useRegisterBulkRecovery({
+            ledgerId: LEDGER, accountId: SOURCE, selection, onRefresh, entries: WINDOW,
+            accept: { judge: async () => ({ kind: 'plain' }) },
+        });
         return (
             <>
                 <button type="button" onClick={recovery.openMoveDialog}>Open move</button>

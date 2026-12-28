@@ -7,6 +7,7 @@ import type {
     GainSalesResult,
     GainsDrill,
     GainsResult,
+    HoldingsPerformanceResult,
     IncomeDrill,
     InvestmentIncomeLinesResult,
     LoanScheduleResult,
@@ -66,6 +67,18 @@ export function specToQuery(spec: ReportSpec): string {
     // The balance, investment and loan reports (ADR-0118): each sends the keys its
     // endpoint reads and nothing else. Every other key of the type is inert there.
     switch (spec.kind) {
+        case 'holdings-performance':
+            // The Returns window and interval, the accounts and securities it is
+            // filtered to, and the benchmark. NEVER which holdings a chart draws: that
+            // is the reader's choice in the browser, and every holding's line is returned.
+            p.set('interval', returnsInterval(spec.bucket));
+            appendList(p, 'accountIds', spec.accountIds);
+            appendList(p, 'securityIds', spec.securityIds);
+            if (spec.benchmark) p.set('benchmark', spec.benchmark);
+            // Shown is the absence of the key; only an unticked box is sent.
+            if (spec.showInactive === false) p.set('showInactive', 'false');
+            appendRange(p, spec);
+            return p.toString();
         case 'net-worth':
             appendRange(p, spec);
             p.set('bucket', spec.bucket);
@@ -149,6 +162,11 @@ export const DEFAULT_GROUPING = {
     'investment-income': 'Category',
 } as const satisfies Partial<Record<ReportKind, ReportGrouping>>;
 
+/** The kinds whose endpoint reads the Returns window: since inception unless the keys name one. */
+function isReturnsWindow(spec: Pick<ReportSpec, 'kind'>): boolean {
+    return spec.kind === 'returns' || spec.kind === 'holdings-performance';
+}
+
 /** A list key, one value each, in the order picked; an empty list is not sent. */
 function appendList(p: URLSearchParams, key: string, values: readonly string[] | undefined): void {
     for (const v of values ?? []) p.append(key, v);
@@ -170,16 +188,18 @@ function appendRange(p: URLSearchParams, spec: ReportSpec): void {
         p.set('windowUnit', spec.windowUnit ?? 'Month');
         const aligned = spec.windowAlign ?? true;
         p.set('windowAlign', String(aligned));
-        // Returns has no complete-period window; its endpoint never reads one.
-        if (spec.kind !== 'returns') {
+        // Returns and Holdings performance have no complete-period window; their
+        // endpoints never read one.
+        if (!isReturnsWindow(spec)) {
             // Complete periods end where the current one starts, which only an
             // aligned window has: a rolling one is never sent as complete.
             p.set('windowComplete', String(aligned && spec.windowComplete === true));
         }
         return;
     }
-    // Returns reads an absent mode as since inception and sends none, as it always has.
-    if (spec.kind !== 'returns') p.set('dateMode', 'Static');
+    // Returns (and Holdings performance, which reads the same window) reads an absent
+    // mode as since inception and sends none, as it always has.
+    if (!isReturnsWindow(spec)) p.set('dateMode', 'Static');
     if (spec.from) p.set('from', spec.from);
     if (spec.to) p.set('to', spec.to);
 }
@@ -300,6 +320,22 @@ export function fetchReturnsSeries(
     const query = withToday(new URLSearchParams(specToQuery(spec)));
     return request<ReturnsSeriesResult>(
         `/api/ledgers/${encodeURIComponent(ledgerId)}/reports/returns-series?${query.toString()}`,
+    );
+}
+
+/**
+ * Run the Holdings performance report: a GET like the Returns series, with the user's
+ * today beside it. The answer holds every holding's line; which are drawn is the
+ * browser's. A `benchmark` that is not a symbol's shape is 400; a well-formed symbol the
+ * ledger no longer holds is answered, with `benchmark_not_in_ledger` (ADR-0114 D1).
+ */
+export function fetchHoldingsPerformance(
+    ledgerId: string,
+    spec: ReportSpec,
+): Promise<HoldingsPerformanceResult> {
+    const query = withToday(new URLSearchParams(specToQuery(spec)));
+    return request<HoldingsPerformanceResult>(
+        `/api/ledgers/${encodeURIComponent(ledgerId)}/reports/holdings-performance?${query.toString()}`,
     );
 }
 

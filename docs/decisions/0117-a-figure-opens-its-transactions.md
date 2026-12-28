@@ -491,3 +491,9 @@ connection until the limit ends them (D7).
 month-only ledger setting). The owner chose calendar years only. A setting would have been
 read by every year and quarter preset, the period columns, the describer and the comparison
 windows; without it a year means one thing everywhere (ADR-0104 D5).
+
+## Amendment, 2026-12-27 — a phone has no Print (ADR-0135)
+
+[ADR-0135](0135-phone-layout-for-the-remaining-pages.md): the phone's report actions sheet offers the CSV exports and no
+Print, because a handset has no reliable print path. A figure still opens its transactions, in a sheet. The desktop's
+Export menu and print are unchanged.

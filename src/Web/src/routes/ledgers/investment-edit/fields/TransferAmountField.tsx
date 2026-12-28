@@ -3,7 +3,7 @@ import { useCallback, useId } from 'react';
 import { cn } from '@/lib/cn';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { MoneyInput } from '@/components/ui/MoneyInput';
-import { useFieldSizeClass } from '@/components/ui/fieldSize';
+import { FIELD_ERROR_CLASS, useFieldSizeClass, useFieldText } from '@/components/ui/fieldSize';
 import { amountText } from '@/lib/money';
 import {
     secondAmountCaption,
@@ -53,6 +53,7 @@ export function TransferAmountField({
     const inputId = useId();
     const lineId = useId();
     const sizeClass = useFieldSizeClass();
+    const { note } = useFieldText();
     const name = secondAmountName(side);
     const onPrefill = useCallback(
         (magnitude: string) => onChange(magnitude.length === 0 ? null : Number(magnitude), false),
@@ -93,13 +94,13 @@ export function TransferAmountField({
                 aria-describedby={error ? `${inputId}-error ${lineId}` : lineId}
             />
             {error ? (
-                <span id={`${inputId}-error`} className="text-[0.6875rem] leading-tight text-state-danger">
+                <span id={`${inputId}-error`} className={cn(FIELD_ERROR_CLASS, note)}>
                     {error}
                 </span>
             ) : null}
             {/* The rate line is always shown under the second amount (ADR-0114 D14), the
                 missing rate that left it empty included. */}
-            <span id={lineId} className="text-[0.625rem] leading-tight tabular-nums text-text-subtle">
+            <span id={lineId} className={cn('text-[0.625rem] leading-tight tabular-nums text-text-subtle', note)}>
                 {line}
             </span>
         </div>

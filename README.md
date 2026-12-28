@@ -79,7 +79,12 @@ and pinned, as a chart or a table, filtered and compared, every figure opening t
 transactions behind it, with a Transactions report and CSV export (ADR-0104, ADR-0117), and
 reports of net worth, account balances, portfolio, asset allocation, capital gains by tax
 treatment, investment income and a loan's remaining payments, each figure opening what it
-is made of, with a setting that leaves an account out of net worth (ADR-0118);
+is made of, with a setting that leaves an account out of net worth (ADR-0118), and
+holdings performance, one time-weighted return per security whether it is still held or
+was sold (ADR-0127);
+a **phone layout** for every page, chosen by the device and switchable per browser in
+System → Appearance (ADR-0132, ADR-0134, ADR-0135), and an **installable app** that opens on the investment register you
+last had open (ADR-0133);
 a generic **CSV import** with saved
 column layouts; and an **attention-first Overview** that lists what needs you, with
 rows to review accepted in place, report tiles and a projection of each account's cash
@@ -381,7 +386,9 @@ blocker.
 **Your phone can only be enrolled on an HTTPS install at a real hostname.** The QR /
 cross-device flow tunnels the ceremony to the phone, and phone credential managers
 refuse to store a credential for `localhost`. It fails at the moment the phone tries to
-save, which looks like a bug and isn't.
+save, which looks like a bug and isn't. The same install is what lets Chrome on Android
+offer **Install app**; the other shapes (`localhost`, a tunnel, plain `http` at a LAN
+address) cannot be installed on a phone.
 
 ## Reaching it
 
@@ -414,7 +421,10 @@ you borrow a laptop's authenticator to enrol a passkey.
 
 **3. A domain over HTTPS** — the same install behind your own reverse proxy at a real
 hostname. This is the only shape where a **phone** can hold a passkey, and the only one
-that gives an internet-hosted MCP client a URL to reach.
+that gives an internet-hosted MCP client a URL to reach. It is also the shape where Chrome
+on Android offers **Install app**, which puts Coffer on the home screen and opens it without
+the address bar, on the investment register you last had open
+([ADR-0133](docs/decisions/0133-installable-app.md)).
 
 **What cannot work: a LAN address over plain `http`.** `http://192.168.1.50:8080` is
 not a secure context, so browsers never offer WebAuthn at all and there is nothing to
@@ -584,7 +594,7 @@ explains.
    Coffer (RLS-scoped to you), never the model. Read tools can't change anything;
    the write tools (below) stay off unless you deliberately enable them.
 
-**Read tools (27).** Discovery: `list_ledgers`, `list_accounts`, `list_securities`,
+**Read tools (28).** Discovery: `list_ledgers`, `list_accounts`, `list_securities`,
 `list_tags`. Transactions: `transaction_summary` (income/expense/net by
 category·account·payee·tag·kind, over time, with category-tree rollup, the app's ranges,
 filters, tax-date basis and comparison), `list_transactions`
@@ -601,7 +611,9 @@ gains and returns tools for every brokerage or the ones `accountIds` names):
 treatment, with each sale and its lots on request), `returns` (money-weighted IRR and
 time-weighted, with the window's gain), `returns_cost_estimate`, `returns_series` (the index, gain and money-weighted
 return at each month, quarter or year end, with a reason beside every null, and with
-`benchmark` one of the ledger's benchmark funds' total return beside it), `activity`,
+`benchmark` one of the ledger's benchmark funds' total return beside it),
+`holdings_performance` (one time-weighted row per security, the combined holdings-only line,
+every holding's series, optionally a benchmark, optionally without inactive securities), `activity`,
 `price_history`, `find_in_kind_transfer_candidates`. Loans: `loan_schedule` (each payment
 still to come, split into interest and principal). Reminders:
 `list_upcoming_reminders`. CSV import layouts: `list_csv_mappings`,

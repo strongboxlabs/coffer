@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 
 import { ActionFooter } from './ActionFooter';
-import { Modal } from './Modal';
+import { Modal, type ModalPlacement } from './Modal';
+import { SheetGrabBar } from './SheetGrabBar';
 import { cn } from '@/lib/cn';
 
 // ConfirmDialog — modal confirm for destructive / consequential
@@ -75,6 +76,10 @@ export interface ConfirmDialogProps {
      *  fallbackFocusRef, ADR-0023 §L): a Clear log that empties its list and
      *  goes with it hands focus to the list. */
     fallbackFocusRef?: RefObject<HTMLElement | null>;
+    /** Where the panel sits (Modal's placement); default centred. A sheet is
+     *  full width, draws the grab bar, and refuses the browser's Back while the
+     *  confirm's request is in flight (ADR-0132 D4: `isConfirming`). */
+    placement?: ModalPlacement;
 }
 
 export function ConfirmDialog({
@@ -91,6 +96,7 @@ export function ConfirmDialog({
     requireTypedConfirmation,
     isConfirming = false,
     fallbackFocusRef,
+    placement = 'centred',
 }: ConfirmDialogProps) {
     const confirmRef = useRef<HTMLButtonElement | null>(null);
     const typeInputRef = useRef<HTMLInputElement | null>(null);
@@ -130,8 +136,11 @@ export function ConfirmDialog({
             titleId="confirm-dialog-title"
             dismissOnBackdrop={dismissOnBackdrop}
             fallbackFocusRef={fallbackFocusRef}
-            className="max-w-md"
+            placement={placement}
+            backRefused={isConfirming}
+            className={placement === 'sheet' ? undefined : 'max-w-md'}
         >
+            {placement === 'sheet' ? <SheetGrabBar /> : null}
             <div className="flex flex-col gap-4 p-5">
                 <h2
                     id="confirm-dialog-title"
@@ -172,12 +181,18 @@ export function ConfirmDialog({
                             }}
                             autoComplete="off"
                             spellCheck={false}
-                            className="rounded border border-border bg-surface px-2 py-1 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-accent"
+                            className={cn(
+                                'rounded border border-border bg-surface font-mono focus:outline-none focus:ring-2 focus:ring-accent',
+                                // A sheet's field is the phone's 48px field, and 16px so a phone does not zoom to it.
+                                placement === 'sheet' ? 'h-control-48px px-3 text-base' : 'px-2 py-1 text-sm',
+                            )}
                         />
                     </label>
                 ) : null}
                 <ActionFooter
                     className="pt-1"
+                    // A sheet's buttons are the phone's: full width, at the touch height.
+                    layout={placement === 'sheet' ? 'stacked' : 'inline'}
                     confirmRef={confirmRef}
                     cancel={{ label: cancelLabel, onClick: onCancel }}
                     confirm={{
@@ -190,6 +205,7 @@ export function ConfirmDialog({
                     }}
                 />
             </div>
+            {placement === 'sheet' ? <div aria-hidden className="pb-safe" /> : null}
         </Modal>
     );
 }

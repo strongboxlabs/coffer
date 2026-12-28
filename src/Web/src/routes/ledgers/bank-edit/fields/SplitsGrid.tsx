@@ -52,6 +52,7 @@ import type { AccountSummary, FrequentCounterpartiesResponse } from '@/lib/types
 import { secondAmountCaption, type SecondAmountSide } from '@/lib/secondAmount';
 
 import type { PostingDraft } from '../postingDraft';
+import { issueGroups } from '../issueGroups';
 import type { PostingIssue, PostingIssueKind } from '../validation';
 import type { TagDto } from '@/lib/types';
 import { Mixed } from '../../home/Money';
@@ -420,29 +421,8 @@ function SplitsIssueSummary({
     fieldId: (key: string, kind: PostingIssueKind) => string;
     counterparty: CounterpartyWords;
 }) {
-    // Rule order, not encounter order: the two fixed groups keep the same left-
-    // to-right position whichever defect happens to appear first, so the strip
-    // does not reshuffle itself while the user fixes rows.
-    //
-    // A missing second amount follows them, one group per sentence, headed by the
-    // field's own sentence (its hint): the sentence names the currency, the account
-    // and which way the money went, so lines share a group only when all three agree
-    // (ADR-0114 D14). Those groups follow the current first line of each, the order
-    // the issues arrive in, so two of them can swap places when one group's first
-    // line is fixed and its later lines are not; the two fixed groups never move.
-    const fixed: readonly { kind: PostingIssueKind; label: string }[] = [
-        { kind: 'amount', label: 'Enter an amount' },
-        { kind: 'counterparty', label: `Pick ${counterparty.withArticle}` },
-    ];
-    const secondLabels = [...new Set(issues.filter((i) => i.kind === 'second').map((i) => i.hint))];
-    const groups = [
-        ...fixed.map(({ kind, label }) => ({ kind, label, hits: issues.filter((i) => i.kind === kind) })),
-        ...secondLabels.map((label) => ({
-            kind: 'second' as const,
-            label,
-            hits: issues.filter((i) => i.kind === 'second' && i.hint === label),
-        })),
-    ].filter((g) => g.hits.length > 0);
+    // The grouping and its order live in ../issueGroups.ts, shared with the phone.
+    const groups = issueGroups(issues, counterparty);
     if (groups.length === 0) return null;
 
     return (

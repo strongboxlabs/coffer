@@ -1,11 +1,10 @@
-import { useState } from 'react';
-import { useMutation } from '@/lib/mutation';
-
-import { ApiError, restoreSnapshot } from '@/lib/api';
 import type { SnapshotSummary } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { Modal } from '@/components/ui/Modal';
 import { pendingChoiceProps } from '@/components/ui/pending';
+
+import { formatSnapshotDateTime } from '../snapshotModel';
+import { useRestoreSnapshot } from '../useRestoreSnapshot';
 
 /**
  * Restore confirmation dialog (ADR-0037 slice 2). Destructive
@@ -18,12 +17,9 @@ import { pendingChoiceProps } from '@/components/ui/pending';
  *      the restore plpgsql function throws (ADR-0037 §"Restore
  *      atomicity").
  *
- * Errors surfaced inline:
- *   - `snapshot-schema-version-mismatch` — Phase 1 refuses cross-
- *     version restore (forward-migration deferred to its own ADR).
- *   - `snapshot-payload-corrupt` — payload didn't decode (envelope
- *     format mismatch or storage corruption).
- *   - `snapshot-not-found` — race with delete or wrong ledger.
+ * Errors are surfaced inline (their words are `restoreFailureMessage`'s). The
+ * phases, the box and the write are `useRestoreSnapshot`'s, which the phone's
+ * sheet runs too.
  */
 export function RestoreSnapshotDialog({
     ledgerId,
@@ -36,15 +32,8 @@ export function RestoreSnapshotDialog({
     onClose: () => void;
     onRestored: () => void;
 }) {
-    const [confirmed, setConfirmed] = useState(false);
-
-    const restoreMutation = useMutation({
-        mutationFn: () => restoreSnapshot(ledgerId, snapshot.id),
-    });
-
-    const errorCode = restoreMutation.error instanceof ApiError
-        ? restoreMutation.error.code
-        : undefined;
+    const { phase, confirmed, setConfirmed, restore, pending, failureMessage, canRetry } =
+        useRestoreSnapshot(ledgerId, snapshot);
 
     // Three view states:
     //   idle    — pre-action: warning + metadata + checkbox + Restore
@@ -53,14 +42,6 @@ export function RestoreSnapshotDialog({
     // The user dismisses via Done in the post-action states — we
     // don't auto-close because a destructive action this big
     // deserves an explicit acknowledgment of what just happened.
-    // A retry keeps the failure shown until its own result replaces it
-    // (ADR-0023 §L), so the failure phase's buttons are pending while
-    // the retry is in flight: Try again sends one restore per press,
-    // and Close waits as Esc and the backdrop do.
-    const phase: 'idle' | 'success' | 'failure' =
-        restoreMutation.isSuccess ? 'success'
-        : restoreMutation.isError ? 'failure'
-        : 'idle';
 
     function handleClose() {
         // On success, propagate to the parent so it invalidates
@@ -80,8 +61,8 @@ export function RestoreSnapshotDialog({
             // restore, which it doesn't (the server is running
             // the transaction regardless). Once we're back at
             // a settled phase, dismiss is fine.
-            dismissOnBackdrop={!restoreMutation.isPending}
-            dismissOnEsc={!restoreMutation.isPending}
+            dismissOnBackdrop={!pending}
+            dismissOnEsc={!pending}
         >
             <div>
                 <header className="border-b border-border px-4 py-3">
@@ -97,15 +78,12 @@ export function RestoreSnapshotDialog({
                         snapshot={snapshot}
                         confirmed={confirmed}
                         onToggleConfirmed={setConfirmed}
-                        pending={restoreMutation.isPending}
+                        pending={pending}
                     />
                 ) : phase === 'success' ? (
                     <SuccessBody snapshot={snapshot} />
                 ) : (
-                    <FailureBody
-                        errorCode={errorCode}
-                        error={restoreMutation.error}
-                    />
+                    <FailureBody message={failureMessage ?? ''} />
                 )}
 
                 <footer className="flex justify-end gap-2 border-t border-border bg-surface-muted/30 px-4 py-2">
@@ -116,7 +94,7 @@ export function RestoreSnapshotDialog({
                                 variant="secondary"
                                 size="sm"
                                 onClick={onClose}
-                                pending={restoreMutation.isPending}
+                                pending={pending}
                             >
                                 Cancel
                             </Button>
@@ -124,9 +102,9 @@ export function RestoreSnapshotDialog({
                                 type="button"
                                 variant="danger"
                                 size="sm"
-                                onClick={() => restoreMutation.mutate()}
+                                onClick={restore}
                                 disabled={!confirmed}
-                                pending={restoreMutation.isPending}
+                                pending={pending}
                                 pendingLabel="Restoring…"
                             >
                                 Restore
@@ -139,21 +117,20 @@ export function RestoreSnapshotDialog({
                                 variant="ghost"
                                 size="sm"
                                 onClick={onClose}
-                                pending={restoreMutation.isPending}
+                                pending={pending}
                             >
                                 Close
                             </Button>
                             {/* Retry is allowed unless the error is a
                                 permanent one (schema-mismatch, payload-
                                 corrupt) — those won't fix themselves. */}
-                            {errorCode !== 'snapshot-schema-version-mismatch'
-                                && errorCode !== 'snapshot-payload-corrupt' ? (
+                            {canRetry ? (
                                 <Button
                                     type="button"
                                     variant="primary"
                                     size="sm"
-                                    onClick={() => restoreMutation.mutate()}
-                                    pending={restoreMutation.isPending}
+                                    onClick={restore}
+                                    pending={pending}
                                     pendingLabel="Restoring…"
                                 >
                                     Try again
@@ -235,20 +212,7 @@ function SuccessBody({ snapshot }: { snapshot: SnapshotSummary }) {
     );
 }
 
-function FailureBody({
-    errorCode, error,
-}: {
-    errorCode: string | undefined;
-    error: unknown;
-}) {
-    const message =
-        errorCode === 'snapshot-schema-version-mismatch'
-            ? 'This snapshot was taken on a different schema version; restore is not supported in this release.'
-        : errorCode === 'snapshot-payload-corrupt'
-            ? "The snapshot's stored payload could not be decoded."
-        : errorCode === 'snapshot-not-found'
-            ? 'Snapshot not found — it may have been deleted in another session.'
-        : (error instanceof Error ? error.message : 'Restore failed.');
+function FailureBody({ message }: { message: string }) {
     return (
         <div className="space-y-3 p-4">
             <div className="flex items-start gap-3 rounded border border-state-danger/40 bg-state-danger-soft px-3 py-2 text-sm">
@@ -274,7 +238,7 @@ function SnapshotMetadata({ snapshot }: { snapshot: SnapshotSummary }) {
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
             <dt className="font-semibold text-text-muted">Taken</dt>
             <dd>
-                {formatDateTime(snapshot.createdAt)}{' · '}
+                {formatSnapshotDateTime(snapshot.createdAt)}{' · '}
                 <span className="uppercase tracking-wider text-text-muted">
                     {snapshot.kind}
                 </span>
@@ -291,15 +255,4 @@ function SnapshotMetadata({ snapshot }: { snapshot: SnapshotSummary }) {
             </dd>
         </dl>
     );
-}
-
-function formatDateTime(iso: string): string {
-    const d = new Date(iso);
-    return new Intl.DateTimeFormat(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    }).format(d);
 }

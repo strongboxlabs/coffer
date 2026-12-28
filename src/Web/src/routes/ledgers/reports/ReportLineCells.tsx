@@ -125,13 +125,15 @@ export function LineStatus({ line }: { line: ReportLine }) {
  * register's way (money out in red, the Transactions report); unsigned is the
  * report's sign, uncoloured (a drill, where an expense is positive under Expenses).
  */
-export function LineAmount({ line, countedIn, taxDates, signed = false }: {
+export function LineAmount({ line, countedIn, taxDates, signed = false, touch = false }: {
     line: ReportLine;
     /** The currency the figures beside the list are in. */
     countedIn: string;
     /** The report reads tax dates: a rate is the tax date's, else the posted day's. */
     taxDates: boolean;
     signed?: boolean;
+    /** The phone's line card: the counted amount under it at the phone's 13px note size. */
+    touch?: boolean;
 }) {
     const format = signed ? formatSignedAmount : formatCurrency;
     const own = format(line.amount, line.currencyCode);
@@ -147,7 +149,7 @@ export function LineAmount({ line, countedIn, taxDates, signed = false }: {
         <>
             <span className={cn('block whitespace-nowrap', signed && line.amount < 0 && 'text-state-danger')}>{own}</span>
             {line.currencyCode !== countedIn ? (
-                <span className="block whitespace-nowrap text-[0.6875rem] text-text-subtle">
+                <span className={cn('block whitespace-nowrap text-text-subtle', touch ? 'text-[0.8125rem]' : 'text-[0.6875rem]')}>
                     {line.convertedAmount === null
                         ? <NoRate missing={missing} />
                         : <>{format(line.convertedAmount, countedIn)} counted</>}

@@ -16,9 +16,10 @@ import { AuthedSidebar } from './AuthedSidebar';
 import { ShellRemount } from './ShellRemount';
 import * as authModule from '@/lib/auth';
 import * as apiModule from '@/lib/api';
-import { stubFetch } from '@/lib/annotations/fetchStub';
+import { problem, stubFetch } from '@/lib/annotations/fetchStub';
 import { formatCurrency } from '@/lib/money';
 import { maxWidthFor, WIDTH_VAR } from '@/lib/sidebarRail';
+import { LAUNCH_REGISTER_KEY, writeLaunchRegister } from '@/lib/launchRegister';
 import { useLeaveLedger } from '@/lib/useLeaveLedger';
 import type {
     AccountBalance, AccountFolder, AccountSubtotals, AccountSummary, LedgerSummary, RateUnavailable,
@@ -43,6 +44,10 @@ import type { LedgerAttention, SystemAttention } from '@/lib/types/notification'
 //     describe below
 
 const LEDGER_ID = '00000000-0000-0000-0000-000000000010';
+
+// The rail remembers the last ledger in the tab's sessionStorage, so a test that visits a ledger
+// must not hand it to the next one.
+beforeEach(() => sessionStorage.clear());
 
 function renderInRouter(opts: {
     initialPath?: string;
@@ -282,6 +287,59 @@ describe('AuthedSidebar', () => {
         await waitFor(() => {
             expect(screen.getByText('login')).toBeInTheDocument();
             expect(queryClient.getQueryData(['me'])).toBeUndefined();
+        });
+    });
+
+    it.each([
+        ['succeeds', () => vi.spyOn(authModule, 'performLogout').mockResolvedValue(undefined)],
+        ['fails', () => vi.spyOn(authModule, 'performLogout').mockRejectedValue(new Error('Network error'))],
+    ])('forgets the remembered ledger when the logout %s, so the next reader starts clean', async (_outcome, arrange) => {
+        sessionStorage.clear();
+        arrange();
+        renderInRouter({ initialPath: `/ledgers/${LEDGER_ID}` });
+        // The rail has remembered the ledger it is on.
+        await waitFor(() => expect(sessionStorage.getItem('coffer.lastLedgerId')).toBe(LEDGER_ID));
+
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: /sign out/i }));
+
+        await waitFor(() => expect(screen.getByText('login')).toBeInTheDocument());
+        expect(sessionStorage.getItem('coffer.lastLedgerId')).toBeNull();
+    });
+
+    // Mocked at `fetch`, so the real sign-out request (its URL and method, and the failure a
+    // refused one raises) is what the handler's onSettled runs after.
+    describe('signing out forgets the investment register the launch would open', () => {
+        afterEach(() => vi.unstubAllGlobals());
+
+        it('after the sign-out request succeeds', async () => {
+            const stub = stubFetch()
+                .on('GET', /\/reports\/pins$/, [])
+                .on('POST', /^\/api\/auth\/logout$/, undefined);
+            writeLaunchRegister(LEDGER_ID, 'account-a');
+
+            renderInRouter();
+            const user = userEvent.setup();
+            await user.click(await screen.findByRole('button', { name: /sign out/i }));
+
+            await waitFor(() => expect(screen.getByText('login')).toBeInTheDocument());
+            expect(stub.callsTo('POST', /^\/api\/auth\/logout$/)).toHaveLength(1);
+            expect(localStorage.getItem(LAUNCH_REGISTER_KEY)).toBeNull();
+        });
+
+        it('after the sign-out request is refused too', async () => {
+            const stub = stubFetch()
+                .on('GET', /\/reports\/pins$/, [])
+                .on('POST', /^\/api\/auth\/logout$/, problem(500, 'Server error.'));
+            writeLaunchRegister(LEDGER_ID, 'account-a');
+
+            renderInRouter();
+            const user = userEvent.setup();
+            await user.click(await screen.findByRole('button', { name: /sign out/i }));
+
+            await waitFor(() => expect(screen.getByText('login')).toBeInTheDocument());
+            expect(stub.callsTo('POST', /^\/api\/auth\/logout$/)).toHaveLength(1);
+            expect(localStorage.getItem(LAUNCH_REGISTER_KEY)).toBeNull();
         });
     });
 
@@ -1519,7 +1577,8 @@ describe('AuthedSidebar — collapse and width', () => {
 
         renderRail();
         expect(await screen.findByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument();
-        await user.click(screen.getByRole('button', { name: `Banking, ${usd(1350.5)}` }));
+        // The collapsed rail draws before the accounts arrive, so wait for the section it clicks.
+        await user.click(await screen.findByRole('button', { name: `Banking, ${usd(1350.5)}` }));
         expect(await screen.findByText('Everyday')).toBeInTheDocument();
         expect(localStorage.getItem('coffer.sidebar.collapsed')).toBe('false');
     });
@@ -1710,5 +1769,228 @@ describe('AuthedSidebar — after leaving a ledger', () => {
         await waitFor(() => expect(picker()).toHaveTextContent('Ledger B'));
         expect(screen.getByRole('link', { name: /^overview$/i })).toHaveAttribute('href', `/ledgers/${OTHER_ID}`);
         await waitFor(() => expect(stub.callsTo('GET', new RegExp(`^/api/ledgers/${OTHER_ID}/accounts$`)).length).toBeGreaterThan(0));
+    });
+});
+
+// Outside a ledger (System, the home page, an import) the rail shows the ledger the reader was
+// last in, and that survives a reload of the tab: System -> Upgrades ends with a Reload, and a
+// browser refresh is the same. The memory is the tab's (sessionStorage), so a new tab starts at
+// the first ledger the list offers.
+describe('AuthedSidebar — the last ledger survives a reload', () => {
+    const OTHER_ID = '00000000-0000-0000-0000-000000000020';
+    const LEDGERS: LedgerSummary[] = [
+        { id: LEDGER_ID, name: 'Ledger A', role: 'owner', currencyCode: 'USD' },
+        { id: OTHER_ID, name: 'Ledger B', role: 'owner', currencyCode: 'USD' },
+    ];
+
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        window.scrollTo = vi.fn();
+        localStorage.clear();
+        sessionStorage.clear();
+        stubFetch()
+            .on('GET', /^\/api\/ledgers$/, () => LEDGERS)
+            .on('GET', /^\/api\/auth\/me$/, { id: 'user-1', username: 'alice', displayName: 'User A', isAdmin: false })
+            .on('GET', /^\/api\/ledgers\/attention$/, [])
+            .on('GET', /\/accounts$/, [])
+            .on('GET', /\/reports\/pins$/, []);
+    });
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    /** One page load: a fresh query cache and router, as a reload makes, on the given path. */
+    function loadPage(initialPath: string) {
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const root = createRootRoute({
+            component: () => (
+                <>
+                    <AuthedSidebar />
+                    <Outlet />
+                </>
+            ),
+        });
+        const router = createRouter({
+            routeTree: root.addChildren([
+                createRoute({ getParentRoute: () => root, path: '/', component: () => <main>home</main> }),
+                createRoute({ getParentRoute: () => root, path: '/system', component: () => <main>system</main> }),
+                createRoute({ getParentRoute: () => root, path: '/ledgers/$ledgerId', component: () => <main>ledger</main> }),
+            ]),
+            history: createMemoryHistory({ initialEntries: [initialPath] }),
+            context: { queryClient },
+        });
+        return render(
+            <QueryClientProvider client={queryClient}>
+                {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+                <RouterProvider router={router as any} />
+            </QueryClientProvider>,
+        );
+    }
+    const picker = () => screen.getByRole('button', { name: /switch ledger/i });
+
+    it.each(['/system', '/'])('keeps the ledger the reader was last in when %s is reloaded', async (path) => {
+        const first = loadPage(`/ledgers/${OTHER_ID}`);
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger B'));
+        first.unmount();
+
+        // The reload: nothing is kept but what the tab's storage holds. Settled once the rail
+        // has chosen a ledger at all, so a wrong choice fails on its name, not on a timeout.
+        loadPage(path);
+        await waitFor(() => expect(picker()).toHaveTextContent(/Ledger [AB]/));
+        expect(picker()).toHaveTextContent('Ledger B');
+        expect(screen.getByRole('link', { name: /^overview$/i })).toHaveAttribute('href', `/ledgers/${OTHER_ID}`);
+    });
+
+    it('starts at the first visible ledger in a fresh tab', async () => {
+        loadPage('/system');
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger A'));
+    });
+
+    it('ignores a remembered ledger the list no longer offers', async () => {
+        sessionStorage.setItem('coffer.lastLedgerId', '00000000-0000-0000-0000-0000000000ff');
+        loadPage('/system');
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger A'));
+    });
+
+    it('still renders, from the first visible ledger, when the tab\'s storage throws', async () => {
+        const read = Storage.prototype.getItem;
+        const write = Storage.prototype.setItem;
+        vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+            if (this === window.sessionStorage) throw new DOMException('denied', 'SecurityError');
+            return read.call(this, key);
+        });
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, value: string) {
+            if (this === window.sessionStorage) throw new DOMException('quota', 'QuotaExceededError');
+            write.call(this, key, value);
+        });
+
+        const first = loadPage(`/ledgers/${OTHER_ID}`);
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger B'));
+        first.unmount();
+
+        loadPage('/system');
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger A'));
+    });
+});
+
+// ----------------------------------------------------------------------
+// Sync all (ADR-0134 named change 8): the ledger-wide pull beside the picker is offered to an owner
+// or an editor, where the ledger has bank connections, and a refused pull says so. It is
+// the phone Go-to sheet's rule and the phone's words (`useSyncAllConnections` is the one
+// mutation). Mocked at `fetch`, so the real request and the refusal it raises are what the
+// rail reacts to.
+// ----------------------------------------------------------------------
+
+describe('AuthedSidebar — Sync all', () => {
+    const CONNECTION = [{ id: 'conn-1' }];
+    const SYNC_ALL = new RegExp(`^/api/ledgers/${LEDGER_ID}/sync-all$`);
+
+    beforeEach(() => {
+        vi.restoreAllMocks();
+        window.scrollTo = vi.fn();
+        localStorage.clear();
+        document.documentElement.style.removeProperty(WIDTH_VAR);
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    function serve(syncAll: unknown, connections: unknown = CONNECTION) {
+        return stubFetch()
+            .on('GET', /\/reports\/pins$/, [])
+            .on('GET', /\/feed-connections$/, connections)
+            .on('POST', SYNC_ALL, syncAll);
+    }
+
+    it.each(['owner', 'editor'])('offers %s the button, and sends a bare POST for it', async (role) => {
+        const stub = serve({ synced: 1 });
+        renderRail({ role });
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: 'Sync all bank connections' }));
+
+        await waitFor(() => expect(stub.callsTo('POST', SYNC_ALL)).toHaveLength(1));
+        expect(stub.callsTo('POST', SYNC_ALL)[0]!.body).toBeUndefined();
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('does not offer a viewer the button, though the ledger has bank connections', async () => {
+        const stub = serve({ synced: 1 });
+        renderRail({ role: 'viewer' });
+
+        // Anchors: the connections read has answered and the rail has drawn the viewer's ledger.
+        await waitFor(() => expect(stub.callsTo('GET', /\/feed-connections$/)).toHaveLength(1));
+        expect(await screen.findByRole('link', { name: /^overview$/i })).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Switch ledger' })).toHaveTextContent('Personal'));
+        expect(screen.queryByRole('button', { name: /Sync all/ })).toBeNull();
+    });
+
+    it('does not offer the button on a ledger with no bank connection', async () => {
+        const stub = serve({ synced: 1 }, []);
+        renderRail({ role: 'owner' });
+
+        await waitFor(() => expect(stub.callsTo('GET', /\/feed-connections$/)).toHaveLength(1));
+        expect(await screen.findByRole('link', { name: /^overview$/i })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Sync all/ })).toBeNull();
+    });
+
+    it('says why when the server refuses the pull, in the server\'s words', async () => {
+        serve(problem(409, 'A sync is already running.'));
+        renderRail({ role: 'owner' });
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: 'Sync all bank connections' }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('A sync is already running.');
+    });
+
+    it('says what the client reports when the refusal has no body of its own', async () => {
+        serve(new Response(null, { status: 500 }));
+        renderRail({ role: 'owner' });
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: 'Sync all bank connections' }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 500');
+    });
+
+    it('clears the line when the next pull is pressed', async () => {
+        let answer: unknown = problem(409, 'A sync is already running.');
+        const stub = serve(undefined);
+        stub.on('POST', SYNC_ALL, () => answer);
+        renderRail({ role: 'owner' });
+        const user = userEvent.setup();
+
+        await user.click(await screen.findByRole('button', { name: 'Sync all bank connections' }));
+        await screen.findByRole('alert');
+
+        answer = { synced: 1 };
+        await user.click(screen.getByRole('button', { name: 'Sync all bank connections' }));
+        await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+        expect(stub.callsTo('POST', SYNC_ALL)).toHaveLength(2);
+    });
+
+    it('drops the refusal when the reader switches to another ledger, which never tried the pull', async () => {
+        const OTHER_ID = '00000000-0000-0000-0000-000000000020';
+        const ledgers: LedgerSummary[] = [
+            { id: LEDGER_ID, name: 'Ledger A', role: 'owner', currencyCode: 'USD' },
+            { id: OTHER_ID, name: 'Ledger B', role: 'owner', currencyCode: 'USD' },
+        ];
+        vi.spyOn(apiModule, 'fetchVisibleLedgers').mockResolvedValue(ledgers);
+        vi.spyOn(apiModule, 'fetchAccounts').mockResolvedValue([]);
+        vi.spyOn(apiModule, 'fetchAccountBalances').mockResolvedValue([]);
+        serve(problem(409, 'A sync is already running.'));
+        renderInRouter({ initialPath: `/ledgers/${LEDGER_ID}`, ledgers });
+        const user = userEvent.setup();
+        const picker = () => screen.getByRole('button', { name: 'Switch ledger' });
+
+        await user.click(await screen.findByRole('button', { name: 'Sync all bank connections' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('A sync is already running.');
+
+        await user.click(picker());
+        await user.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: 'Ledger B' }));
+
+        // Anchor: the rail now answers for Ledger B (its picker reads the new name).
+        await waitFor(() => expect(picker()).toHaveTextContent('Ledger B'));
+        expect(screen.queryByRole('alert')).toBeNull();
     });
 });

@@ -95,6 +95,39 @@ describe('Recent transactions', () => {
         expect(loading.children).toHaveLength(20);
     });
 
+    // ADR-0134 F3: the one-line form's fixed columns need 512px at the least (608px with the
+    // widened category), so a panel narrower than the @xl step (576px) draws the two-line form:
+    // the unprefixed classes are the two-line form, the one-line switch is at @xl and the category
+    // widens at @2xl.
+    it('below 576px the row carries the two-line classes', async () => {
+        homeStub({
+            accounts: ACCOUNTS,
+            prefs: shown(),
+            entries: [txnEntry(bankRow({ id: 'leg-1', headerId: 'h-1', payee: 'Payee A', amount: -12 }))],
+        });
+        renderHome();
+
+        const row = await rowOf('Payee A');
+        const pieces = [...row.children].filter((el) => !el.classList.contains('sr-only')) as HTMLElement[];
+        // Lead, payee, line break, indent, account, category, amount.
+        expect(pieces).toHaveLength(7);
+        const steps = new Set<string>();
+        for (const piece of pieces) {
+            for (const [, size] of piece.className.matchAll(/(?:^|\s)@([a-z0-9]+)\/panel:/g)) steps.add(size!);
+        }
+        expect([...steps].sort()).toEqual(['2xl', 'xl']);
+
+        const [, payee, lineBreak, indent, , category, amount] = pieces as [HTMLElement, ...HTMLElement[]];
+        expect(payee.className).toMatch(/(?:^|\s)order-1(?:\s|$)/);
+        expect(amount.className).toMatch(/(?:^|\s)order-2(?:\s|$)/);
+        expect(lineBreak.className).toContain('basis-full');
+        expect(lineBreak.className).toContain('@xl/panel:hidden');
+        expect(indent.className).toContain('@xl/panel:hidden');
+        // 128px from the one-line step, 224px once there is room for the wider column.
+        expect(category.className).toContain('@xl/panel:w-fixed-128px');
+        expect(category.className).toContain('@2xl/panel:w-fixed-224px');
+    });
+
     it('opens each row\'s own register at the entry, as its own account', async () => {
         homeStub({
             accounts: ACCOUNTS,

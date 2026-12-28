@@ -2,11 +2,10 @@ import type { ReactNode } from 'react';
 
 import type { BankRow } from '@/lib/types';
 import { Chip, type ChipProps } from '@/components/ui/Chip';
-import { categoryChipVariant } from '@/lib/categoryChip';
-import { displayAccountPath } from '@/lib/accountPath';
-import { formatCurrency } from '@/lib/money';
 import { ProvenanceIcon } from '@/components/register/ProvenanceIcon';
+import { otherLegFact } from '@/lib/registerRowFacts';
 
+import { counterpartyFact, rollupOwnPathFact } from './bankRowFacts';
 import { renderRowMemo, renderRowTags } from './rowNotes';
 
 /**
@@ -30,15 +29,14 @@ export function renderAccountChip({ variant, label, chipClassName, otherAmount, 
     /** This side's signed amount. */
     amount: number;
 }): ReactNode {
-    if (otherAmount === null || otherAmount === undefined || !otherCurrency) {
+    const otherLeg = otherLegFact(otherAmount, otherCurrency, amount, label);
+    if (otherLeg === null) {
         return (
             <Chip variant={variant} className={chipClassName} title={label ?? undefined}>
                 <span className="truncate">{label}</span>
             </Chip>
         );
     }
-    const received = otherAmount > 0 || (otherAmount === 0 && amount <= 0);
-    const figure = formatCurrency(otherAmount, otherCurrency);
     return (
         <span className="flex min-w-0 items-center gap-1">
             <Chip variant={variant} className="min-w-0 truncate" title={label ?? undefined}>
@@ -47,10 +45,10 @@ export function renderAccountChip({ variant, label, chipClassName, otherAmount, 
             <span aria-hidden="true" className="shrink-0 text-text-subtle">·</span>
             <span
                 className="shrink-0 font-mono tabular-nums text-[0.6875rem] text-text-muted"
-                title={`${received ? 'Received in' : 'Sent from'} ${label ?? ''}: ${figure}`}
+                title={otherLeg.title}
                 data-other-leg
             >
-                {figure}
+                {otherLeg.figure}
             </span>
         </span>
     );
@@ -124,38 +122,26 @@ export function renderBankSlot6(
     /** The ledger's system category ids: their chip is neutral. */
     systemCategoryIds: ReadonlySet<string>,
 ): ReactNode {
-    const isSystem = (id: string | null) => id !== null && systemCategoryIds.has(id);
-    // Subtree rollup only: the row's OWN category, when it isn't the one in
-    // the breadcrumb. Full parent/child path, like every other category shown
-    // outside a tree. Leads the cell because it answers "what is this row"
-    // before the counterparty answers "against what".
-    const ownPath = rollupRootId != null && txn.accountId !== rollupRootId
-        ? displayAccountPath(accountPaths, txn.accountId, null)
-        : null;
-    const chipVariant = categoryChipVariant(
-        txn.counterpartyAccountName,
-        txn.counterpartyAccountType,
-        txn.counterpartyAccountId,
-        isSystem(txn.counterpartyAccountId),
-    );
-    const label = displayAccountPath(
-        accountPaths, txn.counterpartyAccountId, txn.counterpartyAccountName,
-    );
+    // What each chip says (its words, its path, its colour) is the row facts'; this
+    // draws them. Subtree rollup only: the row's OWN category leads the cell, because it
+    // answers "what is this row" before the counterparty answers "against what".
+    const ownPath = rollupOwnPathFact(txn, accountPaths, rollupRootId, systemCategoryIds);
+    const counterparty = counterpartyFact(txn, accountPaths, systemCategoryIds);
     return (
         <>
             {ownPath ? (
                 <Chip
-                    variant={categoryChipVariant(ownPath, 'category', txn.accountId, isSystem(txn.accountId))}
+                    variant={ownPath.variant}
                     className="max-w-full truncate"
-                    title={`Filed under ${ownPath}`}
+                    title={`Filed under ${ownPath.label}`}
                 >
-                    <span className="truncate">{ownPath}</span>
+                    <span className="truncate">{ownPath.label}</span>
                 </Chip>
             ) : null}
-            {txn.counterpartyAccountName ? (
+            {counterparty ? (
                 renderAccountChip({
-                    variant: chipVariant,
-                    label,
+                    variant: counterparty.variant,
+                    label: counterparty.label,
                     chipClassName: 'max-w-full truncate',
                     otherAmount: txn.counterpartyAmount,
                     otherCurrency: txn.counterpartyCurrencyCode,

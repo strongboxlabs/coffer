@@ -1,22 +1,9 @@
 import { forwardRef, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
 
 import {
-    BACKUPS_QUERY_KEY,
-    createBackup,
-    deleteBackup,
-    downloadBackup,
-    fetchBackups,
-    fetchBackupRetention,
     fetchBackupSchedule,
-    revealBackupPassphrase,
-    pinBackup,
     saveBackupSchedule,
-    setBackupRetention,
-    unpinBackup,
 } from '@/lib/api';
-import { triggerDownload } from '@/lib/download';
 import { errorMessage } from '@/lib/errorMessage';
 import { formatBytes } from '@/lib/format';
 import type { BackupRetention, BackupSummary } from '@/lib/types';
@@ -32,105 +19,33 @@ import { ScheduleControl } from '@/components/ScheduleControl';
 import { GoogleDriveSyncCard } from './components/GoogleDriveSyncCard';
 import { RestoreBackupCard } from './components/RestoreBackupCard';
 import { SetBackupPassphraseDialog } from './components/SetBackupPassphraseDialog';
-
-// Re-exported name for the shared key — the restore card reads the same
-// entry, so an invalidation here reaches it too.
-const BACKUPS_KEY = BACKUPS_QUERY_KEY;
-const SCHEDULE_KEY = ['admin-backup-schedule'] as const;
+import { SCHEDULE_KEY, formatBackupDateTime, useBackups } from './useBackups';
+import { RETENTION_MAX, RETENTION_MIN, useRetentionEditor, useRetentionPolicy } from './useRetentionEditor';
 
 /**
  * Admin Backups panel (ADR-0060). Whole-DB encrypted backups: set the
  * passphrase, create / download / delete artifacts, and schedule a daily run.
  * Restore is here too (ADR-0071 D3) and in the pre-auth setup screen (ADR-0061);
  * those are the only two paths since ADR-0094 removed the `coffer-api restore` CLI.
+ *
+ * Every read, write and bit of state is `useBackups`' (and the retention editor's), shared with the
+ * phone's page.
  */
 export function BackupsPanel() {
-    const queryClient = useQueryClient();
-
-    const backupsQuery = useQuery({ queryKey: BACKUPS_KEY, queryFn: fetchBackups });
-    // The schedule query doubles as the passphrase-configured source; the
-    // ScheduleControl below shares this exact cache key so there's one fetch.
-    const scheduleQuery = useQuery({ queryKey: SCHEDULE_KEY, queryFn: fetchBackupSchedule });
-    const passphraseSet = scheduleQuery.data?.passphraseConfigured ?? false;
-    // Known to be missing: the schedule has been read and says so. Until it has
-    // been read nothing is known, and what needs a passphrase waits on the read.
-    const passphraseMissing = scheduleQuery.isSuccess && !passphraseSet;
+    const backupsState = useBackups();
+    const {
+        backupsQuery, backups, scheduleQuery, passphraseSet, passphraseMissing,
+        revealedPassphrase, actionError, actionNotice,
+    } = backupsState;
 
     const [passphraseOpen, setPassphraseOpen] = useState(false);
     const [deleteTarget, setDeleteTarget] = useState<BackupSummary | null>(null);
-    const [actionError, setActionError] = useState<string | null>(null);
-    /**
-     * What just succeeded, said out loud.
-     *
-     * Without it, creating a backup confirms nothing: a row appears somewhere in
-     * a list that already has rows, after a pause long enough to wonder whether
-     * the click registered. Announcing failure and not success leaves the one
-     * outcome you most want to be sure of as the one you have to infer.
-     */
-    const [actionNotice, setActionNotice] = useState<string | null>(null);
-    /** Revealed backup passphrase (ADR-0092 D7). Component state only — never the
-     *  query cache, and dropped when the panel unmounts. */
-    const [revealedPassphrase, setRevealedPassphrase] = useState<string | null>(null);
     // Hide takes away the block that holds it, with focus on it: focus goes to
     // Show, which stays, else to Change (ADR-0023 §L).
     const showRef = useRef<HTMLButtonElement | null>(null);
     const changeRef = useRef<HTMLButtonElement | null>(null);
     const hideHandOff = useFocusHandOff(() => showRef.current ?? changeRef.current);
 
-    const revealMutation = useMutation({
-        mutationFn: revealBackupPassphrase,
-        onSuccess: setRevealedPassphrase,
-    });
-
-    const createMutation = useMutation({
-        mutationFn: createBackup,
-        onSuccess: (created) => {
-            setActionError(null);
-            // Names the artifact's size, so it is unambiguous WHICH row is the
-            // new one and obvious that real bytes were written — an empty or
-            // truncated dump would say so here.
-            setActionNotice(`Backup created — ${formatBytes(created.sizeBytes)}.`);
-            queryClient.invalidateQueries({ queryKey: BACKUPS_KEY });
-        },
-        onError: (err) => {
-            setActionNotice(null);
-            setActionError(errorMessage(err, 'Backup failed.'));
-        },
-    });
-
-    const deleteMutation = useMutation({
-        mutationFn: (id: string) => deleteBackup(id),
-        onSuccess: () => {
-            setActionError(null);
-            // Cleared rather than replaced: the deleted row vanishing is its
-            // own confirmation, and leaving "Backup created" sitting above a
-            // list you have just deleted from would describe the wrong thing.
-            setActionNotice(null);
-            queryClient.invalidateQueries({ queryKey: BACKUPS_KEY });
-        },
-        onError: (err) => setActionError(errorMessage(err, 'Delete failed.')),
-    });
-
-    const downloadMutation = useMutation({
-        mutationFn: async (id: string) => {
-            const blob = await downloadBackup(id);
-            triggerDownload(blob, `${id}.cofferbak`);
-        },
-        onSuccess: () => setActionError(null),
-        onError: (err) => setActionError(errorMessage(err, 'Download failed.')),
-    });
-
-    const pinMutation = useMutation({
-        mutationFn: ({ id, pin }: { id: string; pin: boolean }) => (pin ? pinBackup(id) : unpinBackup(id)),
-        onSuccess: () => {
-            setActionError(null);
-            setActionNotice(null);
-            queryClient.invalidateQueries({ queryKey: BACKUPS_KEY });
-        },
-        onError: (err) => setActionError(errorMessage(err, 'Could not change the pin.')),
-    });
-
-    const backups = backupsQuery.data ?? [];
     // A deleted backup takes its row's Delete with it: focus goes to the next
     // row's Delete, the previous row's, or '+ Create backup' (ADR-0023 §L).
     const createRef = useRef<HTMLButtonElement | null>(null);
@@ -188,8 +103,8 @@ export function BackupsPanel() {
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    onClick={() => revealMutation.mutate()}
-                                    pending={revealMutation.isPending}
+                                    onClick={backupsState.reveal}
+                                    pending={backupsState.revealPending}
                                     pendingLabel="Confirming…"
                                 >
                                     Show
@@ -221,16 +136,16 @@ export function BackupsPanel() {
                                 type="button"
                                 variant="secondary"
                                 size="sm"
-                                onClick={() => setRevealedPassphrase(null)}
+                                onClick={backupsState.hidePassphrase}
                             >
                                 Hide
                             </Button>
                         </div>
                     ) : null}
 
-                    {revealMutation.isError ? (
+                    {backupsState.revealError !== null ? (
                         <p role="alert" className="mt-2 text-xs text-state-danger">
-                            {errorMessage(revealMutation.error, 'Could not show the passphrase.')}
+                            {backupsState.revealError}
                         </p>
                     ) : null}
                 </PanelBody>
@@ -242,15 +157,15 @@ export function BackupsPanel() {
                     type="button"
                     variant="primary"
                     size="sm"
-                    onClick={() => createMutation.mutate()}
+                    onClick={backupsState.create}
                     // Unavailable with no passphrase, or when the schedule that says
                     // whether there is one could not be read; while it is read,
                     // Create waits on it and is pending.
                     disabled={passphraseMissing || scheduleQuery.isError}
-                    pending={scheduleQuery.isPending || createMutation.isPending}
+                    pending={scheduleQuery.isPending || backupsState.createPending}
                     title={passphraseMissing ? 'Set a backup passphrase first.' : undefined}
                 >
-                    <PendingLabel pending={createMutation.isPending} label="+ Create backup" pendingLabel="Creating…" />
+                    <PendingLabel pending={backupsState.createPending} label="+ Create backup" pendingLabel="Creating…" />
                 </Button>
             </div>
 
@@ -292,10 +207,10 @@ export function BackupsPanel() {
                             key={b.id}
                             backup={b}
                             deleteRef={deleteControl(b.id)}
-                            pending={downloadMutation.isPending || deleteMutation.isPending || pinMutation.isPending}
-                            onDownload={() => downloadMutation.mutate(b.id)}
+                            pending={backupsState.rowActionPending}
+                            onDownload={() => backupsState.download(b.id)}
                             onDelete={() => setDeleteTarget(b)}
-                            onTogglePin={() => pinMutation.mutate({ id: b.id, pin: !b.pinned })}
+                            onTogglePin={() => backupsState.pin(b.id, !b.pinned)}
                         />
                     ))}
                 </ul>
@@ -329,11 +244,7 @@ export function BackupsPanel() {
                     onClose={() => setPassphraseOpen(false)}
                     onSaved={() => {
                         setPassphraseOpen(false);
-                        // Drop any revealed value — it's the OLD passphrase now, and
-                        // leaving it on screen after a change is actively misleading.
-                        setRevealedPassphrase(null);
-                        revealMutation.reset();
-                        queryClient.invalidateQueries({ queryKey: SCHEDULE_KEY });
+                        backupsState.passphraseSaved();
                     }}
                 />
             ) : null}
@@ -344,14 +255,14 @@ export function BackupsPanel() {
                 title="Delete backup?"
                 body={
                     deleteTarget !== null
-                        ? `Delete the backup from ${formatDateTime(deleteTarget.createdAtUtc)}? You can't undo this.`
+                        ? `Delete the backup from ${formatBackupDateTime(deleteTarget.createdAtUtc)}? You can't undo this.`
                         : ''
                 }
                 confirmLabel="Delete"
-                isConfirming={deleteMutation.isPending}
+                isConfirming={backupsState.deletePending}
                 onConfirm={() => {
                     if (deleteTarget === null) return;
-                    deleteMutation.mutate(deleteTarget.id, { onSettled: () => setDeleteTarget(null) });
+                    backupsState.remove(deleteTarget.id, () => setDeleteTarget(null));
                 }}
                 onCancel={() => setDeleteTarget(null)}
             />
@@ -377,7 +288,7 @@ function BackupRow({
             <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0 flex-1 space-y-0.5">
                     <p className="text-sm font-medium">
-                        {formatDateTime(backup.createdAtUtc)}
+                        {formatBackupDateTime(backup.createdAtUtc)}
                         {backup.pinned ? (
                             <span className="ml-2 text-xs font-normal text-accent" title="Never deleted by retention">
                                 📌 Pinned
@@ -426,13 +337,10 @@ function BackupRow({
     );
 }
 
-const RETENTION_KEY = ['admin-backup-retention'] as const;
-
 /** Editable GFS retention (ADR-0074) — the single policy for local backups + the
  *  Drive mirror. Replaces the old fixed prose + the Drive card's tiers. */
 function RetentionCard() {
-    const queryClient = useQueryClient();
-    const query = useQuery({ queryKey: RETENTION_KEY, queryFn: fetchBackupRetention });
+    const { query, refresh } = useRetentionPolicy();
     return (
         <Panel>
             <PanelBody className="space-y-2">
@@ -453,10 +361,7 @@ function RetentionCard() {
                         {errorMessage(query.error, 'Could not load retention.')}
                     </p>
                 ) : query.data ? (
-                    <RetentionEditor
-                        initial={query.data}
-                        onSaved={() => queryClient.invalidateQueries({ queryKey: RETENTION_KEY })}
-                    />
+                    <RetentionEditor initial={query.data} onSaved={refresh} />
                 ) : null}
             </PanelBody>
         </Panel>
@@ -464,22 +369,7 @@ function RetentionCard() {
 }
 
 function RetentionEditor({ initial, onSaved }: { initial: BackupRetention; onSaved: () => void }) {
-    const [daily, setDaily] = useState(initial.retentionDaily);
-    const [weekly, setWeekly] = useState(initial.retentionWeekly);
-    const [monthly, setMonthly] = useState(initial.retentionMonthly);
-    const [error, setError] = useState<string | null>(null);
-
-    const mutation = useMutation({
-        mutationFn: () => setBackupRetention({
-            retentionDaily: daily, retentionWeekly: weekly, retentionMonthly: monthly,
-        }),
-        onSuccess: () => { setError(null); onSaved(); },
-        onError: (err) => setError(errorMessage(err, 'Could not save retention.')),
-    });
-
-    const changed = daily !== initial.retentionDaily
-        || weekly !== initial.retentionWeekly
-        || monthly !== initial.retentionMonthly;
+    const editor = useRetentionEditor(initial, onSaved);
     // A save that lands leaves nothing changed, so Save, holding focus, is
     // disabled: focus goes to the first field (ADR-0023 §L).
     const dailyRef = useRef<HTMLInputElement | null>(null);
@@ -487,23 +377,25 @@ function RetentionEditor({ initial, onSaved }: { initial: BackupRetention; onSav
     return (
         <div className="space-y-1">
             <div className="flex flex-wrap items-end gap-3 text-xs">
-                <RetentionInput ref={dailyRef} label="Daily (days)" min={1} value={daily} onChange={setDaily}
-                    pending={mutation.isPending} />
-                <RetentionInput label="Weekly (weeks)" min={0} value={weekly} onChange={setWeekly} pending={mutation.isPending} />
-                <RetentionInput label="Monthly (months)" min={0} value={monthly} onChange={setMonthly} pending={mutation.isPending} />
+                <RetentionInput ref={dailyRef} label="Daily (days)" min={RETENTION_MIN.daily} value={editor.daily}
+                    onChange={editor.setDaily} pending={editor.saving} />
+                <RetentionInput label="Weekly (weeks)" min={RETENTION_MIN.weekly} value={editor.weekly}
+                    onChange={editor.setWeekly} pending={editor.saving} />
+                <RetentionInput label="Monthly (months)" min={RETENTION_MIN.monthly} value={editor.monthly}
+                    onChange={editor.setMonthly} pending={editor.saving} />
                 <Button type="button" variant="secondary" size="sm"
-                    onClick={() => mutation.mutate()} disabled={!changed} pending={mutation.isPending}
+                    onClick={editor.save} disabled={!editor.changed} pending={editor.saving}
                     pendingLabel="Saving…" fallbackFocusRef={dailyRef}>
                     Save
                 </Button>
             </div>
-            {error !== null ? <p role="alert" className="text-xs text-state-danger">{error}</p> : null}
+            {editor.error !== null ? <p role="alert" className="text-xs text-state-danger">{editor.error}</p> : null}
         </div>
     );
 }
 
 const RetentionInput = forwardRef<HTMLInputElement, {
-    label: string; min: number; value: number; onChange: (v: number) => void;
+    label: string; min: number; value: number; onChange: (text: string) => void;
     /** The save is in flight: the field keeps focus and is read-only (pending.ts). */
     pending: boolean;
 }>(function RetentionInput({ label, min, value, onChange, pending }, ref) {
@@ -512,17 +404,11 @@ const RetentionInput = forwardRef<HTMLInputElement, {
             <span className="text-text-subtle">{label}</span>
             <input
                 ref={ref}
-                type="number" min={min} max={3650} value={value}
-                onChange={(e) => onChange(Math.max(min, Math.floor(Number(e.target.value) || 0)))}
+                type="number" min={min} max={RETENTION_MAX} value={value}
+                onChange={(e) => onChange(e.target.value)}
                 className="w-fixed-96px rounded border border-border bg-surface px-2 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50"
                 {...pendingTextProps<HTMLInputElement>(pending)}
             />
         </label>
     );
 });
-
-function formatDateTime(iso: string): string {
-    return new Intl.DateTimeFormat(undefined, {
-        month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit',
-    }).format(new Date(iso));
-}

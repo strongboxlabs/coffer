@@ -1,44 +1,35 @@
-import { Fragment, useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Fragment, useRef } from 'react';
+import { Link } from '@tanstack/react-router';
 
 import { ExchangeRatesLink, MissingRateNote } from '@/components/ConversionNote';
 import { LedgerConversionNote } from '@/components/LedgerConversionNote';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
-import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
-import { fetchAccounts, fetchNetWorthReport, specToQuery } from '@/lib/api';
 import { cn } from '@/lib/cn';
-import { todayInputValue } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import type { RateUnavailable } from '@/lib/types';
 import type { NetWorthExcludedAccount } from '@/lib/types/overview';
-import type { ReportSpec, ReportTimeBucket, ReportViewMode } from '@/types/report';
+import type { ReportTimeBucket } from '@/types/report';
 
 import { ListError } from '../../structure/StructureStates';
-import { NET_WORTH_REPORT_NAME } from '../catalog';
 import { describeSpec } from '../describeSpec';
 import { ExportMenu } from '../ExportMenu';
 import { FiltersPrintLine } from '../FiltersPrintLine';
-import { BUCKETS_BY_KIND, kindSpecFromSearch } from '../kindSpecs';
-import { RangePicker, describeRange } from '../RangePicker';
-import { exportFileName } from '../reportExport';
+import { BUCKETS_BY_KIND } from '../kindSpecs';
+import { RangePicker } from '../RangePicker';
+import { VIEW_OPTIONS } from '../reportControlLabels';
 import { ReportFilterChips } from '../ReportFilterChips';
 import { ReportFilterControls } from '../ReportFilterControls';
-import { goneFilterMessage, type SpecNames } from '../reportFilters';
 import { ReportHeader } from '../ReportHeader';
 import { Select } from '../ReportSelect';
-import { DAY_PERIOD_HINT, dayPeriodFits, rangeHasStart, rangePatch, type ReportSearch } from '../reportSpec';
+import { DAY_PERIOD_HINT, dayPeriodFits, rangePatch } from '../reportSpec';
 import { RunStatus } from '../RunStatus';
+import { useNetWorthReport } from '../useNetWorthReport';
 import { NetWorthBalancesPanel } from './NetWorthBalancesPanel';
 import { NetWorthChart } from './NetWorthChart';
-import { firstChangeNote, netWorthTableCsv, pointDay } from './netWorthModel';
+import { pointDay } from './netWorthModel';
 import { NetWorthTable } from './NetWorthTable';
 
-const VIEW_OPTIONS: readonly SegmentedOption<ReportViewMode>[] = [
-    { value: 'table', label: 'Table' },
-    { value: 'chart', label: 'Chart' },
-];
 const NOTE = 'text-[0.6875rem] leading-[1.4] text-text-muted';
 
 /**
@@ -81,58 +72,13 @@ export function NotCountedNote({ ledgerId, excluded, className }: {
  * leaves out (FU-113) are named under the figures.
  */
 export function NetWorthReportView() {
-    const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
-    const search = useSearch({ strict: false }) as ReportSearch;
-    const navigate = useNavigate();
-    const queryClient = useQueryClient();
+    const {
+        ledgerId, search, spec, title, patch, today, chart, hasStart, query, result, running, points, bucket,
+        missing, unpriced, changeNote, names, accounts, gone, drilled, openDrill, closeDrill, exportQuestion,
+        exportTable,
+    } = useNetWorthReport();
     const filterRef = useRef<HTMLButtonElement>(null);
 
-    const spec = useMemo(() => kindSpecFromSearch(search), [search]);
-    const title = search.name ?? NET_WORTH_REPORT_NAME;
-    const today = todayInputValue();
-    const chart = spec.view === 'chart';
-
-    // Replaces the history entry, as every report's controls do: Back leaves the report.
-    const patch = (next: Partial<ReportSpec>) => {
-        void navigate({
-            to: '/ledgers/$ledgerId/reports/view',
-            params: { ledgerId },
-            search: { ...search, kind: 'net-worth', ...next },
-            replace: true,
-        });
-    };
-
-    // A history needs a start: the server refuses a range open at its start, so none is asked.
-    const hasStart = rangeHasStart(spec);
-    const requestKey = specToQuery(spec);
-    const historyQuery = {
-        queryKey: ['net-worth-report', ledgerId, requestKey],
-        queryFn: () => fetchNetWorthReport(ledgerId, spec),
-    };
-    const query = useQuery({ ...historyQuery, enabled: hasStart, placeholderData: keepPreviousData });
-    // What the account filter names: every account, closed ones included.
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: true }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
-    });
-    const names: SpecNames = { accounts: accountsQuery.data };
-    const gone = goneFilterMessage(spec, names);
-
-    // The point whose balances are open. It belongs to the question that drew it: a
-    // change of range, period or accounts closes it; Table or Chart keeps it.
-    const [drillState, setDrillState] = useState<{ request: string; day: string } | null>(null);
-    if (drillState !== null && drillState.request !== requestKey) setDrillState(null);
-    const drilled = drillState !== null && drillState.request === requestKey ? drillState.day : null;
-    const openDrill = (day: string) => setDrillState({ request: requestKey, day });
-
-    const result = query.data;
-    const running = hasStart && (query.isPending || query.isPlaceholderData);
-    const points = result?.points ?? [];
-    const bucket: ReportTimeBucket = spec.bucket;
-    const missing: RateUnavailable[] = uniqueRates(points.flatMap((p) =>
-        (p.assets === null || p.liabilities === null || p.netWorth === null ? p.rateUnavailable : [])));
-    const unpriced = points.filter((p) => !p.noHistory && p.unpricedSecurityCount > 0);
-    const changeNote = result && !chart ? firstChangeNote(result, bucket) : null;
     // While the panel is open the figures leave it room on a wide window; a printout
     // puts the panel under them (index.css).
     const panelRoom = drilled !== null ? 'lg:mr-fixed-480px print:mr-0' : undefined;
@@ -167,14 +113,7 @@ export function NetWorthReportView() {
                             // The table as CSV whichever view is on screen, built from the
                             // answer to the question on screen (the read in flight while a
                             // changed one runs).
-                            <ExportMenu
-                                ledgerId={ledgerId}
-                                question={requestKey}
-                                table={result ? {
-                                    fileName: exportFileName(title, describeRange(spec)),
-                                    build: async () => netWorthTableCsv(await queryClient.ensureQueryData(historyQuery)),
-                                } : undefined}
-                            />
+                            <ExportMenu ledgerId={ledgerId} question={exportQuestion} table={exportTable} />
                         )}
                     >
                         {/* Beside an open panel it wraps in the room left of it, never under it. */}
@@ -202,7 +141,7 @@ export function NetWorthReportView() {
                             ledgerId={ledgerId}
                             spec={spec}
                             onChange={patch}
-                            accounts={accountsQuery.data}
+                            accounts={accounts}
                             amountCurrency={null}
                             severalCurrencies={false}
                             toggleRef={filterRef}
@@ -270,22 +209,11 @@ export function NetWorthReportView() {
                             ledgerId={ledgerId}
                             day={drilled}
                             accountIds={spec.accountIds}
-                            onClose={() => setDrillState(null)}
+                            onClose={closeDrill}
                         />
                     ) : null}
                 </div>
             </MainPane>
         </MainArea>
     );
-}
-
-/** Each missing rate once: a pair and a day. */
-function uniqueRates(all: readonly RateUnavailable[]): RateUnavailable[] {
-    const seen = new Set<string>();
-    return all.filter((m) => {
-        const key = `${m.fromCurrency}\u0000${m.toCurrency}\u0000${m.date}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-    });
 }

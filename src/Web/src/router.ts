@@ -7,40 +7,38 @@ import {
 import type { QueryClient } from '@tanstack/react-query';
 
 import { RootLayout, AuthedOutlet } from '@/App';
-import { LoginPage } from '@/routes/login/LoginPage';
-import { RecoveryLoginPage } from '@/routes/login/RecoveryLoginPage';
-import { SetupPage } from '@/routes/setup/SetupPage';
-import { InvitePage } from '@/routes/invite/InvitePage';
-import { AccountSecurityPage } from '@/routes/account/AccountSecurityPage';
-import { LandingPage } from '@/routes/landing/LandingPage';
-import { ImportLedgerPage } from '@/routes/imports/ImportLedgerPage';
-import { ConsentPage } from '@/routes/oauth/ConsentPage';
-import { HomePage } from '@/routes/ledgers/home/HomePage';
-import { AccountsManagementPage } from '@/routes/ledgers/accounts/AccountsManagementPage';
+import { LoginRouter } from '@/routes/login/LoginRouter';
+import { RecoveryLoginRouter } from '@/routes/login/RecoveryLoginRouter';
+import { SetupRouter } from '@/routes/setup/SetupRouter';
+import { InviteRouter } from '@/routes/invite/InviteRouter';
+import { AccountSecurityRouter } from '@/routes/account/AccountSecurityRouter';
+import { HubRouter } from '@/routes/landing/HubRouter';
+import { LaunchPage } from '@/routes/launch/LaunchPage';
+import { ImportRouter } from '@/routes/imports/ImportRouter';
+import { ConsentRouter } from '@/routes/oauth/ConsentRouter';
+import { HomeRouter } from '@/routes/ledgers/home/HomeRouter';
 import { RegisterRouter } from '@/routes/ledgers/register/RegisterRouter';
 import { arrivalStatusOf, type RegisterArrivalStatus } from '@/routes/ledgers/register/shell/registerStatus';
-import { SecuritiesCatalogPage } from '@/routes/ledgers/SecuritiesCatalogPage';
-import { StructureLayout } from '@/routes/ledgers/structure/StructureLayout';
-import { CategoriesTab } from '@/routes/ledgers/structure/CategoriesTab';
-import { TagsTab } from '@/routes/ledgers/structure/TagsTab';
-import { TaggedTransactionsPage } from '@/routes/ledgers/structure/TaggedTransactionsPage';
-import { BudgetPage } from './routes/ledgers/BudgetPage';
-import { ReportsPage } from './routes/ledgers/reports/ReportsPage';
-import { ReportView } from './routes/ledgers/reports/ReportView';
+import { SecuritiesRouter } from '@/routes/ledgers/security/SecuritiesRouter';
+import { StructureRouter } from '@/routes/ledgers/structure/StructureRouter';
+import { AccountsRouter } from '@/routes/ledgers/structure/AccountsRouter';
+import { CategoriesRouter } from '@/routes/ledgers/structure/CategoriesRouter';
+import { TagsRouter } from '@/routes/ledgers/structure/TagsRouter';
+import { TagPageRouter } from '@/routes/ledgers/structure/TagPageRouter';
+import { BudgetRouter } from '@/routes/ledgers/budget/BudgetRouter';
+import { ReportsRouter } from './routes/ledgers/reports/ReportsRouter';
+import { ReportViewRouter } from './routes/ledgers/reports/ReportViewRouter';
 import type { ReportSearch } from './routes/ledgers/reports/reportSpec';
 import { readAsOf } from './routes/ledgers/reports/asOf';
 import type { ReportKind, ReportTaxTreatment, ReportTransactionKind } from './types/report';
-import { SecurityDetailPage } from '@/routes/ledgers/SecurityDetailPage';
-import { SettingsPage } from '@/routes/ledgers/settings/SettingsPage';
-import { RemindersPage } from '@/routes/ledgers/reminders/RemindersPage';
+import { SecurityRouter } from '@/routes/ledgers/security/SecurityRouter';
+import { SettingsRouter } from '@/routes/ledgers/settings/SettingsRouter';
+import { RemindersRouter } from '@/routes/ledgers/reminders/RemindersRouter';
 import { validateRemindersSearch } from '@/routes/ledgers/reminders/remindersSearch';
 import { validateAccountsSearch } from '@/routes/ledgers/accounts/accountsSearch';
 import { coerceSettingsTab, type SettingsTab } from '@/routes/ledgers/settings/settingsTabs';
-import {
-    SystemSettingsPage,
-    coerceSystemTab,
-    type SystemTab,
-} from '@/routes/system/SystemSettingsPage';
+import { coerceSystemTab, type SystemTab } from '@/routes/system/SystemSettingsPage';
+import { SystemRouter } from '@/routes/system/SystemRouter';
 import { StyleGuidePage } from '@/routes/__styleguide/StyleGuidePage';
 import { benchmarkSymbol } from '@/routes/ledgers/reports/returnsModel';
 import { fetchCurrentUser } from '@/lib/api';
@@ -70,7 +68,7 @@ const rootRoute = createRootRouteWithContext<RouterContext>()({
 const loginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login',
-    component: LoginPage,
+    component: LoginRouter,
 });
 
 // /login/recovery — account-recovery fallback (ADR-0013). Public, like
@@ -79,7 +77,7 @@ const loginRoute = createRoute({
 const recoveryLoginRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/login/recovery',
-    component: RecoveryLoginPage,
+    component: RecoveryLoginRouter,
 });
 
 // /setup/$token — the first-run bootstrap ceremony. Public because
@@ -90,7 +88,7 @@ const recoveryLoginRoute = createRoute({
 const setupRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/setup/$token',
-    component: SetupPage,
+    component: SetupRouter,
 });
 
 // /invite/$token — accept an invite link (ADR-0083 slice B). Public, like /setup:
@@ -98,7 +96,7 @@ const setupRoute = createRoute({
 const inviteRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/invite/$token',
-    component: InvitePage,
+    component: InviteRouter,
 });
 
 // --- Protected routes --------------------------------------------------
@@ -126,7 +124,10 @@ const authedRoute = createRoute({
             if (isUnauthorized(error)) {
                 throw redirect({
                     to: '/login',
-                    search: { next: location.pathname },
+                    // The page the session lapsed on, search string included (a budget month, a
+                    // report's controls); the hash is not carried. A path with no search stays
+                    // the bare path. `LoginPage` validates it (safeNextPath) before following it.
+                    search: { next: location.pathname + location.searchStr },
                 });
             }
             throw error;
@@ -138,7 +139,17 @@ const authedRoute = createRoute({
 const landingRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/',
-    component: LandingPage,
+    component: HubRouter,
+});
+
+// /launch — where an installed Coffer opens (the manifest's start_url). Authed like every
+// other surface, so a launch while signed out goes through sign-in and comes back here
+// (the `next` the parent's redirect carries). It sends the reader on to the investment
+// register they last had open, or to the ledger list, replacing its own history entry.
+const launchRoute = createRoute({
+    getParentRoute: () => authedRoute,
+    path: '/launch',
+    component: LaunchPage,
 });
 
 // /imports/moneydance — create a new ledger from a Moneydance export
@@ -147,7 +158,7 @@ const landingRoute = createRoute({
 const importLedgerRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/imports/moneydance',
-    component: ImportLedgerPage,
+    component: ImportRouter,
 });
 
 // (No /welcome route, per ADR-0088: setup creates no ledger, the importer is
@@ -157,7 +168,7 @@ const importLedgerRoute = createRoute({
 const ledgerDetailRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId',
-    component: HomePage,
+    component: HomeRouter,
 });
 
 // Structure (ADR-0111) — the three lists that describe a ledger, one page with a
@@ -167,7 +178,7 @@ const ledgerDetailRoute = createRoute({
 const structureRoute = createRoute({
     getParentRoute: () => authedRoute,
     id: '_structure',
-    component: StructureLayout,
+    component: StructureRouter,
 });
 
 // /ledgers/$ledgerId/accounts — the Accounts tab: accounts management (ADR-0050),
@@ -177,7 +188,7 @@ const structureRoute = createRoute({
 const accountsManagementRoute = createRoute({
     getParentRoute: () => structureRoute,
     path: '/ledgers/$ledgerId/accounts',
-    component: AccountsManagementPage,
+    component: AccountsRouter,
     // `edit=<id>` opens that account's editor on arrival: the consistency check's
     // advisories link an opening balance, a loan's terms or a currency there.
     validateSearch: validateAccountsSearch,
@@ -200,7 +211,7 @@ const accountsManagementRoute = createRoute({
 const securitiesCatalogRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/securities',
-    component: SecuritiesCatalogPage,
+    component: SecuritiesRouter,
 });
 
 // /ledgers/$ledgerId/settings — per-ledger settings (ADR-0037
@@ -210,10 +221,12 @@ const securitiesCatalogRoute = createRoute({
 const settingsRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/settings',
-    component: SettingsPage,
+    component: SettingsRouter,
     // Active tab is URL state (ADR-0069 nav swap): tabs deep-link + survive
     // refresh, and the Overview's "View activity" link targets the Activity
-    // tab. Absent/invalid → General, carried as a clean URL with no ?tab.
+    // tab. Absent → no key (the desktop reads General; the phone reads the section
+    // index). An explicit tab is kept, General included, because on the phone it is
+    // a section's page and not the index; an unknown one is coerced to General.
     // `check` is an ARRIVAL instruction, not a view: it asks the General tab to run
     // the consistency check once on landing, so a notification saying "your
     // projections drifted" can hand the reader the check and its repair instead of
@@ -225,9 +238,11 @@ const settingsRoute = createRoute({
     validateSearch: (
         search: Record<string, unknown>,
     ): { tab?: SettingsTab; check?: true } => {
-        const tab = coerceSettingsTab(search.tab);
         const check = search.check === true || search.check === '1' ? true as const : undefined;
-        return { ...(tab === 'general' ? {} : { tab }), ...(check ? { check } : {}) };
+        return {
+            ...(search.tab === undefined ? {} : { tab: coerceSettingsTab(search.tab) }),
+            ...(check ? { check } : {}),
+        };
     },
 });
 
@@ -237,7 +252,7 @@ const settingsRoute = createRoute({
 const remindersRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/reminders',
-    component: RemindersPage,
+    component: RemindersRouter,
     validateSearch: validateRemindersSearch,
 });
 
@@ -248,7 +263,7 @@ const remindersRoute = createRoute({
 const categoriesRoute = createRoute({
     getParentRoute: () => structureRoute,
     path: '/ledgers/$ledgerId/categories',
-    component: CategoriesTab,
+    component: CategoriesRouter,
 });
 
 // /ledgers/$ledgerId/tags — the Tags tab (Tags v1). Manage the tag dictionary
@@ -256,7 +271,7 @@ const categoriesRoute = createRoute({
 const tagsRoute = createRoute({
     getParentRoute: () => structureRoute,
     path: '/ledgers/$ledgerId/tags',
-    component: TagsTab,
+    component: TagsRouter,
 });
 
 // /ledgers/$ledgerId/tags/$tagId — what one tag labels, across every account (ADR-0111 D6).
@@ -266,7 +281,7 @@ const tagsRoute = createRoute({
 const taggedTransactionsRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/tags/$tagId',
-    component: TaggedTransactionsPage,
+    component: TagPageRouter,
 });
 
 // /ledgers/$ledgerId/budget — spend this month against what is typical per
@@ -275,7 +290,7 @@ const taggedTransactionsRoute = createRoute({
 const budgetRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/budget',
-    component: BudgetPage,
+    component: BudgetRouter,
     // The month lives in the URL, not in component state. As state it would
     // make the page un-linkable and lose the month on every round trip:
     // open a category's register, press Back, and you land on the CURRENT
@@ -293,7 +308,7 @@ const budgetRoute = createRoute({
 const securityDetailRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/securities/$securityId',
-    component: SecurityDetailPage,
+    component: SecurityRouter,
     validateSearch: (search: Record<string, unknown>): { tab?: 'transactions' | 'prices' } =>
         search.tab === 'transactions' || search.tab === 'prices' ? { tab: search.tab } : {},
 });
@@ -351,19 +366,19 @@ const registerRoute = createRoute({
 const systemRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/system',
-    component: SystemSettingsPage,
+    component: SystemRouter,
     // Active tab is URL state, same contract as the per-ledger settings route
     // above (ADR-0069 / ADR-0090): tabs deep-link and survive refresh, and the
-    // sidebar's System section links straight to them. Absent/invalid → About,
-    // carried as a clean URL with no ?tab.
+    // sidebar's System section links straight to them. Absent → no key (the desktop
+    // reads About; the phone reads the section index). An explicit tab is kept, About
+    // included, because on the phone it is a section's page and not the index; an
+    // unknown one is coerced to About.
     //
     // Component state seeded ONLY from ?tab=backups (the Drive OAuth callback)
     // would make ?tab=mcp silently render About and leave the URL stale when
     // switching tabs.
-    validateSearch: (search: Record<string, unknown>): { tab?: SystemTab } => {
-        const tab = coerceSystemTab(search.tab);
-        return tab === 'about' ? {} : { tab };
-    },
+    validateSearch: (search: Record<string, unknown>): { tab?: SystemTab } =>
+        search.tab === undefined ? {} : { tab: coerceSystemTab(search.tab) },
 });
 
 // /account/security — per-user passkey + recovery-code management
@@ -372,7 +387,7 @@ const systemRoute = createRoute({
 const accountSecurityRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/account/security',
-    component: AccountSecurityPage,
+    component: AccountSecurityRouter,
     validateSearch: (search: Record<string, unknown>): { recovered?: boolean } =>
         search.recovered === true || search.recovered === 'true' ? { recovered: true } : {},
 });
@@ -383,7 +398,7 @@ const accountSecurityRoute = createRoute({
 const oauthConsentRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/oauth/consent',
-    component: ConsentPage,
+    component: ConsentRouter,
 });
 
 // /__styleguide — dev-only route that renders every token + primitive
@@ -408,7 +423,7 @@ const devRoutes = import.meta.env.DEV
 const reportsRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/reports',
-    component: ReportsPage,
+    component: ReportsRouter,
 });
 
 // /ledgers/$ledgerId/reports/view — one report. The whole spec is in the
@@ -419,7 +434,7 @@ const reportsRoute = createRoute({
 const reportViewRoute = createRoute({
     getParentRoute: () => authedRoute,
     path: '/ledgers/$ledgerId/reports/view',
-    component: ReportView,
+    component: ReportViewRouter,
     validateSearch: (search: Record<string, unknown>): ReportSearch => {
         // The report this one was opened from (a drill-down's "Open as Transactions
         // report"), read by the same rules, one level deep: its own `back` is not read.
@@ -435,7 +450,7 @@ const reportViewRoute = createRoute({
 
 /** Every report's marker; the aggregation has none. */
 const REPORT_KINDS: readonly ReportKind[] = [
-    'returns', 'transactions', 'net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'loan-schedule',
+    'returns', 'transactions', 'net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'holdings-performance', 'loan-schedule',
 ];
 
 /** Capital gains' tax treatments, as its filter names them. */
@@ -553,6 +568,8 @@ function readReportSearch(search: Record<string, unknown>): Omit<ReportSearch, '
         // A symbol's shape only, as the server checks it (ADR-0114 D1): one the
         // ledger no longer holds still reads, and its footnote says so.
         benchmark: benchmarkSymbol(str('benchmark')),
+        // Holdings performance: only `false` is a choice; shown is the absence of the key.
+        showInactive: bool('showInactive') === false ? false : undefined,
         // The table/chart choice (and the bar shape) ride in the URL too;
         // the Returns view opens as a chart and needs the choice to survive.
         view: oneOf('view', ['table', 'chart'] as const),
@@ -569,6 +586,7 @@ const routeTree = rootRoute.addChildren([
     inviteRoute,
     authedRoute.addChildren([
         landingRoute,
+        launchRoute,
         importLedgerRoute,
         ledgerDetailRoute,
         structureRoute.addChildren([accountsManagementRoute, categoriesRoute, tagsRoute]),

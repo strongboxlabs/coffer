@@ -316,10 +316,124 @@ describe('saving an edit', () => {
 describe('approving a row', () => {
     const pending = row({ origin: 'simplefin', needsReview: true });
 
-    async function accept() {
+    async function openMenu() {
         fireEvent.contextMenu((await screen.findByText('Contribution')).closest('[role="row"]')!);
-        await userEvent.click(await screen.findByRole('menuitem', { name: /^Accept$/ }));
+        return screen.findByRole('menuitem', { name: /^Accept$/ });
     }
+
+    // The menu offers Accept once the row's legs are read and the editor would accept it.
+    async function accept() {
+        const item = await openMenu();
+        await waitFor(() => expect(item).toBeEnabled());
+        await userEvent.click(item);
+    }
+
+    it('is disabled, with the editor\'s reason, for a row whose editor would not accept it', async () => {
+        const unclassified = row({
+            origin: 'simplefin', needsReview: true, investmentAction: null, derivedAction: null,
+            postingRole: null, transferAccountId: null, transferAccountName: null, transferAccountType: null,
+        });
+        serve(stub, [txn(unclassified)]);
+        stub.on('GET', /\/transactions\/hdr-1\/legs$/, [unclassified, { ...unclassified, id: 'leg-unc', accountId: CHECKING_ID }]);
+        renderPage();
+
+        const item = await openMenu();
+
+        await waitFor(() => expect(item).toHaveAttribute('title', 'Pick an action.'));
+        expect(item).toBeDisabled();
+        await userEvent.click(item);
+        expect(stub.callsTo('POST', /\/approve$/)).toHaveLength(0);
+        expect(patches()).toHaveLength(0);
+    });
+
+    // A feed row that carries only the classifier's hint: its Accept is the editor's save.
+    const hintFeed = {
+        origin: 'simplefin', needsReview: true, investmentAction: null, derivedAction: null,
+        postingRole: null, transferAccountId: null, transferAccountName: null, transferAccountType: null,
+        ingestActionHint: 'buy', ingestSecurityId: '00000000-0000-0000-0000-000000000999',
+        ingestShares: 10, ingestUnitPrice: 100, ingestAmount: -1000, amount: -1000,
+    } satisfies Partial<InvestmentRow>;
+    const hintLegs = () => [
+        row(hintFeed), row({ ...hintFeed, id: 'leg-unc', accountId: CHECKING_ID, amount: 1000 }),
+    ];
+
+    it('says why when the server refuses a hint row accepted from the menu', async () => {
+        serve(stub, [txn(row(hintFeed))]);
+        stub.on('GET', /\/transactions\/hdr-1\/legs$/, hintLegs());
+        stub.on('PATCH', /\/investment-transactions\/hdr-1$/,
+            problem(422, 'Shares may have at most 3 decimal places.', 'share-places-exceeded'));
+        renderPage();
+
+        await accept();
+
+        const dialog = await screen.findByRole('dialog', { name: /couldn't accept this transaction/i });
+        expect(dialog).toHaveTextContent('Shares may have at most 3 decimal places.');
+        expect(patches()).toHaveLength(1);
+    });
+
+    it('names a conflict as a save, and Keep mine saves at the current version', async () => {
+        serve(stub, [txn(row(hintFeed))]);
+        stub.on('GET', /\/transactions\/hdr-1\/legs$/, hintLegs());
+        let sent = 0;
+        stub.on('PATCH', /\/investment-transactions\/hdr-1$/, () => {
+            sent += 1;
+            return sent === 1
+                ? conflictOf([txn(row({ ...hintFeed, payee: 'Changed Elsewhere', version: 9 }))])
+                : { entries: [txn(row({ investmentAction: 'buy', derivedAction: 'buy', needsReview: false, version: 10 }))] };
+        });
+        renderPage();
+
+        await accept();
+        const dialog = await conflictDialog();
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Keep mine' }));
+
+        await waitFor(() => expect(patches()).toHaveLength(2));
+        expect(patches().map((c) => (c.body as { version: number }).version)).toEqual([7, 9]);
+        expect(stub.callsTo('POST', /\/approve$/)).toHaveLength(0);
+    });
+
+    it('does not offer Accept on legs it is still re-reading: cached legs may predate a write', async () => {
+        serve(stub, [txn(row(hintFeed))]);
+        let reads = 0;
+        let release: () => void = () => undefined;
+        stub.on('GET', /\/transactions\/hdr-1\/legs$/, () => {
+            reads += 1;
+            return reads === 1
+                ? hintLegs()
+                : new Promise((resolve) => { release = () => resolve(hintLegs()); });
+        });
+        renderPage();
+
+        const first = await openMenu();
+        await waitFor(() => expect(first).toBeEnabled());
+        await userEvent.keyboard('{Escape}');
+        await waitFor(() => expect(screen.queryByRole('menuitem', { name: /^Accept$/ })).not.toBeInTheDocument());
+
+        // Opened again: the first read is cached, the second is in flight.
+        const second = await openMenu();
+        await waitFor(() => expect(reads).toBe(2));
+        expect(second).toBeDisabled();
+        expect(second).toHaveAttribute('title', expect.stringMatching(/checking/i));
+
+        release();
+        await waitFor(() => expect(second).toBeEnabled());
+    });
+
+    it('accepts a feed row that is only the classifier\'s hint through the editor\'s save', async () => {
+        const feed = hintFeed;
+        serve(stub, [txn(row(feed))]);
+        stub.on('GET', /\/transactions\/hdr-1\/legs$/, hintLegs());
+        stub.on('PATCH', /\/investment-transactions\/hdr-1$/, () => ({
+            entries: [txn(row({ investmentAction: 'buy', derivedAction: 'buy', needsReview: false, version: 8 }))],
+        }));
+        renderPage();
+
+        await accept();
+
+        await waitFor(() => expect(patches()).toHaveLength(1));
+        expect(patches()[0]!.body).toMatchObject({ action: 'buy', shares: 10, amount: 1000, approve: true, version: 7 });
+        expect(stub.callsTo('POST', /\/approve$/)).toHaveLength(0);
+    });
 
     it('names the version as If-Match, and Keep mine approves at the current one', async () => {
         serve(stub, [txn(pending)]);
@@ -334,7 +448,7 @@ describe('approving a row', () => {
 
         await accept();
         const dialog = await conflictDialog();
-        expect(dialog).toHaveTextContent(/about to approve it/i);
+        expect(dialog).toHaveTextContent(/about to accept it/i);
         await userEvent.click(within(dialog).getByRole('button', { name: 'Keep mine' }));
 
         await waitFor(() => expect(stub.callsTo('POST', /\/approve$/)).toHaveLength(2));
@@ -381,13 +495,79 @@ describe('deleting a row', () => {
     });
 });
 
-describe('a bulk approve', () => {
+describe('a bulk Accept', () => {
     const pending = row({ origin: 'simplefin', needsReview: true });
 
     async function selectAndApprove() {
         await userEvent.click(await screen.findByRole('checkbox', { name: 'Select transaction leg-1' }));
-        await userEvent.click(await screen.findByRole('button', { name: /^Approve$/ }));
+        await userEvent.click(await screen.findByRole('button', { name: /^Accept$/ }));
     }
+
+    // A feed row as the sync lands it: the brokerage's cash leg and an Uncategorized one, the
+    // investment detail only in the ingest carriers.
+    const feedLegs = (carriers: Partial<InvestmentRow>) => {
+        const feed = {
+            origin: 'simplefin', providerKey: 'simplefin', needsReview: true, investmentAction: null,
+            derivedAction: null, postingRole: null, transferAccountId: null, transferAccountName: null,
+            transferAccountType: null, counterpartyAccountId: null, counterpartyAccountName: null,
+            counterpartyAccountType: null, amount: -1858.33, headerTotalPostings: 2, ...carriers,
+        } satisfies Partial<InvestmentRow>;
+        return [row(feed), row({ ...feed, id: 'leg-unc', accountId: CHECKING_ID, amount: 1858.33, legIndex: 1 })];
+    };
+
+    it('leaves a row whose editor would not accept it in the queue and says why', async () => {
+        const unclassified = row({
+            origin: 'simplefin', needsReview: true, investmentAction: null, derivedAction: null,
+            postingRole: null, transferAccountId: null, transferAccountName: null, transferAccountType: null,
+        });
+        serve(stub, [txn(unclassified)]);
+        stub.on('GET', /\/transactions\/hdr-1\/legs$/, feedLegs({}));
+        stub.on('POST', /\/bulk-approve$/, { approved: 0 });
+        renderPage();
+
+        await selectAndApprove();
+
+        const notice = await screen.findByRole('dialog', { name: /^Accept$/ });
+        expect(notice).toHaveTextContent('0 accepted.');
+        expect(notice).toHaveTextContent('Contribution (Pick an action.)');
+        // Nothing was written: the row is not named to the server at all.
+        expect(stub.callsTo('POST', /\/bulk-approve$/)).toHaveLength(0);
+        expect(patches()).toHaveLength(0);
+    });
+
+    it('accepts a feed row that is only the classifier\'s hint through the editor\'s save', async () => {
+        const hinted = row({
+            origin: 'simplefin', needsReview: true, investmentAction: null, derivedAction: null,
+            postingRole: null, transferAccountId: null, transferAccountName: null, transferAccountType: null,
+        });
+        serve(stub, [txn(hinted)]);
+        stub.on('GET', /\/transactions\/hdr-1\/legs$/, feedLegs({
+            ingestActionHint: 'buy', ingestSecurityId: '00000000-0000-0000-0000-000000000999',
+            ingestShares: 37.51234567, ingestUnitPrice: 49.5412, ingestAmount: -1858.33,
+        }));
+        stub.on('PATCH', /\/investment-transactions\/hdr-1$/, () => ({
+            entries: [txn(row({ investmentAction: 'buy', derivedAction: 'buy', needsReview: false, version: 8 }))],
+        }));
+        stub.on('POST', /\/bulk-approve$/, { approved: 0 });
+        renderPage();
+
+        await screen.findByText('Contribution');
+        const loads = () => stub.callsTo('GET', /\/transactions$/).length;
+        const before = loads();
+        await selectAndApprove();
+
+        await waitFor(() => expect(patches()).toHaveLength(1));
+        // The editor's own Accept: the action is written, the flag rides along, at the window's version.
+        expect(patches()[0]!.body).toMatchObject({
+            action: 'buy', securityId: '00000000-0000-0000-0000-000000000999',
+            shares: 37.51234567, amount: 1858.33, approve: true, version: 7,
+        });
+        // Settled: the run has finished and the register reloaded its window, so what it did not
+        // send is not still on its way.
+        await waitFor(() => expect(loads()).toBeGreaterThan(before));
+        expect(stub.callsTo('POST', /\/bulk-approve$/)).toHaveLength(0);
+        expect(screen.queryByRole('dialog', { name: /^Accept$/ })).not.toBeInTheDocument();
+    });
 
     it('names each selected header\'s version', async () => {
         serve(stub, [txn(pending)]);

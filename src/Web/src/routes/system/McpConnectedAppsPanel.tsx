@@ -1,25 +1,12 @@
-import { useId, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useId, useRef, useState } from 'react';
 
-import {
-    fetchMcpClients,
-    fetchMcpConnections,
-    fetchMcpSetting,
-    pruneMcpClients,
-    renameMcpConnection,
-    revokeMcpClient,
-    revokeMcpConnection,
-    type McpClient,
-    type McpConnection,
-} from '@/lib/api';
+import type { McpConnection } from '@/lib/api';
 import { errorMessage } from '@/lib/errorMessage';
 import { lastUsedText } from '@/lib/mcpConnection';
 import {
     appIdentity,
     appIdentityText,
     expiresWithinDays,
-    groupConnectedApps,
     inDays,
     signInCount,
     type AppGroup,
@@ -31,15 +18,8 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 
-const CONNECTIONS_KEY = ['admin-mcp-connections'] as const;
-const CLIENTS_KEY = ['admin-mcp-clients'] as const;
-// Shared with McpSettingsPanel: whether AI writes are on decides when a row says read-only.
-const MCP_SETTING_KEY = ['admin-mcp-setting'] as const;
-
-/** Row identity: a token id and an authorization id are different id spaces. */
-const rowKey = (c: Pick<McpConnection, 'kind' | 'id'>) => `${c.kind}:${c.id}`;
-
-const shortDate = (iso: string) => new Date(iso).toLocaleDateString();
+import { DisconnectBody, RemoveBody } from './McpConfirmBodies';
+import { connectionKey as rowKey, shortDate, useMcpConnectedApps } from './useMcpConnectedApps';
 
 /**
  * Admin — every app that can reach the MCP server, with the live sign-ins made through it,
@@ -51,16 +31,6 @@ const shortDate = (iso: string) => new Date(iso).toLocaleDateString();
  * than an error.
  */
 export function McpConnectedAppsPanel() {
-    const queryClient = useQueryClient();
-    const connectionsQuery = useQuery({ queryKey: CONNECTIONS_KEY, queryFn: fetchMcpConnections, retry: false });
-    const clientsQuery = useQuery({ queryKey: CLIENTS_KEY, queryFn: fetchMcpClients, retry: false });
-    const settingQuery = useQuery({ queryKey: MCP_SETTING_KEY, queryFn: fetchMcpSetting, retry: false });
-
-    const invalidate = async () => {
-        await queryClient.invalidateQueries({ queryKey: CONNECTIONS_KEY });
-        await queryClient.invalidateQueries({ queryKey: CLIENTS_KEY });
-    };
-
     const [editing, setEditing] = useState<string | null>(null);
     const [revokeTarget, setRevokeTarget] = useState<McpConnection | null>(null);
     const [disconnectTarget, setDisconnectTarget] = useState<AppGroup | null>(null);
@@ -69,42 +39,9 @@ export function McpConnectedAppsPanel() {
     // the row's Rename, drawn in its place (ADR-0023 §L).
     const renameFocus = useRenameFocus<string>();
 
-    const rename = useMutation({
-        mutationFn: (v: { c: McpConnection; name: string }) =>
-            renameMcpConnection(v.c.kind, v.c.id, v.name),
-        onSuccess: async () => {
-            setEditing(null);
-            await queryClient.invalidateQueries({ queryKey: CONNECTIONS_KEY });
-        },
-    });
-    const revoke = useMutation({
-        mutationFn: (c: McpConnection) => revokeMcpConnection(c.kind, c.id),
-        onSuccess: async () => {
-            setRevokeTarget(null);
-            await invalidate();
-        },
-    });
-    const disconnect = useMutation({
-        mutationFn: (clientId: string) => revokeMcpClient(clientId),
-        onSuccess: invalidate,
-    });
-    const remove = useMutation({ mutationFn: () => pruneMcpClients(), onSuccess: invalidate });
-
-    // Expiry is measured from when the lists were read, which is what the rows describe; a
-    // refetch moves it on.
-    const readAt = Math.max(connectionsQuery.dataUpdatedAt, clientsQuery.dataUpdatedAt);
-    const grouped = useMemo(
-        () =>
-            connectionsQuery.data && clientsQuery.data
-                ? groupConnectedApps(clientsQuery.data, connectionsQuery.data, readAt)
-                : null,
-        [connectionsQuery.data, clientsQuery.data, readAt],
-    );
-    // Read-only is worth saying only where it differs from the deployment's setting: with AI
-    // writes on, a connection without the write scope is the exception; with them off, every
-    // connection is read-only and saying so on each row says nothing.
-    const writesOn = settingQuery.data?.writesActive === true;
-    const unused = grouped?.apps.filter((a) => a.status.kind === 'no-live-sign-in') ?? [];
+    const {
+        grouped, readAt, writesOn, unused, isPending, isError, isEmpty, rename, revoke, disconnect, remove,
+    } = useMcpConnectedApps({ onRenamed: () => setEditing(null), onRevoked: () => setRevokeTarget(null) });
 
     // A revoked sign-in or token takes its row's Revoke with it; a disconnected app takes its
     // Disconnect. Focus goes to the same control on the next row, else the previous, else the
@@ -116,11 +53,6 @@ export function McpConnectedAppsPanel() {
         : [];
     const revokeControl = useRowRemovalFocus(rowKeys, listRef);
     const disconnectControl = useRowRemovalFocus(grouped?.apps.map((a) => a.client.clientId) ?? [], listRef);
-
-    const isPending = connectionsQuery.isPending || clientsQuery.isPending;
-    const isError = connectionsQuery.isError || clientsQuery.isError;
-    const isEmpty = grouped !== null
-        && grouped.apps.length === 0 && grouped.orphans.length === 0 && grouped.tokens.length === 0;
 
     const renderConnection = (c: McpConnection) => {
         const key = rowKey(c);
@@ -397,47 +329,5 @@ export function McpConnectedAppsPanel() {
                 onCancel={() => setRemoveOpen(false)}
             />
         </section>
-    );
-}
-
-function DisconnectBody({ app }: { app: AppGroup }) {
-    const people = [...new Set(app.signIns.map((s) => s.user))];
-    return (
-        <div className="space-y-2">
-            <p>
-                {app.signIns.length === 0
-                    ? 'Nobody holds a live sign-in through this app.'
-                    : `Ends ${signInCount(app.signIns.length)} through this app, for everyone who holds one: ${people.join(', ')}.`}
-            </p>
-            <p>
-                Its access tokens stop working immediately, and the app has to register again before
-                anyone can connect through it.
-            </p>
-        </div>
-    );
-}
-
-function RemoveBody({ apps }: { apps: McpClient[] }) {
-    return (
-        <div className="space-y-2">
-            <p>
-                Removes every app nobody holds a live sign-in through: nobody signed in, or every
-                sign-in was revoked or ran out. An app that connects again registers again.
-            </p>
-            <ul className="list-disc space-y-0.5 pl-5">
-                {apps.map((c) => {
-                    const identity = appIdentity(c.redirectUris);
-                    return (
-                        <li key={c.clientId}>
-                            {c.displayName}
-                            <span className="text-text-muted">
-                                {identity.host ? ` · ${identity.host}` : ''}
-                                {c.registeredAt ? ` · registered ${shortDate(c.registeredAt)}` : ''}
-                            </span>
-                        </li>
-                    );
-                })}
-            </ul>
-        </div>
     );
 }

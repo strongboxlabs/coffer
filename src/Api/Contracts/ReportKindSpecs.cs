@@ -82,6 +82,22 @@ public sealed record GainsSpec(ReportSpec Window, ReportGrouping Grouping, Repor
 public sealed record IncomeSpec(ReportSpec Window, ReportGrouping Grouping, ReportTimeBucket Bucket,
     IReadOnlyList<Guid>? AccountIds, IReadOnlyList<Guid>? SecurityIds);
 
+/// <summary>The Holdings performance report's question: the Returns report's window and
+/// interval, the accounts and securities it is filtered to, and the benchmark it is compared
+/// with. Which holdings a chart draws is not part of it: the report always returns every
+/// holding's line.</summary>
+/// <param name="Window">The range, as the Returns report reads one (since inception unless the
+/// keys name a window), its <see cref="ReportSpec.TimeBucket"/> the interval.</param>
+/// <param name="Interval">Month, Quarter or Year: the period ends the series is read at.</param>
+/// <param name="Benchmark">A benchmark symbol as named, not yet checked against the ledger's
+/// symbols or the symbol shape; null when none.</param>
+/// <param name="ShowInactive">False when the spec hides securities whose <c>IsActive</c> flag is
+/// false (the <c>showInactive</c> key, ADR-0127); true, the default, when the key is absent or
+/// true. The default is computed, never stored.</param>
+public sealed record HoldingsPerformanceSpec(ReportSpec Window, ReportTimeBucket Interval,
+    IReadOnlyList<Guid>? AccountIds, IReadOnlyList<Guid>? SecurityIds, string? Benchmark,
+    bool ShowInactive = true);
+
 /// <summary>The Loan schedule report's question.</summary>
 /// <param name="LoanAccountId">The loan; null for the ledger's first loan account by name.</param>
 public sealed record LoanScheduleSpec(Guid LedgerId, Guid? LoanAccountId);

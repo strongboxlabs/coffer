@@ -187,6 +187,7 @@ const KIND_TITLES: Readonly<Record<Exclude<ReportKind, 'transactions'>, string>>
     gains: 'Capital gains',
     'investment-income': 'Investment income',
     returns: 'Returns',
+    'holdings-performance': 'Holdings performance',
     'loan-schedule': 'Loan schedule',
 };
 
@@ -286,6 +287,14 @@ function describeKindSpec(spec: ReportSpec & { kind: Exclude<ReportKind, 'transa
             if (spec.benchmark && !gainChart) parts.push(`vs ${spec.benchmark}`);
             break;
         }
+        case 'holdings-performance':
+            // Always its benchmark, as the server's describer says it: the report draws it
+            // in the chart and the table whatever else is on screen.
+            parts.push(accounts(), securities(), period(), rangeInSentence(spec));
+            if (spec.benchmark) parts.push(`vs ${spec.benchmark}`);
+            // Words only when the box is unticked, as the server's describer says it.
+            if (spec.showInactive === false) parts.push('inactive securities hidden');
+            break;
         case 'loan-schedule':
             // The loan named once its name is read; none named is the ledger's first loan.
             if (spec.loanAccountId !== undefined && look.account !== undefined) {

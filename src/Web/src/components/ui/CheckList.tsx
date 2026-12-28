@@ -3,9 +3,12 @@ import {
     type FocusEvent, type KeyboardEvent, type ReactNode, type Ref, type UIEvent,
 } from 'react';
 
+import { cn } from '@/lib/cn';
+
 import { Checkbox } from './Checkbox';
 import {
-    clearShown, flattenRows, matchOptions, scrollToShow, selectShown, toggleId, visibleWindow,
+    CHECKLIST_EMPTY_TEXT, checkListSearchPlaceholder, clearShown, flattenRows, matchOptions,
+    scrollToShow, selectShown, shownCountLabel, toggleId, visibleWindow,
     type CheckListOption,
 } from './checkListModel';
 
@@ -58,18 +61,26 @@ const VIEW_FALLBACK_PX = 256;
 /** Rows rendered beyond each edge of the view. */
 const OVERSCAN = 4;
 
-/** A text button of the popover: "Select all", "Clear". */
-export function LinkButton({ children, ...props }: {
+/** The shown-count line beside the list's buttons ("12 shown"). */
+export const SHOWN_COUNT_CLASS = 'text-[0.6875rem] text-text-muted';
+
+/** A text button of the popover: "Select all", "Clear". `touch` is the phone's size: a 44px target
+ *  and 13px text, the weight and colour unchanged. */
+export function LinkButton({ children, touch = false, ...props }: {
     children: ReactNode;
     onClick: () => void;
     disabled?: boolean;
     title?: string;
+    touch?: boolean;
 }) {
     return (
         <button
             type="button"
             {...props}
-            className="rounded text-xs text-accent underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline"
+            className={cn(
+                'rounded text-xs text-accent underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline',
+                touch && 'min-h-control-44px px-2 text-[0.8125rem]',
+            )}
         >
             {children}
         </button>
@@ -77,7 +88,7 @@ export function LinkButton({ children, ...props }: {
 }
 
 export function CheckList({
-    label, options, selected, onChange, extra, emptyText = 'No matches', inputRef,
+    label, options, selected, onChange, extra, emptyText = CHECKLIST_EMPTY_TEXT, inputRef,
 }: CheckListProps) {
     const baseId = useId();
     const [query, setQuery] = useState('');
@@ -200,7 +211,7 @@ export function CheckList({
 
     const listId = `${baseId}-list`;
     const noun = label.toLowerCase();
-    const inView = `${shown.length.toLocaleString('en-US')} shown`;
+    const inView = shownCountLabel(shown.length);
 
     return (
         <div
@@ -223,7 +234,7 @@ export function CheckList({
                 }}
                 onClick={() => setOpen(true)}
                 onKeyDown={onSearchKeyDown}
-                placeholder={`Search ${noun}…`}
+                placeholder={checkListSearchPlaceholder(label)}
                 aria-label={`Search ${noun}`}
                 aria-controls={open ? listId : undefined}
                 className="h-control-28px w-full rounded border border-border bg-surface px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -246,7 +257,7 @@ export function CheckList({
                         >
                             Clear
                         </LinkButton>
-                        <span role="status" className="ml-auto text-[0.6875rem] text-text-muted">{inView}</span>
+                        <span role="status" className={cn('ml-auto', SHOWN_COUNT_CLASS)}>{inView}</span>
                     </div>
                     <div
                         ref={scrollerRef}

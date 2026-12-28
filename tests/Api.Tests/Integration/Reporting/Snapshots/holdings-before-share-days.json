@@ -1,0 +1,186 @@
+{
+  "Rows": {
+    "BONDGROW": {
+      "StartValue": 0,
+      "EndValue": 12000.0000,
+      "NetBought": 12000.0000,
+      "Income": 15.0000,
+      "Gain": 15.0000,
+      "Cumulative": 0.001288431265783041,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 174
+    },
+    "EQMINOR": {
+      "StartValue": 0,
+      "EndValue": 9900.0000,
+      "NetBought": 9900.0000,
+      "Income": 99.0000,
+      "Gain": 99.0000,
+      "Cumulative": 0.010000000000000009,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 174
+    },
+    "MMSTEADY": {
+      "StartValue": 0,
+      "EndValue": 1000.0000,
+      "NetBought": 1000.0000,
+      "Income": 12.0000,
+      "Gain": 12.0000,
+      "Cumulative": 0.012048064000000025,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 174
+    },
+    "MMXFER": {
+      "StartValue": 0,
+      "EndValue": 1000.0000,
+      "NetBought": 1000.0000,
+      "Income": 6.0000,
+      "Gain": 6.0000,
+      "Cumulative": 0.006000000000000005,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 174
+    },
+    "EQSTEADY": {
+      "StartValue": 0,
+      "EndValue": 300.0000,
+      "NetBought": 300.0000,
+      "Income": 0,
+      "Gain": 0.0000,
+      "Cumulative": 0,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 174
+    },
+    "MMPOOL": {
+      "StartValue": 0,
+      "EndValue": 100.0000,
+      "NetBought": 100.0000,
+      "Income": 9.8000,
+      "Gain": 9.8000,
+      "Cumulative": 0.008106630809190829,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 174
+    },
+    "MMSELLDOWN": {
+      "StartValue": 0,
+      "EndValue": 15.0000,
+      "NetBought": 15.0000,
+      "Income": 10.0100,
+      "Gain": 10.0100,
+      "Cumulative": 0.6677777777777778,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 172
+    },
+    "EQSOLD": {
+      "StartValue": 0,
+      "EndValue": null,
+      "NetBought": 0.0000,
+      "Income": 2.0000,
+      "Gain": 2.0000,
+      "Cumulative": 0.0020000000000000018,
+      "Annualized": null,
+      "Reason": "under_a_year_covered",
+      "CoveredDays": 46
+    }
+  },
+  "Combined": {
+    "StartValue": 0,
+    "EndValue": 24315.0000,
+    "NetBought": 24315.0000,
+    "Income": 153.8100,
+    "Gain": 153.8100,
+    "Cumulative": 0.0060035132237654665,
+    "Annualized": null,
+    "Reason": "under_a_year_covered",
+    "CoveredDays": 174
+  },
+  "Lines": {
+    "BONDGROW": [
+      0,
+      0.00045454545454548523,
+      0.0008714015151516374,
+      0.001288431265783041,
+      0.001288431265783041,
+      0.001288431265783041,
+      0.001288431265783041
+    ],
+    "EQMINOR": [
+      0,
+      0,
+      0.010000000000000009,
+      0.010000000000000009,
+      0.010000000000000009,
+      0.010000000000000009,
+      0.010000000000000009
+    ],
+    "MMSTEADY": [
+      0,
+      0.0040000000000000036,
+      0.008016000000000023,
+      0.012048064000000025,
+      0.012048064000000025,
+      0.012048064000000025,
+      0.012048064000000025
+    ],
+    "MMXFER": [
+      0,
+      0.006000000000000005,
+      0.006000000000000005,
+      0.006000000000000005,
+      0.006000000000000005,
+      0.006000000000000005,
+      0.006000000000000005
+    ],
+    "EQSTEADY": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "MMPOOL": [
+      0,
+      0.004090269730269824,
+      0.008106630809190829,
+      0.008106630809190829,
+      0.008106630809190829,
+      0.008106630809190829,
+      0.008106630809190829
+    ],
+    "MMSELLDOWN": [
+      0,
+      0.6666666666666667,
+      0.6677777777777778,
+      0.6677777777777778,
+      0.6677777777777778,
+      0.6677777777777778,
+      0.6677777777777778
+    ],
+    "EQSOLD": [
+      0,
+      0,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "CombinedLine": [
+    0,
+    0.0010836032523873218,
+    0.005631286960855908,
+    0.0060035132237654665,
+    0.0060035132237654665,
+    0.0060035132237654665,
+    0.0060035132237654665
+  ]
+}

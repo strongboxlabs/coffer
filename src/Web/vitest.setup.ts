@@ -127,12 +127,22 @@ if (typeof Element.prototype.scrollIntoView !== 'function') {
 // the `ref.scrollIntoView` is also stubbed so keyboard-nav code paths
 // don't throw. This matches the BankRegisterPage / InvestmentRegisterPage
 // rendering closely enough that DOM-level assertions reflect reality.
+// `TableVirtuoso` is stood in the same way: a table with the fixed header in its `<thead>` and every
+// data item as a row in one `<tbody>`, through the caller's own `Table` and `TableRow` components
+// (the row gets the item, as the library gives it).
 vi.mock('react-virtuoso', () => {
     type ItemContent<T> = (index: number, item: T) => React.ReactNode;
     type VirtuosoProps<T> = {
         data?: readonly T[];
         itemContent?: ItemContent<T>;
         computeItemKey?: (index: number, item: T) => string | number;
+    };
+    type TableVirtuosoProps<T> = VirtuosoProps<T> & {
+        fixedHeaderContent?: () => React.ReactNode;
+        components?: {
+            Table?: React.ComponentType<Record<string, unknown>>;
+            TableRow?: React.ComponentType<Record<string, unknown>>;
+        };
     };
     const Virtuoso = forwardRef<unknown, VirtuosoProps<unknown>>((props, ref) => {
         useImperativeHandle(ref, () => ({
@@ -156,5 +166,31 @@ vi.mock('react-virtuoso', () => {
             ),
         );
     });
-    return { Virtuoso };
+    const TableVirtuoso = forwardRef<unknown, TableVirtuosoProps<unknown>>((props, ref) => {
+        useImperativeHandle(ref, () => ({
+            scrollIntoView: () => {},
+            scrollToIndex: () => {},
+            getState: () => null,
+        }));
+        const { data = [], itemContent, computeItemKey, fixedHeaderContent, components } = props;
+        const Table: React.ElementType = components?.Table ?? 'table';
+        const Row: React.ElementType | undefined = components?.TableRow;
+        return createElement(
+            Table,
+            { 'data-testid': 'table-virtuoso-mock' },
+            createElement('thead', null, fixedHeaderContent ? fixedHeaderContent() : null),
+            createElement(
+                'tbody',
+                null,
+                data.map((item, index) => {
+                    const key = computeItemKey ? computeItemKey(index, item) : index;
+                    const cells = itemContent ? itemContent(index, item) : null;
+                    return Row
+                        ? createElement(Row, { key, 'data-index': index, item }, cells)
+                        : createElement('tr', { key, 'data-index': index }, cells);
+                }),
+            ),
+        );
+    });
+    return { Virtuoso, TableVirtuoso };
 });

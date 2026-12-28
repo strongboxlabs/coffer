@@ -8,6 +8,7 @@ import {
 } from '@/components/ui/popoverDismissal';
 import type { IndexBucketDto } from '@/lib/types/register';
 
+import { resolveJumpTarget } from './bucketSeek';
 import { registerFocusHome } from './shell/useRegisterFocusHome';
 import { POPUP } from './shell/useRegisterKeyboardNav';
 
@@ -339,19 +340,14 @@ export function RegisterDateJumpPopover({
 
     function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
         e.preventDefault();
-        if (!value) {
-            setError('Pick a date.');
+        // value is YYYY-MM-DD from <input type="date">. Only year+month
+        // count; the day is dropped (resolveJumpTarget).
+        const jump = resolveJumpTarget(value, buckets);
+        if (!jump.ok) {
+            setError(jump.message);
             return;
         }
-        // value is YYYY-MM-DD from <input type="date">. We only care
-        // about year+month; the day is dropped.
-        const yearMonth = value.slice(0, 7);
-        const target = findNearestBucket(buckets, yearMonth);
-        if (!target) {
-            setError('No transactions near that date.');
-            return;
-        }
-        onSeek(target.sampleHeaderId);
+        onSeek(jump.bucket.sampleHeaderId);
         setIsOpen(false);
     }
 
@@ -521,44 +517,4 @@ function lastStop(popover: HTMLElement): HTMLElement | null {
 /** Focus `target`, or `fallback` when there is no target. */
 function focusOr(target: HTMLElement | null, fallback: HTMLElement | null): void {
     (target ?? fallback)?.focus();
-}
-
-/**
- * Find the bucket closest to the target `yearMonth` (yyyy-MM string).
- * Exact match wins; otherwise picks the nearest by month delta. Returns
- * null only when the bucket list is empty.
- */
-function findNearestBucket(
-    buckets: IndexBucketDto[],
-    targetYearMonth: string,
-): IndexBucketDto | null {
-    if (buckets.length === 0) return null;
-    const exact = buckets.find((b) => b.yearMonth === targetYearMonth);
-    if (exact) return exact;
-
-    const targetMonths = yearMonthToAbsoluteMonths(targetYearMonth);
-    if (targetMonths == null) return buckets[0]!;
-
-    let best = buckets[0]!;
-    let bestDelta = Math.abs(
-        yearMonthToAbsoluteMonths(best.yearMonth)! - targetMonths,
-    );
-    for (let i = 1; i < buckets.length; i++) {
-        const m = yearMonthToAbsoluteMonths(buckets[i].yearMonth);
-        if (m == null) continue;
-        const delta = Math.abs(m - targetMonths);
-        if (delta < bestDelta) {
-            bestDelta = delta;
-            best = buckets[i]!;
-        }
-    }
-    return best;
-}
-
-function yearMonthToAbsoluteMonths(yearMonth: string): number | null {
-    const [y, m] = yearMonth.split('-');
-    const year = Number.parseInt(y, 10);
-    const month = Number.parseInt(m, 10);
-    if (!Number.isFinite(year) || !Number.isFinite(month)) return null;
-    return year * 12 + (month - 1);
 }

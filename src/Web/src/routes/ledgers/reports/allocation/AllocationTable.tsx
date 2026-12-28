@@ -7,6 +7,8 @@ import type { AllocationResult, AllocationRow, RateUnavailable } from '@/lib/typ
 
 import { NoRate } from '../../home/Money';
 import { GROUPING_LABELS } from '../describeSpec';
+import { TouchFrame } from '../phone/PhoneDataTable';
+import { TOUCH_FIGURE, TOUCH_FIRST_CELL, TOUCH_FIRST_HEAD, TOUCH_ROW } from '../phone/touchTable';
 import { formatShare } from '../reportTableModel';
 import { HOLDINGS_HINT } from './AllocationChart';
 import { bucketKey } from './allocationModel';
@@ -26,8 +28,12 @@ function figure(amount: number | null, currency: string, missing: readonly RateU
  * total of the securities. Under the chart it repeats the bars' figures with the
  * total; alone it is the Table view. Each bucket's value opens its holdings. Every
  * figure is the server's; an account bucket is in its brokerage's own currency.
+ *
+ * `touch` is the phone's drawing (ADR-0135 D2): 44px rows, the first column held at the left, the table
+ * in a sideways scroller of its own (`PhoneDataTable`) and no hover hint. `scrollClassName` is the
+ * desktop's scroll box and is not used with it.
  */
-export function AllocationTable({ result, rows, grouping, label, drilled, onOpen, scrollClassName }: {
+export function AllocationTable({ result, rows, grouping, label, drilled, onOpen, scrollClassName, touch = false }: {
     result: AllocationResult;
     /** The buckets, ranked (rankedBuckets). */
     rows: readonly AllocationRow[];
@@ -36,17 +42,19 @@ export function AllocationTable({ result, rows, grouping, label, drilled, onOpen
     drilled: string | null;
     onOpen: (row: AllocationRow) => void;
     scrollClassName?: string;
+    touch?: boolean;
 }) {
     const hintId = useId();
     const [hinted, setHinted] = useState<string | null>(null);
     const missingOf = (row: AllocationRow) => (row.rateUnavailable.length > 0 ? row.rateUnavailable : result.rateUnavailable);
 
     return (
-        <div className={cn('relative', scrollClassName)}>
+        <TouchFrame touch={touch} label={label} watch={rows.length}>
+        <div className={cn('relative', touch ? undefined : scrollClassName)}>
             <table aria-label={label} className="w-full border-collapse text-xs">
                 <thead>
-                    <tr>
-                        <th scope="col" className={cn(HEAD, 'w-full text-left')}>{GROUPING_LABELS[grouping]}</th>
+                    <tr className={touch ? TOUCH_ROW : undefined}>
+                        <th scope="col" className={cn(HEAD, 'w-full text-left', touch && TOUCH_FIRST_HEAD)}>{GROUPING_LABELS[grouping]}</th>
                         <th scope="col" aria-sort="descending" className={cn(HEAD, 'text-text')}>
                             <span className="inline-flex items-center gap-0.5">
                                 Value
@@ -61,17 +69,17 @@ export function AllocationTable({ result, rows, grouping, label, drilled, onOpen
                         const key = bucketKey(row);
                         const open = drilled === key;
                         return (
-                            <tr key={key}>
-                                <th scope="row" className="border-b border-border py-1 pr-2 text-left font-normal text-text">
+                            <tr key={key} className={touch ? TOUCH_ROW : undefined}>
+                                <th scope="row" className={cn('border-b border-border py-1 pr-2 text-left font-normal text-text', touch && TOUCH_FIRST_CELL)}>
                                     {bucketLabel(grouping, row.bucket)}
                                 </th>
                                 <td className={cn(CELL, 'relative p-0')}>
                                     <button
                                         type="button"
-                                        aria-describedby={hinted === key ? hintId : undefined}
+                                        aria-describedby={hinted === key && !touch ? hintId : undefined}
                                         aria-current={open ? 'true' : undefined}
                                         className={cn(
-                                            'block w-full rounded-sm px-2 py-1 text-right',
+                                            touch ? TOUCH_FIGURE : 'block w-full rounded-sm px-2 py-1 text-right',
                                             'hover:outline-2 hover:-outline-offset-2 hover:outline-accent',
                                             'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                                             open && 'bg-accent-soft font-semibold text-accent-soft-text outline-2 -outline-offset-2 outline-accent',
@@ -84,7 +92,7 @@ export function AllocationTable({ result, rows, grouping, label, drilled, onOpen
                                     >
                                         {figure(row.marketValue, row.currencyCode, missingOf(row))}
                                     </button>
-                                    {hinted === key ? (
+                                    {hinted === key && !touch ? (
                                         <span
                                             id={hintId}
                                             role="tooltip"
@@ -100,13 +108,14 @@ export function AllocationTable({ result, rows, grouping, label, drilled, onOpen
                             </tr>
                         );
                     })}
-                    <tr>
-                        <th scope="row" className="border-t border-border-strong py-1 pr-2 text-left font-semibold text-text">Total</th>
+                    <tr className={touch ? TOUCH_ROW : undefined}>
+                        <th scope="row" className={cn('border-t border-border-strong py-1 pr-2 text-left font-semibold text-text', touch && TOUCH_FIRST_CELL)}>Total</th>
                         <td className={TOTAL}>{figure(result.totalMarketValue, result.currencyCode, result.rateUnavailable)}</td>
                         <td className={TOTAL}>{result.totalMarketValue === null ? null : formatShare(100)}</td>
                     </tr>
                 </tbody>
             </table>
         </div>
+        </TouchFrame>
     );
 }

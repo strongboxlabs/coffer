@@ -188,7 +188,7 @@ describe.each([
         const bar = await screen.findByRole('region', { name: 'Bulk actions' });
         expect(await within(bar).findByText(SUM)).toBeInTheDocument();
         expect(stub.callsTo('POST', /\/transactions\/selection-summary$/)).not.toHaveLength(0);
-        for (const name of ['Approve', '✓ Cleared', '· Reconciling', 'Delete', 'Move to account…']) {
+        for (const name of ['Accept', '✓ Cleared', '· Reconciling', 'Delete', 'Move to account…']) {
             if (writes) expect(screen.getByRole('button', { name })).toBeInTheDocument();
             else expect(screen.queryByRole('button', { name })).toBeNull();
         }

@@ -282,6 +282,7 @@ Bulk actions in the first version (the footer's current set is given after the t
 | Clear | Empty the selection set. |
 
 *(2026-12-13: the footer's actions are now Mark cleared, Approve, Edit (Payee, Memo, Date, Category, Tags), Move, Unhide (Hidden view) and Delete, plus Clear.)*
+*(2026-12-22: Approve is named Accept, and accepts only the rows whose editor would accept them; [0123](0123-bulk-approve-and-account-default-categories.md) amendment.)*
 
 **Esc clears the selection**, as Clear does, with two exceptions. It does nothing
 while focus is in a field (an input, a textarea, a select, editable text), where

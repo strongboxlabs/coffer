@@ -9,6 +9,7 @@ import { fetchAccounts, fetchHeaderLegs, fetchPayees, fetchRegister } from '@/li
 import { buildAccountPathMap } from '@/lib/accountPath';
 import { MIXED_LABEL, MIXED_TITLE } from '@/lib/conversion';
 import { formatLedgerDate } from '@/lib/dates';
+import { useLayoutMode } from '@/lib/layoutMode';
 import { formatSignedAmount } from '@/lib/money';
 import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
 import type {
@@ -24,12 +25,15 @@ import { bankEditSeed } from '@/routes/ledgers/bank-edit/editSeed';
 import { saveBankEdit } from '@/routes/ledgers/bank-edit/save';
 import { investmentEditContext } from '@/routes/ledgers/investment-edit/editContext';
 import { InvestmentTxnRowEdit } from '@/routes/ledgers/investment-edit/InvestmentTxnRowEdit';
+import { BankTxnEditorSheet } from '@/routes/ledgers/register/bank/phone/editor/BankTxnEditorSheet';
+import { InvestmentTxnEditorSheet } from '@/routes/ledgers/register/investment/phone/InvestmentTxnEditorSheet';
 
 import { useSeeded } from '@/components/conflict/useSeeded';
 import { versionOfHeader, windowVersionOfHeader } from '@/lib/api/transactionVersion';
 import { bankEditLines } from '@/routes/ledgers/register/shell/transactionConflictLines';
 import { useTransactionConflict } from '@/routes/ledgers/register/shell/useTransactionConflict';
 
+import { PhoneReview } from './ReviewDialogPhone';
 import { reviewNote } from './roundedNote';
 import { shownAmount, shownRow } from './rows';
 
@@ -70,8 +74,11 @@ function owningAccount(row: RegisterRow, accounts: readonly AccountSummary[]): A
  * register's window key, so opening it reloads no register.
  *
  * Bank accounts get TxnRowEdit, investment accounts InvestmentTxnRowEdit, both
- * in their dialog layout. A row still awaiting review saves as its Accept, with
- * the Similar and Merge strips; one accepted meanwhile opens as a plain edit.
+ * in their dialog layout. On the phone layout the review is a sheet: the phone editor
+ * sheet of the row's kind (BankTxnEditorSheet, InvestmentTxnEditorSheet), and its states
+ * without an editor are sheets in the same frame (ReviewDialogPhone). A row still
+ * awaiting review saves as its Accept, with the Similar and Merge strips; one accepted
+ * meanwhile opens as a plain edit.
  * A row this register shows read-only opens no editor: it says where the
  * transaction was entered and links there. A failed read offers Retry; a read
  * that answered without the row (deleted or merged away since the list was
@@ -118,6 +125,10 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
     const accountPaths = useMemo(() => buildAccountPathMap(accounts), [accounts]);
     const account = accounts.find((a) => a.id === item.accountId) ?? null;
     const isInvestment = account?.accountType === 'investment';
+    // On a phone the review is a sheet, whichever kind of row it is: the editor sheet of the
+    // row's account once the reads settle, a sheet in its frame while they do not.
+    const { layout } = useLayoutMode();
+    const phoneHost = layout === 'phone';
 
     const freshEntry = freshSettled ? freshQuery.data?.entries[0] ?? null : null;
     const freshNow = freshEntry !== null && shownRow(freshEntry).headerId === headerId ? freshEntry : null;
@@ -168,8 +179,9 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
     }
 
     // A write refused for a stale version (FU-100) asks here, as it does in a register:
-    // the window is the one entry this dialog read when it opened.
-    const conflicts = useTransactionConflict();
+    // the window is the one entry this dialog read when it opened. Over the phone's editor
+    // sheet it asks as a sheet, as the phone register does; the desktop's is the centred dialog.
+    const conflicts = useTransactionConflict(phoneHost ? 'sheet' : 'centred');
     const freshEntries = useMemo(() => (fresh === null ? [] : [fresh]), [fresh]);
     const conflictLabels = useMemo(() => ({
         accountName: (id: string | null) => (id === null ? '' : accounts.find((a) => a.id === id)?.name ?? ''),
@@ -244,7 +256,9 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
     // meanwhile has none.
     const amountNote = fresh === null || freshRow === null ? null : reviewNote(freshRow, shownAmount(fresh));
     const acceptedNote = (
-        <p className="text-xs text-text-muted">Already accepted. Changes save as a normal edit.</p>
+        <p className={phoneHost ? 'text-[0.8125rem] leading-[1.3] text-text-muted' : 'text-xs text-text-muted'}>
+            Already accepted. Changes save as a normal edit.
+        </p>
     );
     // Every state without an editor ends in a footer Close, beside the
     // header's ✕, as the editors end in their Cancel.
@@ -264,6 +278,72 @@ export function ReviewDialog({ ledgerId, item, onClose }: {
             />
         </>
     );
+
+    if (phoneHost) {
+        const title = `Review: ${payee}`;
+        const investmentSheet = isInvestment && investmentContext !== null && account !== null;
+        const editorReady = investmentSheet || (!isInvestment && bankSeed !== null);
+        return (
+            <>
+                <PhoneReview
+                    heading={title}
+                    subtitle={subtitle}
+                    onClose={onClose}
+                    state={loading ? 'loading' : loadFailed ? 'failed' : gone || freshRow === null ? 'gone'
+                        : freshRow.isReadOnly ? 'readOnly'
+                            : editorReady ? 'ready' : 'failed'}
+                    confirm={{ label: 'Retry', pendingLabel: 'Retrying…', onClick: retry, pending: retrying }}
+                    owner={owner}
+                    ledgerId={ledgerId}
+                    headerId={headerId}
+                    editor={investmentSheet ? (
+                        <InvestmentTxnEditorSheet
+                            ledgerId={ledgerId}
+                            brokerageAccountId={item.accountId}
+                            accounts={accounts}
+                            currency={item.currencyCode}
+                            isTradeCommission={account.isTradeCommission}
+                            title={title}
+                            subtitle={subtitle}
+                            bodyLead={needsReview ? undefined : acceptedNote}
+                            onCancel={onClose}
+                            hints={needsReview}
+                            amountNote={amountNote}
+                            mode={{
+                                kind: 'edit',
+                                headerId: investmentContext.headerId,
+                                initialDraft: investmentContext.initialDraft,
+                                providerSecurityHint: investmentContext.providerSecurityHint,
+                                needsReview,
+                                inherited: investmentContext.inherited,
+                                conflict: editorConflict,
+                                onSaved: afterSave,
+                            }}
+                        />
+                    ) : bankSeed !== null ? (
+                        <BankTxnEditorSheet
+                            ledgerId={ledgerId}
+                            mode={bankSeed}
+                            payees={payeesQuery.data ?? []}
+                            accounts={accounts}
+                            accountPaths={accountPaths}
+                            currency={item.currencyCode}
+                            title={title}
+                            subtitle={subtitle}
+                            bodyLead={needsReview ? undefined : acceptedNote}
+                            onSavePatch={(body) => saveBank.mutate(body)}
+                            onCancel={onClose}
+                            isSaving={saveBank.isPending}
+                            saveError={saveBank.error === null ? null : saveRefusal(saveBank.error)}
+                            hints={needsReview}
+                            amountNote={amountNote}
+                        />
+                    ) : null}
+                />
+                {conflicts.dialog}
+            </>
+        );
+    }
 
     return (
         <EditorDialog

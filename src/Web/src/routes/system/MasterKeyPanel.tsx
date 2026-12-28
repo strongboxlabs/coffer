@@ -1,20 +1,15 @@
 import { useEffect, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
-import {
-    ApiError,
-    fetchMasterKeyStatus,
-    revealMasterKey,
-    rotateMasterKey,
-} from '@/lib/api';
+import { ApiError, rotateMasterKey } from '@/lib/api';
 import type { MasterKeyRotation } from '@/lib/types';
 import { errorMessage } from '@/lib/errorMessage';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Panel, PanelBody } from '@/components/ui/Panel';
 
-const MASTER_KEY_STATUS_KEY = ['admin-master-key'] as const;
+import { MASTER_KEY_STATUS_KEY, useMasterKey } from './useMasterKey';
 
 /** Typed phrase gating rotation. Rotation restarts the server and mints a key the
  *  operator must save, so it shouldn't be one stray click away. */
@@ -33,14 +28,13 @@ const ROTATE_CONFIRM_PHRASE = 'rotate';
  *    stakes would push operators toward treating this as the thing that stands
  *    between them and their data, which it isn't; the backup passphrase is.
  *
- *  - **Reveal is repeatable, not show-once.** Recovery codes are show-once because
- *    re-display is an authentication attack surface. This is an encryption key, and
- *    the only caller who can reach it already reads every ledger in plaintext
- *    through the normal UI. Show-once would only add a failure mode: a browser that
- *    dies before the human writes the key down.
+ *  - **Reveal is repeatable, not show-once.** The reasoning is on `useMasterKey`, which holds
+ *    the status read and the reveal for both layouts. Rotation stays here: the phone draws a
+ *    desk-only note in its place (ADR-0135 D6).
  *
- * Key material lives in component state and nowhere else — never the query cache,
- * never a URL. It clears when the panel unmounts.
+ * Key material lives in component state and in the two mutations' results, and nowhere
+ * else — never a query, never a URL. Hide and unmounting clear all of it, the mutation
+ * results included (`gcTime: 0` and a reset).
  */
 export function MasterKeyPanel() {
     const queryClient = useQueryClient();
@@ -48,46 +42,30 @@ export function MasterKeyPanel() {
      *  the new key id. Drives the polling and the "is it done?" confirmation. */
     const [awaitingRestart, setAwaitingRestart] = useState(false);
 
-    const statusQuery = useQuery({
-        queryKey: MASTER_KEY_STATUS_KEY,
-        queryFn: fetchMasterKeyStatus,
-        // Poll across the restart so the operator gets a definite "it's done" instead
-        // of being told the page will break and left to guess when it's over.
-        refetchInterval: awaitingRestart ? 1500 : false,
-        refetchIntervalInBackground: true,
-        retry: false,
-    });
+    // The status read polls across the restart; the key itself lives in the hook (see it).
+    const {
+        statusQuery, status, reveal: revealMutation, revealed, hasRevealed, copied, copyKey,
+        hide, dropRevealed,
+    } = useMasterKey({ poll: awaitingRestart });
 
-    // Revealed / newly-rotated key material. Component state only.
-    const [revealed, setRevealed] = useState<string | null>(null);
+    // Newly-rotated key material. Component state only.
     const [rotated, setRotated] = useState<MasterKeyRotation | null>(null);
     const [confirmText, setConfirmText] = useState('');
-    const [copied, setCopied] = useState(false);
-    /** Whether the key has been shown at least once this mount — drives the
-     *  "Show again" label. Not the key itself, so it's safe to keep after hiding. */
-    const [hasRevealed, setHasRevealed] = useState(false);
 
     // Belt-and-braces: drop key material on unmount rather than relying on React
     // to discard the state. Cheap, and makes the intent explicit.
     useEffect(() => () => {
-        setRevealed(null);
         setRotated(null);
     }, []);
 
-    const revealMutation = useMutation({
-        mutationFn: revealMasterKey,
-        onSuccess: (result) => {
-            setRevealed(result.keyBase64);
-            setHasRevealed(true);
-            setCopied(false);
-        },
-    });
-
     const rotateMutation = useMutation({
         mutationFn: rotateMasterKey,
+        // The result is the new key: collected as soon as nothing observes it (Hide, unmount), as the
+        // reveal's is (see `useMasterKey`).
+        gcTime: 0,
         onSuccess: (result) => {
             setRotated(result);
-            setRevealed(null);
+            dropRevealed();
             setConfirmText('');
             // Drop the old status rather than invalidating: the server is going down,
             // so a refetch would fail and React Query would keep serving the PREVIOUS
@@ -99,7 +77,6 @@ export function MasterKeyPanel() {
         },
     });
 
-    const status = statusQuery.data;
     const visibleKey = rotated?.keyBase64 ?? revealed;
 
     // The restart is over once the server answers with the id rotation just minted.
@@ -109,17 +86,6 @@ export function MasterKeyPanel() {
     useEffect(() => {
         if (restartComplete) setAwaitingRestart(false);
     }, [restartComplete]);
-
-    async function copyKey(value: string) {
-        try {
-            await navigator.clipboard.writeText(value);
-            setCopied(true);
-        } catch {
-            // Clipboard blocked (insecure context, permissions). The key is
-            // selectable on screen, so this is a nicety, not a failure.
-            setCopied(false);
-        }
-    }
 
     return (
         <section className="space-y-3">
@@ -191,9 +157,9 @@ export function MasterKeyPanel() {
                                             <Button
                                                 variant="secondary"
                                                 onClick={() => {
-                                                    setRevealed(null);
+                                                    hide();
                                                     setRotated(null);
-                                                    setCopied(false);
+                                                    rotateMutation.reset();
                                                 }}
                                             >
                                                 Hide

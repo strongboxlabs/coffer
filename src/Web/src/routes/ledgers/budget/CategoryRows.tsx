@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
-import { fetchBudgetTransactions } from '@/lib/api';
-import { amountText, atDisplayPrecision, currencySymbol, formatCurrency, roundToMinorUnits } from '@/lib/money';
+import { amountText, atDisplayPrecision, formatCurrency } from '@/lib/money';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { formatLedgerDate } from '@/lib/dates';
 import { categoryDotClass } from '@/lib/categoryChip';
 import { MarkBar } from '@/components/ui/MarkBar';
 import { useFocusHandOff } from '@/components/ui/rowRemovalFocus';
 import { cn } from '@/lib/cn';
-import type { BudgetCategoryRow, BudgetTransactionLine, RateUnavailable } from '@/lib/types';
+import type { BudgetCategoryRow, RateUnavailable } from '@/lib/types';
 
 import { NoRate } from '../home/Money';
-import { hasStoredTarget, pastMark, rootRows, targetConflict } from './cumulative';
+import { blockedTargetWords, budgetRowFigures, differenceText, targetTitle } from './budgetRowFigures';
+import { budgetTransactionsModel, TRANSACTIONS_WORDS } from './budgetTransactionsModel';
+import { budgetTree, targetConflict } from './budgetTree';
+import { decideTargetCommit } from './targetCommit';
+import { useBudgetCategoryTransactions } from './useBudgetCategoryTransactions';
 
 /** The target editor's width before its currency's symbol (the `w-fixed-96px` token). */
 const TARGET_FIGURE_WIDTH = 'var(--spacing-fixed-96px)';
@@ -90,24 +92,7 @@ interface CategoryRowsProps {
 
 export function CategoryRows(props: CategoryRowsProps) {
     const { rows } = props;
-    const roots = rootRows(rows);
-
-    const childrenOf = new Map<string, BudgetCategoryRow[]>();
-    for (const r of rows) {
-        if (r.parentId === null) continue;
-        const list = childrenOf.get(r.parentId);
-        if (list === undefined) childrenOf.set(r.parentId, [r]);
-        else list.push(r);
-    }
-    // By spend, largest first; a row whose spend needs a missing rate goes last.
-    for (const list of childrenOf.values()) {
-        list.sort((a, b) => (a.actual === null ? (b.actual === null ? 0 : 1)
-            : b.actual === null ? -1 : b.actual - a.actual));
-    }
-
-    // Across the ROOTS, over both sides, so a category far under its mark still
-    // shows the tick inside the track.
-    const scaleMax = Math.max(...roots.map((r) => Math.max(r.actual ?? 0, r.mark ?? 0)), 1) * 1.05;
+    const { roots, childrenOf, scaleMax } = budgetTree(rows);
 
     return (
         <table className="w-full text-sm">
@@ -306,13 +291,7 @@ function Transactions({
     /** Every missing rate the row's figures needed. */
     missing: readonly RateUnavailable[];
 }) {
-    const query = useQuery({
-        // 200 is the endpoint's own ceiling rather than a display choice;
-        // `hasMore` covers the category that manages to exceed it.
-        queryKey: ['budget-transactions', ledgerId, categoryId, monthKey],
-        queryFn: () => fetchBudgetTransactions(ledgerId, categoryId, monthKey, 200),
-        staleTime: 30_000,
-    });
+    const query = useBudgetCategoryTransactions(ledgerId, categoryId, monthKey);
 
     const indent = `${1.6 + depth * 1.1}rem`;
 
@@ -328,27 +307,18 @@ function Transactions({
     // and then grow under the cursor — two shifts per click, the second landing
     // after the eye has settled.
     if (query.isPending) {
-        return note(<span className="flex h-fixed-160px items-start">Loading transactions…</span>, 'text-text-muted');
+        return note(<span className="flex h-fixed-160px items-start">{TRANSACTIONS_WORDS.loading}</span>, 'text-text-muted');
     }
     if (query.isError) {
-        return note('Could not load transactions for this category.', 'text-state-danger');
+        return note(TRANSACTIONS_WORDS.error, 'text-state-danger');
     }
 
-    const lines = query.data?.lines ?? [];
-    if (lines.length === 0) return note('No transactions this month.', 'text-text-muted');
-
-    // The other currencies the lines are in, by the symbol each line prints in.
-    const others = [...new Set(lines.map((l) => l.currencyCode).filter((c) => c !== currency))].sort();
-    const symbols = others.map((c) => currencySymbol(c));
-    const converted = others.length === 0 ? null
-        : `The ${symbols.length === 1 ? symbols[0] : `${symbols.slice(0, -1).join(', ')} and ${symbols.at(-1)}`} lines `
-            + `are converted to ${currency} at each one's date in the row's figure. `;
-    const noRateFor = (l: BudgetTransactionLine) => missing.some((m) =>
-        m.fromCurrency === l.currencyCode && m.toCurrency === currency && m.date === l.postedAt.slice(0, 10));
+    const model = budgetTransactionsModel(query.data ?? { lines: [], hasMore: false }, currency, missing, hasKids);
+    if (model === null) return note(TRANSACTIONS_WORDS.empty, 'text-text-muted');
 
     return (
         <>
-            {lines.map((l) => (
+            {model.lines.map((l) => (
                 <tr key={l.legId} className="bg-accent-soft/10 text-xs">
                     <td className="py-0.5 pr-3" style={{ paddingLeft: indent }}>
                         <span className="flex min-w-0 items-baseline gap-2">
@@ -356,16 +326,16 @@ function Transactions({
                                 {formatLedgerDate(l.postedAt)}
                             </span>
                             <span className="min-w-0 truncate text-text-muted" title={l.memo ?? undefined}>
-                                {l.payee ?? '(no payee)'}
+                                {l.payee}
                                 {/* Which sub-category it landed in — the reason a
                                     subtree list is legible rather than a jumble.
                                     Only worth the width when there ARE children. */}
-                                {hasKids && l.counterpartyAccountName !== null ? (
-                                    <span className="ml-1 text-text-subtle">· {l.counterpartyAccountName}</span>
+                                {l.subcategory !== null ? (
+                                    <span className="ml-1 text-text-subtle">· {l.subcategory}</span>
                                 ) : null}
-                                {noRateFor(l) ? (
+                                {l.noRate !== null ? (
                                     <span className="ml-1 text-text-subtle">
-                                        · no {l.currencyCode} to {currency} rate for this day
+                                        · {l.noRate}
                                     </span>
                                 ) : null}
                             </span>
@@ -374,17 +344,15 @@ function Transactions({
                     {/* The Spent cell itself — aligned by construction, and in the
                         row's sign: the wire's is the side the money moved in. */}
                     <td className="px-3 py-0.5 text-right font-mono tabular-nums text-text-muted">
-                        {formatCurrency(-l.amount, l.currencyCode)}
+                        {formatCurrency(l.amount, l.currencyCode)}
                     </td>
                     <td colSpan={3} />
                 </tr>
             ))}
             {note(
                 <>
-                    {query.data?.hasMore
-                        ? `Showing the ${lines.length} most recent. `
-                        : `${lines.length} transaction${lines.length === 1 ? '' : 's'} this month. `}
-                    {converted}
+                    {model.countSentence}
+                    {model.convertedSentence}
                     {/* With the subtree ON. A budget row is a ROLLUP, so the
                         number just read already contains every descendant; a
                         register scoped to the parent alone would open empty
@@ -414,17 +382,14 @@ function Numbers({
     saving?: boolean;
     canEdit: boolean;
 }) {
-    // Everything compares against the MARK, never `typical`: the mark is the
-    // typed target where there is one, so judging against history after someone
-    // has said what they intend is answering a question nobody asked. Over is
-    // over: any amount past it prints, in danger, and "—" means exactly at it.
-    const diff = pastMark(row, currency);
-    const over = diff !== null && diff > 0;
-    const missing = row.rateUnavailable ?? [];
+    // Everything compares against the MARK (budgetRowFigures): over is over, any amount
+    // past it prints, in danger, and "—" means exactly at it.
+    const { spent, spentMissing, difference } = budgetRowFigures(row, currency);
+    const over = difference.kind === 'over';
     return (
         <>
             <td className="px-3 py-1 text-right font-mono tabular-nums">
-                {row.actual === null ? <NoRate missing={missing} /> : formatCurrency(row.actual, currency)}
+                {spent === null ? <NoRate missing={spentMissing} /> : formatCurrency(spent, currency)}
             </td>
             <td className="px-3 py-1 text-right">
                 <TargetCell
@@ -437,9 +402,8 @@ function Numbers({
                 />
             </td>
             <td className={cn('px-3 py-1 text-right font-mono tabular-nums', over ? 'text-state-danger' : 'text-text-muted')}>
-                {diff === null && missing.length > 0 ? <NoRate missing={missing} />
-                    : diff === null ? 'new'
-                        : diff === 0 ? '—' : `${over ? '+' : '−'}${formatCurrency(Math.abs(diff), currency)}`}
+                {difference.kind === 'no-rate' ? <NoRate missing={difference.missing} />
+                    : differenceText(difference, currency)}
             </td>
         </>
     );
@@ -512,18 +476,11 @@ function TargetCell({
 
     // A mark that is null for a missing rate (ADR-0114 D9) is not "nothing to compare
     // against": a target typed in another currency can sit behind it, so it reads
-    // "no rate", never the dash an unset row reads.
-    const missing = row.rateUnavailable ?? [];
-    const typed = hasStoredTarget(row);
-    const unconverted = typed && row.target === null;
-    // An unconverted target's own pair is the one to name on hover; the row's other
-    // missing rates (its spend's, its window's) are named on their own figures.
-    const targetMissing = unconverted
-        ? missing.filter((m) => m.fromCurrency === row.targetCurrencyCode && m.toCurrency === currency)
-        : [];
-    const shown = row.mark !== null ? formatCurrency(row.mark, currency)
-        : targetMissing.length > 0 ? <NoRate missing={targetMissing} />
-            : missing.length > 0 ? <NoRate missing={missing} /> : '—';
+    // "no rate", never the dash an unset row reads (budgetRowFigures).
+    const figures = budgetRowFigures(row, currency);
+    const { typed, unconverted } = figures;
+    const shown = figures.target.kind === 'figure' ? formatCurrency(figures.target.amount, currency)
+        : figures.target.kind === 'no-rate' ? <NoRate missing={figures.target.missing} /> : '—';
 
     if (!canEdit) {
         return (
@@ -537,8 +494,7 @@ function TargetCell({
         return (
             <span
                 className="cursor-not-allowed font-mono tabular-nums text-text-subtle"
-                title={`“${conflict}” already has a target for this month, and one target `
-                    + 'covers everything beneath it. Clear that one to set this.'}
+                title={blockedTargetWords(conflict)}
             >
                 {shown}
             </span>
@@ -548,25 +504,12 @@ function TargetCell({
     if (editing) {
         const commit = (how: 'enter' | 'blur') => {
             setEditing(false);
-            const trimmed = draft.trim();
-            // Empty clears a target the cell showed, by blur or Enter. One that could
-            // not convert (ADR-0114 D9) had no number to delete, so the field opened
-            // empty, and only Enter clears it: a blur means the reader left a field
-            // they never changed.
-            if (trimmed === '') {
-                if (row.target !== null || (unconverted && how === 'enter')) onSetTarget(row.categoryId, null, openedVersion.current);
-                return;
-            }
-            const parsed = Number(trimmed);
-            if (!Number.isFinite(parsed) || parsed < 0) return;   // keep the old value
-            if (parsed === row.target) return;                    // nothing to say
-            // A typed target is the reporting currency's money, at its places, half
-            // away from zero, by Enter as by blur (ADR-0114 D12, D15). The figure left
-            // as it opened returned above, so a stored one finer than its currency is
-            // never rewritten by a visit.
-            const rounded = roundToMinorUnits(parsed, currency);
-            if (rounded === row.target) return;
-            onSetTarget(row.categoryId, rounded, openedVersion.current);
+            // What the text means for the row is one rule for both layouts (decideTargetCommit):
+            // empty clears, a negative or non-number keeps the old value, an unchanged figure
+            // sends nothing.
+            const verdict = decideTargetCommit(draft, how, row, currency, openedVersion.current);
+            if (verdict.kind === 'clear') onSetTarget(row.categoryId, null, verdict.version);
+            else if (verdict.kind === 'set') onSetTarget(row.categoryId, verdict.amount, verdict.version);
         };
         return (
             <MoneyInput
@@ -598,7 +541,6 @@ function TargetCell({
         );
     }
 
-    const typedIn = unconverted ? ` Typed in ${row.targetCurrencyCode}, which has no rate for this month.` : '';
     return (
         <button
             ref={buttonRef}
@@ -608,8 +550,7 @@ function TargetCell({
                 openedVersion.current = row.targetVersion ?? 0;
                 setEditing(true);
             }}
-            title={unconverted ? `Your target.${typedIn} Press Enter on the empty field to clear it, or type a new one.`
-                : typed ? 'Your target. Clear it to go back to the usual.' : 'Set a target'}
+            title={targetTitle(figures, row)}
             className={cn(
                 'rounded px-1 font-mono tabular-nums hover:bg-surface-hover',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',

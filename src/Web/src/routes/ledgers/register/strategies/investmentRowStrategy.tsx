@@ -1,18 +1,17 @@
 import type { ReactNode } from 'react';
 
 import type { InvestmentRow } from '@/lib/types';
-import { readOnlyBadge } from '@/lib/annotations/notes';
-import { formatLedgerDateLong } from '@/lib/dates';
 
 import type {
     RegisterRowBodyCtx,
     RegisterRowContainerCtx,
     RegisterRowStrategy,
 } from '../shell/RegisterRow';
-import { resolveRowStatus } from '../shell/registerStatus';
 import { INVESTMENT_REGISTER_COLS } from '../investment/columns';
+import { investmentRowFacts, readOnlyBadgeFact } from './investmentRowFacts';
 import { investmentStrategy } from './investmentStrategy';
-import { rowAmountText, rowBalance } from './registerMoney';
+import { ReadOnlyBadge } from './ReadOnlyBadge';
+import { rowBalance } from './registerMoney';
 
 // ---------------------------------------------------------------------------
 // Investment register row STRATEGY (ADR-0030 reuse). Implements
@@ -30,17 +29,24 @@ function renderTxnBody(
     ctx: RegisterRowBodyCtx,
 ): ReactNode {
     const { currency, today } = ctx;
-    const scheduled = resolveRowStatus(txn, today) === 'scheduled';
+    // What the row says is decided in investmentRowFacts; the cells below draw it.
+    const facts = investmentRowFacts(txn, {
+        currency,
+        accountPaths: ctx.accountPaths,
+        systemCategoryIds: ctx.systemCategoryIds,
+        today,
+    });
+    const scheduled = facts.scheduled;
     // Each in the currency the row names; on a brokerage both are its own (ADR-0114 D7).
-    const amountText = rowAmountText(txn);
+    const amountText = facts.amount.text;
     const balanceText = rowBalance(txn, '—');
-    const dateText = formatLedgerDateLong(txn.postedAt);
-    const dateSubLabel = investmentStrategy.renderDateSubLabel?.(txn) ?? null;
-    const actionSubLabel = investmentStrategy.renderActionSubLabel?.(txn) ?? null;
+    const dateText = facts.date;
+    const dateSubLabel = facts.taxDate;
+    const actionSubLabel = facts.checkMarker;
     const amountSubtitle = investmentStrategy.renderAmountSubtitle(txn, currency);
     // A read-only row names where it is edited: the split's own register, or
     // the brokerage the event belongs to.
-    const badge = ctx.isReadOnly ? readOnlyBadge(txn.notesKind) : null;
+    const badgeWords = readOnlyBadgeFact(txn.notesKind, ctx.isReadOnly);
     return (
         <>
             {/* Slot 3: date + tax-date subtitle */}
@@ -64,18 +70,9 @@ function renderTxnBody(
                 DividendXfr) is wider than the track; stacked, neither is cut
                 and the chip keeps the left edge every other row's chip has. */}
             <span className="min-w-0">
-                {badge !== null ? (
+                {badgeWords !== null ? (
                     <span className="mb-0.5 block">
-                        <span
-                            className="inline-flex shrink-0 items-center rounded bg-accent-soft px-1 py-px text-[0.625rem] font-medium uppercase tracking-wide text-accent"
-                            title={
-                                badge === 'investment'
-                                    ? 'Part of an investment transaction in another account · view + edit it there'
-                                    : 'One line of a split transaction · edit it in the split’s own register'
-                            }
-                        >
-                            {badge === 'investment' ? '↗ Investment' : '↗ Split'}
-                        </span>
+                        <ReadOnlyBadge words={badgeWords} />
                     </span>
                 ) : null}
                 <span className="block">{investmentStrategy.renderSlot4(txn, { markUnset: true })}</span>
@@ -106,7 +103,7 @@ function renderTxnBody(
                         'block ' +
                         (scheduled
                             ? ''
-                            : txn.amount < 0
+                            : facts.amount.negative
                                 ? 'text-state-danger'
                                 : 'text-text')
                     }

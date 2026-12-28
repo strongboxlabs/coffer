@@ -1,4 +1,4 @@
-import { Modal } from '@/components/ui/Modal';
+import { Modal, type ModalPlacement } from '@/components/ui/Modal';
 import type { RegisterRow } from '@/lib/types/register';
 
 /**
@@ -19,11 +19,16 @@ export function RawDataModal({
     target,
     legs,
     onClose,
+    placement = 'centred',
 }: {
     target: RegisterRow;
     legs: readonly RegisterRow[];
     onClose: () => void;
+    /** `sheet` is the phone's: the dump fills a sheet as tall as the window, its
+     *  controls at the touch height. */
+    placement?: ModalPlacement;
 }) {
+    const sheet = placement === 'sheet';
     // The PROVIDER's verbatim JSON is the headline payload — the user
     // asked for "raw SimpleFIN data" and that's what they get. Pretty-
     // printed so the formatting is scannable. NULL when the row was
@@ -39,8 +44,18 @@ export function RawDataModal({
     const hasProvider = providerPretty !== null;
 
     return (
-        <Modal open onClose={onClose} titleId="raw-data-title" className="max-w-3xl">
-            <div className="flex max-h-[80vh] flex-col gap-3 p-4">
+        <Modal
+            open
+            onClose={onClose}
+            titleId="raw-data-title"
+            placement={placement}
+            fullHeight={sheet}
+            className={sheet ? undefined : 'max-w-3xl'}
+        >
+            <div className={sheet
+                ? 'flex min-h-0 flex-1 flex-col gap-3 p-4 pb-safe'
+                : 'flex max-h-[80vh] flex-col gap-3 p-4'}
+            >
                 <div className="flex items-center justify-between gap-2">
                     <h2 id="raw-data-title" className="text-sm font-semibold text-text">
                         {hasProvider ? 'Raw provider data' : 'Raw row data'}
@@ -53,13 +68,17 @@ export function RawDataModal({
                     <button
                         type="button"
                         onClick={onClose}
-                        className="rounded px-2 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text"
+                        className={sheet
+                            ? 'min-h-control-44px rounded px-3 text-sm text-text-muted hover:bg-surface-hover hover:text-text'
+                            : 'rounded px-2 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text'}
                         aria-label="Close"
                     >
                         Close
                     </button>
                 </div>
-                <pre className="flex-1 overflow-auto rounded bg-surface-muted p-3 text-[0.6875rem] font-mono leading-tight text-text">
+                <pre className={'flex-1 overflow-auto rounded bg-surface-muted p-3 font-mono leading-tight text-text '
+                    + (sheet ? 'min-h-0 text-[0.8125rem]' : 'text-[0.6875rem]')}
+                >
                     {json}
                 </pre>
                 <div className="flex justify-end">
@@ -68,7 +87,9 @@ export function RawDataModal({
                         onClick={() => {
                             void navigator.clipboard.writeText(json);
                         }}
-                        className="rounded border border-border px-2 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text"
+                        className={sheet
+                            ? 'min-h-control-44px rounded border border-border px-4 text-sm text-text-muted hover:bg-surface-hover hover:text-text'
+                            : 'rounded border border-border px-2 py-1 text-xs text-text-muted hover:bg-surface-hover hover:text-text'}
                     >
                         Copy JSON
                     </button>

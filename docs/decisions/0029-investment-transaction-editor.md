@@ -5,7 +5,8 @@
   positive qty + destination investment account; no price/amount/fee).
   Amended 2026-11-14 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (a transfer account in another currency carries its
   own amount, a new row in the matrix and a new field in the request; the price input
-  shows the brokerage's currency).
+  shows the brokerage's currency). Amended 2026-12-23: a field hidden for the chosen
+  action is neither judged nor sent.
 * Date: 2026-05-21 (amended 2026-11-04: the picker's words are ADR-0027's display words)
 * Related: ADR-0024 (bulk selection), ADR-0025 (transactions as
   postings list), ADR-0027 (action catalog), ADR-0028 (register
@@ -385,6 +386,17 @@ same day are both offered, so the person must read the chip's direction.
   dropped otherwise. A missing, zero or same-signed second amount is refused.
 - **The price input's symbol is the brokerage's currency**, since price × shares =
   amount.
+
+### Amendment, 2026-12-23 — a hidden field is neither judged nor sent
+
+A field the matrix marks hidden for the chosen action is not validated and not sent,
+whatever the draft holds for it. Switching the action keeps every field in the draft, so
+switching back restores what was typed; only the validation and the request read the
+action's own fields. Before this, a value typed under one action and hidden by a switch
+was still sent: a fee left behind by a switch to Xfr was refused by the server, with no
+field on screen to clear it from, and a hidden half fee pair blocked Save with a reason
+that named no visible field. The server's checks are unchanged (settled by Claude,
+2026-12-23).
 
 ## Consequences
 

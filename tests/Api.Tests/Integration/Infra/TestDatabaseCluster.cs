@@ -137,9 +137,8 @@ public sealed partial class TestDatabaseCluster : IAsyncDisposable
             Database = MaintenanceDatabase,
             Pooling = false,
         }.ConnectionString;
-        await using (var connection = new NpgsqlConnection(bootstrap))
+        await using (var connection = await HarnessConnect.OpenAsync(bootstrap, diagnostics).ConfigureAwait(false))
         {
-            await connection.OpenAsync().ConfigureAwait(false);
             await using var create = new NpgsqlCommand(
                 $"CREATE ROLE {FixtureRole} LOGIN SUPERUSER PASSWORD '{password}'", connection);
             await create.ExecuteNonQueryAsync().ConfigureAwait(false);
@@ -219,8 +218,7 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
     /// Call once its content is final, before <see cref="LockTemplateAsync"/>.</summary>
     public async Task SealTemplateAsync()
     {
-        await using var connection = new NpgsqlConnection(For(_admin, TemplateName));
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await OpenAdminAsync(For(_admin, TemplateName)).ConfigureAwait(false);
         await using (var analyze = new NpgsqlCommand("ANALYZE", connection) { CommandTimeout = 300 })
             await analyze.ExecuteNonQueryAsync().ConfigureAwait(false);
         TemplateFingerprint = await FingerprintAsync(connection).ConfigureAwait(false);
@@ -418,9 +416,8 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
         ValidateName(ownName);
         var names = new List<string>();
         DateTime releasedAt;
-        await using (var connection = new NpgsqlConnection(_admin))
+        await using (var connection = await OpenAdminAsync(_admin).ConfigureAwait(false))
         {
-            await connection.OpenAsync().ConfigureAwait(false);
             await using (var clock = new NpgsqlCommand("SELECT clock_timestamp()", connection))
                 releasedAt = (DateTime)(await clock.ExecuteScalarAsync().ConfigureAwait(false))!;
             await using var command = new NpgsqlCommand(
@@ -469,8 +466,7 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
         // Read before the catalog: a drop that finishes while the catalog is read takes
         // its name out of the pending set, and would otherwise read as a leftover.
         var pending = PendingSnapshot();
-        await using var connection = new NpgsqlConnection(_admin);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await OpenAdminAsync(_admin).ConfigureAwait(false);
         await using var command = new NpgsqlCommand("SELECT datname FROM pg_database ORDER BY datname", connection);
         await using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
         while (await reader.ReadAsync().ConfigureAwait(false))
@@ -602,19 +598,23 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
     /// (<c>CREATE DATABASE</c>, <c>DROP DATABASE</c>).</summary>
     private async Task ExecuteAdminOnAsync(string database, string sql)
     {
-        await using var connection = new NpgsqlConnection(For(_admin, database));
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await OpenAdminAsync(For(_admin, database)).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(sql, connection) { CommandTimeout = 300 };
         await command.ExecuteNonQueryAsync().ConfigureAwait(false);
     }
+
+    /// <summary>An open connection for the fixture's own use, through
+    /// <see cref="HarnessConnect"/>: a stalled connect is retried within a bound, and a
+    /// recovered stall is written to the diagnostics.</summary>
+    private Task<NpgsqlConnection> OpenAdminAsync(string connectionString) =>
+        HarnessConnect.OpenAsync(connectionString, _diagnostics);
 
     private sealed record Session(int Pid, string Database, string User, string Description, bool Idle, DateTime Started);
 
     private async Task<List<Session>> SessionsAsync()
     {
         var sessions = new List<Session>();
-        await using var connection = new NpgsqlConnection(_admin);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await OpenAdminAsync(_admin).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(
             """
             SELECT pid, coalesce(datname, ''), coalesce(usename, ''), coalesce(application_name, ''),
@@ -684,8 +684,7 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
                 + s.Description);
         var problems = await StillThereAfterAsync(present, settle).ConfigureAwait(false);
 
-        await using var connection = new NpgsqlConnection(_admin);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await OpenAdminAsync(_admin).ConfigureAwait(false);
         await using var objects = new NpgsqlCommand(
             "SELECT oid::text || ' owned by ' || pg_get_userbyid(lomowner) FROM pg_largeobject_metadata ORDER BY oid",
             connection);
@@ -702,8 +701,7 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
         if (sessions.Count == 0) return [];
         var remaining = new HashSet<int>(sessions.Keys);
         var deadline = Stopwatch.StartNew();
-        await using var connection = new NpgsqlConnection(_admin);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await OpenAdminAsync(_admin).ConfigureAwait(false);
         while (true)
         {
             await using (var command = new NpgsqlCommand(
@@ -725,8 +723,7 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
     private async Task<IReadOnlyList<string>> SnapshotClusterStateAsync()
     {
         var lines = new List<string>();
-        await using var connection = new NpgsqlConnection(_admin);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await using var connection = await OpenAdminAsync(_admin).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(
             $"""
             SELECT format('role %s super=%s inherit=%s createrole=%s createdb=%s login=%s replication=%s bypassrls=%s connlimit=%s',
@@ -784,9 +781,8 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
             await ExecuteAdminAsync($"CREATE DATABASE {Quote(probe)} TEMPLATE {TemplateName}").ConfigureAwait(false);
             Dictionary<string, string> now;
             var probeAdmin = For(_admin, probe);
-            await using (var connection = new NpgsqlConnection(probeAdmin))
+            await using (var connection = await OpenAdminAsync(probeAdmin).ConfigureAwait(false))
             {
-                await connection.OpenAsync().ConfigureAwait(false);
                 now = await FingerprintAsync(connection).ConfigureAwait(false);
             }
             ClearPool(probeAdmin);
@@ -839,7 +835,7 @@ REVOKE CONNECT, TEMPORARY ON DATABASE template1 FROM PUBLIC;
             }
             catch (Exception ex)
             {
-                _dropFailures.Enqueue($"{name} ({OwnerOf(name)}): {ex.Message}");
+                _dropFailures.Enqueue($"{name} ({OwnerOf(name)}): {HarnessConnect.Brief(ex)}");
             }
             finally
             {

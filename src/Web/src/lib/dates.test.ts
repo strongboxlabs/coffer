@@ -1,4 +1,4 @@
-import { afterEach, describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import * as dates from './dates';
 import {
@@ -7,6 +7,7 @@ import {
     formatLedgerDateLong,
     shiftDateInputValue,
     toDateInputValue,
+    todayInputValue,
 } from './dates';
 
 // All assertions hold regardless of the machine's local timezone:
@@ -86,7 +87,7 @@ describe('the day of every printed date', () => {
         formatInstantDateCompact: { print: dates.formatInstantDateCompact, reads: 'instant' },
     };
     // A date input's value is YYYY-MM-DD, which pads the day by its format.
-    const INPUT_VALUES = ['shiftDateInputValue', 'toDateInputValue', 'todayInputValue'];
+    const INPUT_VALUES = ['serverDayInputValue', 'shiftDateInputValue', 'toDateInputValue', 'todayInputValue'];
 
     it('lists every export of lib/dates', () => {
         expect(Object.keys(dates).sort()).toEqual([...Object.keys(PRINTED), ...INPUT_VALUES].sort());
@@ -154,5 +155,30 @@ describe('shiftDateInputValue', () => {
         // directions should land on the calendar-adjacent day.
         expect(shiftDateInputValue('2026-03-08', 1)).toBe('2026-03-09');
         expect(shiftDateInputValue('2026-03-08', -1)).toBe('2026-03-07');
+    });
+
+    describe('from an empty field', () => {
+        const zone = process.env.TZ;
+        afterEach(() => {
+            vi.useRealTimers();
+            if (zone === undefined) delete process.env.TZ;
+            else process.env.TZ = zone;
+        });
+
+        // An instant whose calendar day differs between UTC and the zone: the evening before
+        // in a zone west of UTC, the morning after in one east of it.
+        it.each([
+            ['America/Los_Angeles', '2026-03-11T03:28:00Z', 1, '2026-03-11'],
+            ['America/Los_Angeles', '2026-03-11T03:28:00Z', -1, '2026-03-09'],
+            ['Pacific/Auckland', '2026-03-10T23:30:00Z', 1, '2026-03-12'],
+            ['Pacific/Auckland', '2026-03-10T23:30:00Z', -1, '2026-03-10'],
+        ])('steps from the day it is where the person is, in %s at %s (%i)', (zoneName, instant, delta, expected) => {
+            process.env.TZ = zoneName;
+            vi.useFakeTimers();
+            vi.setSystemTime(new Date(instant));
+
+            expect(shiftDateInputValue('', delta)).toBe(shiftDateInputValue(todayInputValue(), delta));
+            expect(shiftDateInputValue('', delta)).toBe(expected);
+        });
     });
 });

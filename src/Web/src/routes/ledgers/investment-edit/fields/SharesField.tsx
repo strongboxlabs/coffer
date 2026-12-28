@@ -1,10 +1,10 @@
-import { useId } from 'react';
+import { useId, type ReactNode } from 'react';
 import { sharePlacesRefusalTail } from '../validation';
 import { cn } from '@/lib/cn';
 import { FieldLabel } from '@/components/ui/FieldLabel';
-import { useFieldSizeClass } from '@/components/ui/fieldSize';
+import { FIELD_ERROR_CLASS, LEADING_PAIR_CLASS, useFieldSizeClass, useFieldText } from '@/components/ui/fieldSize';
 import { pendingTextProps } from '@/components/ui/pending';
-import { SHARES_SIGN_RULE } from '../actionLayout';
+import { sharesSignHint } from '../fieldHints';
 import type { LedgerInvestmentAction } from '@/lib/types';
 
 interface SharesFieldProps {
@@ -23,6 +23,8 @@ interface SharesFieldProps {
     placesLimit?: { ledgerId: string; securityId: string; securityName: string; allowed: number } | null;
     /** The save is in flight: the field keeps focus and is read-only (pending.ts). */
     pending?: boolean;
+    /** A control drawn at the input's left edge, in the same box (a phone's sign key). */
+    leading?: ReactNode;
 }
 
 /**
@@ -47,58 +49,55 @@ function SecurityPageLink({ ledgerId, securityId, name }: { ledgerId: string; se
  * Validation (../validation.ts) enforces the sign rule at save time.
  */
 export function SharesField({
-    value, onChange, action, error: plainError, placesLimit, pending,
+    value, onChange, action, error: plainError, placesLimit, pending, leading,
 }: SharesFieldProps) {
     const error = placesLimit ? 'places' : plainError;
     const inputId = useId();
     const sizeClass = useFieldSizeClass();
-    const signRule = SHARES_SIGN_RULE[action];
-    // A transfer of shares is typed as the count moved, positive, whichever register
-    // it is opened from: the source gives them up and the destination acquires them.
-    const signHint = action === 'transfer_shares'
-        ? 'positive (shares moved)'
-        : signRule === 'positive'
-            ? 'positive (shares acquired)'
-            : signRule === 'negative'
-                ? 'negative (shares disposed)'
-                : null;
+    const { note } = useFieldText();
+    const signHint = sharesSignHint(action);
+
+    const input = (
+        <input
+            id={inputId}
+            type="number"
+            // A stored count carries up to 12 places (NUMERIC(25,12)); a step would
+            // mark one finer than it as invalid.
+            step="any"
+            inputMode="decimal"
+            value={value ?? ''}
+            placeholder="0"
+            {...pendingTextProps<HTMLInputElement>(pending)}
+            onChange={(e) => {
+                const v = e.target.value;
+                if (v.length === 0) {
+                    onChange(null);
+                } else {
+                    const n = Number(v);
+                    onChange(Number.isFinite(n) ? n : null);
+                }
+            }}
+            className={cn(
+                'h-control-28px w-full rounded border bg-surface px-2 text-right font-mono text-xs tabular-nums',
+                sizeClass,
+                'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
+                error ? 'border-state-danger' : 'border-border',
+                leading !== undefined && 'min-w-0 flex-1 rounded-l-none border-l-0 focus-visible:ring-0',
+            )}
+            aria-invalid={!!error}
+            aria-describedby={error ? `${inputId}-error` : undefined}
+        />
+    );
 
     return (
         <div className="flex min-w-0 flex-col gap-1 text-xs">
             <FieldLabel htmlFor={inputId}>Shares</FieldLabel>
-            <input
-                id={inputId}
-                type="number"
-                // A stored count carries up to 12 places (NUMERIC(25,12)); a step would
-                // mark one finer than it as invalid.
-                step="any"
-                inputMode="decimal"
-                value={value ?? ''}
-                placeholder="0"
-                {...pendingTextProps<HTMLInputElement>(pending)}
-                onChange={(e) => {
-                    const v = e.target.value;
-                    if (v.length === 0) {
-                        onChange(null);
-                    } else {
-                        const n = Number(v);
-                        onChange(Number.isFinite(n) ? n : null);
-                    }
-                }}
-                className={cn(
-                    'h-control-28px w-full rounded border bg-surface px-2 text-right font-mono text-xs tabular-nums',
-                    sizeClass,
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                    'aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
-                    error ? 'border-state-danger' : 'border-border',
-                )}
-                aria-invalid={!!error}
-                aria-describedby={error ? `${inputId}-error` : undefined}
-            />
+            {leading !== undefined ? <div className={LEADING_PAIR_CLASS}>{leading}{input}</div> : input}
             {error ? (
                 <span
                     id={`${inputId}-error`}
-                    className="text-[0.6875rem] leading-tight text-state-danger"
+                    className={cn(FIELD_ERROR_CLASS, note)}
                 >
                     {placesLimit ? (
                         <>
@@ -112,7 +111,7 @@ export function SharesField({
                     ) : error}
                 </span>
             ) : signHint ? (
-                <span className="text-[0.625rem] leading-tight text-text-subtle">
+                <span className={cn('text-[0.625rem] leading-tight text-text-subtle', note)}>
                     {signHint}
                 </span>
             ) : null}

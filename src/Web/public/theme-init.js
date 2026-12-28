@@ -26,6 +26,30 @@
     document.documentElement.setAttribute('data-density', densityFallback);
   }
 
+  // The colour of the browser's own chrome (the installed app's status bar): the app's
+  // --color-surface for the theme and accent just stamped, a copy of THEME_COLORS in
+  // src/lib/theme.ts. The CSS is not loaded yet, so the values have to be here;
+  // theme.test.ts holds both tables to the generated CSS. The meta is above this script
+  // in index.html and carries the light default, so a page without it is left alone.
+  try {
+    var colors = {
+      'light': { teal: '#ffffff', indigo: '#ffffff', rust: '#ffffff' },
+      'light-hc': { teal: '#ffffff', indigo: '#ffffff', rust: '#ffffff' },
+      'dark': { teal: '#1e293b', indigo: '#35212f', rust: '#272b16' },
+      'dark-hc': { teal: '#0f172a', indigo: '#23101e', rust: '#161a04' }
+    };
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      var root = document.documentElement;
+      meta.setAttribute(
+        'content',
+        colors[root.getAttribute('data-theme')][root.getAttribute('data-accent')]
+      );
+    }
+  } catch (e) {
+    // The meta keeps its static light default.
+  }
+
   // The sidebar's remembered width (FU-051), a copy of readStoredWidth + clampWidth in
   // src/lib/sidebarRail.ts; sidebarRail.test.ts holds the two together. Nothing stored
   // sets nothing, and the rail keeps its 224px token.

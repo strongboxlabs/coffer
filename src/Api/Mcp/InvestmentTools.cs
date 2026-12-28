@@ -368,7 +368,7 @@ public static class InvestmentTools
         "year as its window). " +
         "Every figure that is null carries its own reason beside it (indexUnavailableReason, " +
         "periodReturnUnavailableReason, gainUnavailableReason, mwrUnavailableReason): nothing " +
-        "invested yet (before_first_funding), an emptied account (no_invested_base), and so on. " +
+        "invested yet (before_first_funding), an emptied account, or one left with less than the income or fees paid on it (no_invested_base), and so on. " +
         "Never treat a null as zero or as the last value carried forward. mwrTrailingYear is null " +
         "with the reason under_a_year_covered when nothing was invested as its 12 months opened, " +
         "because annualizing a shorter holding magnifies it. " +
@@ -462,6 +462,97 @@ public static class InvestmentTools
         if (result.Benchmark?.UnavailableReason == ReturnsSeriesReasons.BenchmarkNotInLedger)
             throw NotInLedger(benchmark!, null);
         return result;
+    }
+
+    [McpServerTool(Name = "holdings_performance"), Description(
+        "Each HOLDING's performance over a window, abstracted from buying and selling: one row per " +
+        "security with its cumulative time-weighted total return (price change plus income, a " +
+        "fraction: 0.10 is +10%; not annualized), timeWeightedAnnualized (only when at least a year " +
+        "is covered, else null with reason under_a_year_covered), gain in money, startValue, " +
+        "netBought, income, endShares and endValue (null once the holding is sold), the days " +
+        "covered (coveredFrom, coveredTo, coveredDays: days nothing was held are skipped), soldOn " +
+        "or addedOn when the holding ended or began inside the window, and versusBenchmark (the " +
+        "holding's cumulative less the benchmark's over the same covered days) with a benchmark. " +
+        "HOLDINGS ONLY: brokerage cash and income or fees that belong to no security are not in " +
+        "any row or in the combined line, so the combined line differs from 'returns_series', " +
+        "which includes cash; those income and fees are returned apart as unattributed. " +
+        "Every row is NET OF FEES: a fee posted against a security is negative income. Income " +
+        "(dividends, distributions, interest) counts on its PAY DATE as a distribution out of the " +
+        "holding, equal to reinvesting it at that day's close, so a reinvested dividend is no " +
+        "flow. Purchases and sales, and shares moving in kind into or out of the selected " +
+        "accounts, are measured at the same day's valuation price, so a row measures the holding " +
+        "and not the execution; a move between two selected accounts is nothing. A holding sold in " +
+        "full, or moved out in kind in full, is valued at the position just before it: the " +
+        "same day's close, else the price that position was held at when that was a close; for a sale " +
+        "with neither, the sale's own price (the last trade). Shares moved in kind are valued at the " +
+        "position's own price, and at the basis they carry only when no position was held. " +
+        "Income and fees on a money market, bond or unclassified security are spread over the days since the " +
+        "account's previous payment by the shares the account held and the days it held them, so a payment is " +
+        "measured against the capital that earned it; on a security known to pay on a record date (equity and " +
+        "the like) it counts on its pay date, or at the sale when the account sold out before it. The same security in several selected accounts is one " +
+        "holding, each account's slice converted into the report currency at that day's rate " +
+        "(unhedged): a missing rate nulls that row (reason rate_unavailable, rateUnavailable names " +
+        "each pair and day) and the combined line, never a partial sum. A row whose price is the " +
+        "cost, not a quote, at either end has pricedAtCost true. Sold holdings stay in the " +
+        "table, measured up to the sale. Rows are in a fixed order: still held by end value " +
+        "descending, then sold by sale date descending. " +
+        "combined is the same figures for all the holdings shown pooled on one chain. series " +
+        "gives the dates once (one per period end of interval 'month' | 'quarter' | 'year', the " +
+        "last clamped to now), the combined cumulative fractions, and EVERY holding's cumulative " +
+        "values in the rows' order, one per date (null with the combined line's reasons where not " +
+        "available: never treat a null as zero); which lines to draw is yours to choose. Pass " +
+        "benchmark (one of the ledger's benchmark symbols) to get its cumulative fractions on the " +
+        "same dates, started from 0 the same day as the combined line; a symbol the ledger does " +
+        "not hold is answered with benchmark.unavailableReason benchmark_not_in_ledger, and one " +
+        "that is not a symbol is refused with benchmark-symbol-invalid. showInactive=false hides " +
+        "securities marked inactive (their income and fees included) before anything is computed; " +
+        "it defaults to true. Omit fromUtc for since " +
+        "inception (the first share movement of the holdings the request names, hidden or not); an exclusive toUtc ends the " +
+        "window, and omitted is now. A range of more than 600 period ends is refused. Every " +
+        "response carries computedAt and engineVersion. " + AccountIdsRefusal)]
+    public static async Task<HoldingsPerformanceResult> HoldingsPerformance(
+        InvestmentReportingRepository repository,
+        [Description("Ledger id (GUID) from list_ledgers.")] Guid ledgerId,
+        [Description("Interval between series points: 'month' (default), 'quarter', or 'year'.")]
+        string interval = "month",
+        [Description("Inclusive start (UTC ISO-8601). Omit for since-inception (exact).")]
+        DateTime? fromUtc = null,
+        [Description("Exclusive end (UTC ISO-8601). Omit for now, the end of today as the register " +
+                     "counts it, which is itself counted.")]
+        DateTime? toUtc = null,
+        [Description("One of the ledger's benchmark symbols (for example VT) to draw beside the combined " +
+                     "line and compare each row with. Omit for none.")]
+        string? benchmark = null,
+        [Description("The brokerage accounts (GUIDs from list_accounts, type 'investment'), at most " +
+                     "1000: one for that account in its own currency, several for a group. Omit for the " +
+                     "whole ledger.")]
+        Guid[]? accountIds = null,
+        [Description("The securities (GUIDs from list_securities) to show; the combined line is the " +
+                     "holdings shown. Omit for every security with activity in the window.")]
+        Guid[]? securityIds = null,
+        [Description("True (the default) leaves inactive securities in the roster the other filters make; " +
+                     "false removes the securities marked inactive before anything is computed, so rows, " +
+                     "series and the combined line agree, and their income and fees go with them. Items " +
+                     "that name no security (unattributed) are unchanged either way. The filters narrow " +
+                     "each other: a securityIds pick of inactive securities is empty when false.")]
+        bool showInactive = true,
+        CancellationToken cancellationToken = default)
+    {
+        var bucket = McpArgs.ParseEnum<ReportTimeBucket>(interval, "interval", McpArgs.SeriesIntervals);
+        if (securityIds is { Length: > ReportsEndpoints.MaxSpecListLength })
+            throw new McpRefusalException(
+                $"securityIds names at most {ReportsEndpoints.MaxSpecListLength} securities; it named {securityIds.Length}.");
+        if (benchmark is not null && !BenchmarkSymbol.IsValid(benchmark))
+            throw new McpRefusalException(
+                $"{BusinessError.Codes.BenchmarkSymbolInvalid}: '{benchmark}' is not a benchmark symbol. "
+                + "Pass one of the ledger's benchmark symbols, upper-case, such as VT.");
+
+        // No date: an MCP caller gets the register's own fallback (ScheduledBoundary).
+        return await repository.HoldingsPerformanceAsync(
+                ledgerId, AccountScope(accountIds, null), securityIds is { Length: > 0 } ? securityIds.Distinct().ToList() : null,
+                NormalizeUtc(fromUtc), NormalizeUtc(toUtc), bucket, today: null, cancellationToken, benchmark,
+                showInactive)
+            .ConfigureAwait(false);
     }
 
     private static McpRefusalException NotInLedger(string benchmark, IReadOnlyList<string>? symbols) =>

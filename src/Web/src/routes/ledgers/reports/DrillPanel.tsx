@@ -1,35 +1,21 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useLayoutEffect, useRef } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Download, X } from 'lucide-react';
 
-import { fetchReportLines, fetchReportLinesCsv, reportLinesQuery } from '@/lib/api';
-import { buildAccountNameMap, buildAccountPathMap } from '@/lib/accountPath';
-import { systemCategoryIds } from '@/lib/categoryChip';
-import { triggerDownload } from '@/lib/download';
 import { errorMessage } from '@/lib/errorMessage';
-import { formatCurrency } from '@/lib/money';
 import type { AccountSummary } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { IconButton } from '@/components/ui/IconButton';
 import { dismissOnEscape, useDismissOnPageEscape } from '@/components/ui/popoverDismissal';
-import type { ReportDrill, ReportResult, ReportSpec } from '@/types/report';
+import type { ReportResult, ReportSpec } from '@/types/report';
 
 import { NoRate } from '../home/Money';
 import { ListError } from '../structure/StructureStates';
-import { fullGroupName } from './groupLabel';
-import { openAsTransactions } from './openAsTransactions';
-import { describeRange } from './RangePicker';
-import { countsPerTag, type DrillTarget } from './reportDrill';
-import { exportFileName } from './reportExport';
-import { filterChips, type SpecNames } from './reportFilters';
+import type { DrillTarget } from './reportDrill';
+import type { SpecNames } from './reportFilters';
 import { LineAmount, LineCategory, LineDate, LinePayee } from './ReportLineCells';
-import { windowLabel } from './reportPeriods';
 import type { ReportSearch } from './reportSpec';
-
-const COUNT = new Intl.NumberFormat();
-const countLabel = (n: number, perTag: boolean) =>
-    `${COUNT.format(n)} ${perTag ? 'line' : 'transaction'}${n === 1 ? '' : 's'}`;
+import { useDrillLines } from './useDrillLines';
 
 const TH = 'sticky top-0 z-10 border-b border-border bg-surface-header px-1.5 py-1.5 text-left text-[0.625rem] font-semibold uppercase tracking-wider text-text-subtle';
 
@@ -73,39 +59,11 @@ export function DrillPanel({
     back: ReportSearch;
     onClose: () => void;
 }) {
-    const drill: ReportDrill = { group: target.group, period: target.period, window: target.window };
-    const drillKey = reportLinesQuery(request, drill).toString();
-    const linesQuery = useInfiniteQuery({
-        queryKey: ['report-lines', ledgerId, drillKey],
-        initialPageParam: 0,
-        queryFn: ({ pageParam }) => fetchReportLines(ledgerId, request, drill, pageParam),
-        getNextPageParam: (last) => (last.hasMore ? last.offset + last.limit : undefined),
-    });
-    const first = linesQuery.data?.pages[0];
-    const lines = useMemo(() => linesQuery.data?.pages.flatMap((p) => p.lines) ?? [], [linesQuery.data]);
-    // The currency the panel's figure is in: an account's own when grouped by account.
-    const countedIn = first?.currencyCode ?? target.currencyCode;
-    const paths = useMemo(() => (accounts ? buildAccountPathMap(accounts) : undefined), [accounts]);
-    const ownNames = useMemo(() => (accounts ? buildAccountNameMap(accounts) : undefined), [accounts]);
-    const systemIds = useMemo(() => systemCategoryIds(accounts), [accounts]);
-
-    // What was clicked: the group, then its period, the compared window, or the range.
-    const what = fullGroupName(target.name);
-    const when = target.period
-        ?? (target.window === 'previous'
-            ? (result.previous ? `Previous (${windowLabel(result.previous.fromUtc, result.previous.toUtc)})` : 'Previous')
-            : describeRange(request));
-    const title = `${what} · ${when}`;
-    const filtersLine = filterChips(request, names).map((c) => c.label).join(' · ');
-    const perTag = countsPerTag(request.groupBy, target.group);
-
-    const figure = first !== undefined
-        ? (first.total === null ? <NoRate missing={first.rateUnavailable ?? []} /> : formatCurrency(first.total, first.currencyCode))
-        : (target.amount === null ? <NoRate missing={result.rateUnavailable ?? []} /> : formatCurrency(target.amount, target.currencyCode));
-
-    const openAs = first === undefined ? null : openAsTransactions({
-        request, target, result, accounts, lines, name: title, back,
-    });
+    const {
+        drillKey, linesQuery, first, lines, countedIn, paths, ownNames, systemIds, title, filtersLine, perTag,
+        figure: figureOf, status, shown, openAs, exporting, exportError, exportCsv,
+    } = useDrillLines({ ledgerId, request, target, result, names, accounts, back, reportName });
+    const figure = figureOf.kind === 'withheld' ? <NoRate missing={figureOf.missing} /> : figureOf.text;
 
     useDismissOnPageEscape(true, onClose);
 
@@ -133,21 +91,6 @@ export function DrillPanel({
         };
     }, []);
 
-    const [exporting, setExporting] = useState(false);
-    const [exportError, setExportError] = useState<string | null>(null);
-    const exportCsv = async () => {
-        const fileName = exportFileName(reportName, `${what} ${when}`, 'transactions');
-        setExportError(null);
-        setExporting(true);
-        try {
-            triggerDownload(await fetchReportLinesCsv(ledgerId, request, drill, fileName), fileName);
-        } catch (e) {
-            setExportError(errorMessage(e, 'Could not export these transactions.'));
-        } finally {
-            setExporting(false);
-        }
-    };
-
     return (
         <aside
             aria-label={title}
@@ -173,7 +116,7 @@ export function DrillPanel({
                     <span className="font-mono text-xl font-semibold tabular-nums text-text">{figure}</span>
                     {/* Said as the lines arrive, and again when another figure replaces them. */}
                     <span role="status" className="text-xs text-text-muted">
-                        {first !== undefined ? countLabel(first.count, perTag) : linesQuery.isError ? null : 'Loading…'}
+                        {status}
                     </span>
                 </div>
                 {perTag ? (
@@ -237,11 +180,7 @@ export function DrillPanel({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2.5 text-xs text-text-muted">
-                <span className="mr-auto">
-                    {first === undefined ? null
-                        : linesQuery.hasNextPage ? `Showing ${COUNT.format(lines.length)} of ${COUNT.format(first.count)}`
-                            : `Showing all ${COUNT.format(lines.length)}`}
-                </span>
+                <span className="mr-auto">{shown}</span>
                 <span data-print="hide" className="flex flex-wrap items-center gap-2">
                     {linesQuery.hasNextPage ? (
                         <Button

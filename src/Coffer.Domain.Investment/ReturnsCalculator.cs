@@ -158,8 +158,15 @@ public static class ReturnsCalculator
     /// <summary>One sub-period boundary for TWR: the portfolio value just before
     /// the external flow at that date, and the flow amount (investor perspective:
     /// negative = money in). The first segment is the start (flow = 0, value =
-    /// start MV); the last is the end (flow = 0, value = end MV).</summary>
-    public readonly record struct Boundary(DateTime Date, decimal ValueBeforeFlow, decimal Flow);
+    /// start MV); the last is the end (flow = 0, value = end MV).
+    /// <para><paramref name="Earnings"/> is the net income and fees the scope's own
+    /// holdings posted in the sub-period this boundary ENDS (income less fees; the
+    /// portfolio's earnings, not money crossing its edge). It does not change the
+    /// chained return, which already holds it in the value. It tells the chain
+    /// whether the sub-period's base is the capital that earned it:
+    /// <see cref="TwrChain.Build"/> does not chain a sub-period whose earnings are at
+    /// least its base. Zero when the caller has none.</para></summary>
+    public readonly record struct Boundary(DateTime Date, decimal ValueBeforeFlow, decimal Flow, decimal Earnings = 0m);
 
     /// <summary>
     /// Why <see cref="Twr"/> did or did not produce a rate — the TWR counterpart of
@@ -365,8 +372,22 @@ public static class ReturnsCalculator
         {
             var at = LastAtOrBefore(instant);
             if (at < 0 || _boundaries[at].Date == instant) return null;
-            var baseValue = (double)(_boundaries[at].ValueBeforeFlow - _boundaries[at].Flow);
-            return baseValue > 0 ? _boundaries[at].Date : null;
+            return OpensChainedPeriod(at) ? _boundaries[at].Date : null;
+        }
+
+        // The sub-period ending at `end`, on a positive base: chainable unless its
+        // earnings (income less fees, either sign) are at least that base. Exactly 1x:
+        // the point at which the base stops being the capital at risk, not a tuned size.
+        private static bool IsWellConditioned(Boundary end, decimal baseValue) =>
+            Math.Abs(end.Earnings) < baseValue;
+
+        // Whether the sub-period that STARTS at boundary `at` is chained: a positive
+        // base, and (when a boundary ends it) well conditioned.
+        private bool OpensChainedPeriod(int at)
+        {
+            var baseValue = _boundaries[at].ValueBeforeFlow - _boundaries[at].Flow;
+            if (baseValue <= 0) return false;
+            return at + 1 >= _boundaries.Length || IsWellConditioned(_boundaries[at + 1], baseValue);
         }
 
         private int LastAtOrBefore(DateTime instant)
@@ -414,6 +435,13 @@ public static class ReturnsCalculator
                 // one.
                 if (baseValue <= 0) continue;
 
+                // A base the sub-period's own earnings equal or exceed is not the capital
+                // that earned them (a position sold down to a residual, then credited
+                // with income or charged fees): the ratio is arithmetic on a remainder
+                // and would dominate the compounded return. Not chained, as a stretch
+                // with no base is not; the next sub-period starts from the value here.
+                if (!IsWellConditioned(b[k], b[k - 1].ValueBeforeFlow - b[k - 1].Flow)) continue;
+
                 chain._factor[k] *= (double)b[k].ValueBeforeFlow / baseValue;
                 chain._covered[k] += Math.Max(0.0, (b[k].Date - b[k - 1].Date).TotalDays);
                 chain._started[k] = true;
@@ -452,7 +480,7 @@ public static class ReturnsCalculator
             }
 
             var baseValue = (double)(_boundaries[at].ValueBeforeFlow - _boundaries[at].Flow);
-            if (baseValue <= 0)
+            if (!OpensChainedPeriod(at))
                 return new(
                     _started[at] ? TwrReadState.NoInvestedBase : TwrReadState.BeforeFirstFunding,
                     _factor[at], _covered[at]);

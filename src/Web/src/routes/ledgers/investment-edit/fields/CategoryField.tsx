@@ -1,6 +1,6 @@
-import { useCallback } from 'react';
 import type { AccountSummary, FrequentCounterpartiesResponse } from '@/lib/types';
 import { AccountCategoryPicker } from '@/components/register/AccountCategoryPicker';
+import { CATEGORY_PLACEHOLDER, isCategoryEligible } from './pickerEligibility';
 
 interface CategoryFieldProps {
     /** All accounts in the ledger; the picker filters to the `category` type
@@ -44,19 +44,15 @@ interface CategoryFieldProps {
 export function CategoryField({
     accounts, frequent, valueId, onChangeId, error, pending,
 }: CategoryFieldProps) {
-    const isEligible = useCallback(
-        (a: AccountSummary) => a.isActive && a.accountType === 'category',
-        [],
-    );
     return (
         <AccountCategoryPicker
             accounts={accounts}
-            isEligible={isEligible}
+            isEligible={isCategoryEligible}
             frequent={frequent}
             valueId={valueId}
             onChangeId={onChangeId}
             label="Category"
-            placeholder="Pick a category…"
+            placeholder={CATEGORY_PLACEHOLDER}
             ariaLabel="Category"
             error={error}
             pending={pending}

@@ -8,6 +8,7 @@ import { RatesFetchedThrough } from '@/components/RatesFetchedThrough';
 import { PointSelect } from '@/components/chart/PointSelect';
 import { Bar } from '@/components/chart/Series';
 import { band, extent, vertical } from '@/components/chart/scale';
+import { PHONE_FIELD_TEXT } from '@/components/ui/fieldSize';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { fetchNetWorthHistory } from '@/lib/api';
 import { cn } from '@/lib/cn';
@@ -63,6 +64,8 @@ export function NetWorthWidget() {
     }
 
     const o = overview.data;
+    // Notes print at the phone's 13px note size on its Overview, the desktop's 12px elsewhere.
+    const noteSize = home.phone ? PHONE_FIELD_TEXT.note : 'text-xs';
     const c = o.currencyCode;
     const comparison = o.comparison;
     // Every rate a figure here needed and the ledger does not hold (ADR-0114 D9): each
@@ -79,7 +82,7 @@ export function NetWorthWidget() {
                     <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
                         <span className="text-text-muted">Change since {formatLedgerDateCompact(comparison.since)}</span>
                         {comparison.noHistory ? (
-                            <span className="text-text-muted">— <span className="text-xs">no history at {formatLedgerDateCompact(comparison.since)}</span></span>
+                            <span className="text-text-muted">— <span className={noteSize}>no history at {formatLedgerDateCompact(comparison.since)}</span></span>
                         ) : (
                             <Money amount={comparison.netWorth.change} currency={c} tone="news" rateUnavailable={[...o.rateUnavailable, ...comparison.rateUnavailable]} />
                         )}
@@ -132,7 +135,7 @@ function History({ months, since, explained }: {
     const monthEnds = history.data.points.slice(0, -1).filter((p) => !p.noHistory).length;
     if (monthEnds < 3) {
         return (
-            <p className="text-xs text-text-muted">
+            <p className={cn('text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-xs')}>
                 Net worth history appears after three month-ends: {monthEnds} so far.
             </p>
         );
@@ -162,6 +165,7 @@ function Bars({ history, slots, since }: {
     slots: readonly NetWorthHistoryPoint[];
     since: string;
 }) {
+    const home = useHome();
     const initial = slots.findIndex((p) => p.asOf.slice(0, 10) === since);
     const [selected, setSelected] = useState<number | null>(initial >= 0 ? initial : null);
     const c = history.currencyCode;
@@ -192,7 +196,7 @@ function Bars({ history, slots, since }: {
     return (
         <div>
             {selectedPoint !== undefined && selected !== null ? (
-                <p className="text-xs text-text-muted" aria-live="polite">
+                <p className={cn('text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-xs')} aria-live="polite">
                     Selected {name(selected)}:{' '}
                     {selectedPoint.netWorth === null
                         ? <NoRate missing={selectedPoint.rateUnavailable} />
@@ -260,7 +264,7 @@ function Bars({ history, slots, since }: {
                 <span>Today</span>
             </div>
             {unpriced.length > 0 ? (
-                <p className="mt-1 text-xs text-text-muted">
+                <p className={cn('mt-1 text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-xs')}>
                     {unpriced.map(({ p, i }) => `○ ${name(i)}: ${p.unpricedSecurityCount} holding${p.unpricedSecurityCount === 1 ? '' : 's'} unpriced`).join('; ')}; valued at cost.
                 </p>
             ) : null}

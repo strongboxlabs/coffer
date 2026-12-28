@@ -409,6 +409,8 @@ describe('RestoreBackupCard', () => {
         // resolve, so it says so rather than spinning a reassuring message —
         // and it must NOT claim completion.
         expect(await screen.findByText(/still restoring/i)).toBeInTheDocument();
+        // An installed app has no reload button to find: the instruction names the app.
+        expect(screen.getByText(/Reload Coffer in a\s+moment\./)).toBeInTheDocument();
         expect(screen.queryByText(/restore complete/i)).not.toBeInTheDocument();
         expect(navigate).not.toHaveBeenCalled();
     });

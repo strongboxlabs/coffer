@@ -9,11 +9,14 @@ namespace Coffer.Api.Tests.Unit;
 /// and go. Fails closed in both directions, with the list.
 /// </summary>
 /// <remarks>
-/// <para>The shards run in parallel, so the .NET job costs what its slowest shard costs. The
-/// <c>rest</c> shard is the complement of the others (<c>scripts/dotnet-shard-filters.sh</c>), so a
-/// class with no line still runs, in <c>rest</c>: a missing line is never a coverage hole, only
-/// cost. But every class added since the last rebalance lands on that one shard, and it then runs
-/// alone for the job's last minutes. A line whose class is gone is weight the packing still counts.</para>
+/// <para>Two topologies read the assignment. In the static shards, which run in parallel, the .NET
+/// job costs what its slowest shard costs; the <c>rest</c> shard is the complement of the others
+/// (<c>scripts/dotnet-shard-filters.sh</c>), so a class with no line still runs, in <c>rest</c>: a
+/// missing line is never a coverage hole, only cost, but every class added since the last rebalance
+/// lands on that one shard, which then runs alone for the job's last minutes. In the class queue
+/// (<c>scripts/dotnet-queue.sh</c>, ADR-0128) the line supplies the class's seconds, which order the
+/// queue longest first; a class with no line is unlisted and runs first. A line whose class is gone
+/// is weight the packing still counts, and a stale order entry.</para>
 /// <para>A class is named as the per-class timings name it (<c>scripts/test-class-timings.sh</c>):
 /// a test's name less its arguments and its method, which is the full name of the type that holds
 /// the test, a nested type's with a <c>+</c>. The test classes are the types xUnit discovers: public,

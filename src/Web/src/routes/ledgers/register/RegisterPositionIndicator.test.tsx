@@ -14,24 +14,42 @@ describe('RegisterPositionIndicator', () => {
         expect(screen.getByTestId('register-position-readout')).toHaveTextContent('1,001 to 2,000 of 38,344');
     });
 
-    it('places the marker at the window\'s share of the whole, and keeps a sliver visible', () => {
-        const { rerender } = render(
+    it('draws the readout and nothing else, so no second bar sits beside the native scrollbar', () => {
+        const { container } = render(
             <RegisterPositionIndicator position={{ first: 251, last: 500, total: 1_000 }} />,
         );
-        const thumb = () => screen.getByTestId('register-position-marker').lastElementChild as HTMLElement;
-        expect(thumb().style.top).toBe('25%');
-        expect(thumb().style.height).toBe('25%');
-
-        rerender(<RegisterPositionIndicator position={{ first: 5_001, last: 5_100, total: 100_000 }} />);
-        expect(thumb().style.top).toBe('5%');
-        // 0.1% of the whole is below the sliver floor.
-        expect(thumb().style.height).toBe('1.5%');
+        const readout = screen.getByTestId('register-position-readout');
+        expect(readout).toHaveTextContent('251 to 500 of 1,000');
+        expect(Array.from(container.children)).toEqual([readout]);
+        expect(readout.children).toHaveLength(0);
     });
 
     it('is not a pointer target and claims no row index', () => {
         render(<RegisterPositionIndicator position={{ first: 1, last: 50, total: 50 }} />);
         expect(screen.getByTestId('register-position-readout').className).toContain('pointer-events-none');
-        expect(screen.getByTestId('register-position-marker')).toHaveAttribute('aria-hidden', 'true');
         expect(screen.queryByRole('scrollbar')).not.toBeInTheDocument();
+    });
+});
+
+describe('RegisterPositionIndicator, phone variant', () => {
+    const position = { first: 1, last: 50, total: 214 };
+
+    it('puts the readout at the bottom left, in the phone\'s smallest text, and keeps the desktop\'s corner otherwise', () => {
+        const { rerender } = render(<RegisterPositionIndicator position={position} variant="phone" />);
+        const readout = () => screen.getByTestId('register-position-readout');
+        expect(readout()).toHaveClass('bottom-3', 'left-4', 'text-[0.8125rem]');
+        expect(readout()).not.toHaveClass('right-3');
+        expect(readout()).toHaveTextContent('1 to 50 of 214');
+
+        rerender(<RegisterPositionIndicator position={position} />);
+        expect(readout()).toHaveClass('bottom-2', 'right-3', 'text-[0.6875rem]');
+        expect(readout()).not.toHaveClass('left-4');
+    });
+
+    it('draws only the readout, which takes no pointer events', () => {
+        const { container } = render(<RegisterPositionIndicator position={position} variant="phone" />);
+        const readout = screen.getByTestId('register-position-readout');
+        expect(readout).toHaveClass('pointer-events-none');
+        expect(Array.from(container.children)).toEqual([readout]);
     });
 });

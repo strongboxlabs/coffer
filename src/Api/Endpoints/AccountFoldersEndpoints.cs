@@ -51,9 +51,11 @@ public static class AccountFoldersEndpoints
         BusinessError.Problem(BusinessError.Codes.AccountFolderNameTaken,
             "A folder with that name already exists in the same place.");
 
-    private static IResult Changed() =>
+    // internal so a test can read the sentence: the refusal is reachable only through a
+    // lost race. It names Coffer because an installed app has no reload button (ADR-0133 D6).
+    internal static IResult Changed() =>
         BusinessError.Problem(BusinessError.Codes.AccountFolderChanged,
-            "The folders were changed by someone else at the same time. Nothing was changed; reload and try again.");
+            "The folders were changed by someone else at the same time. Nothing was changed; reload Coffer and try again.");
 
     private static IResult? NameProblem(string? name) =>
         AccountFoldersRepository.CheckName(name) switch

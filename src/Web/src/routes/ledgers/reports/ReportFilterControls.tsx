@@ -1,16 +1,14 @@
 import {
-    useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
+    useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
     type MutableRefObject, type ReactNode, type RefObject,
 } from 'react';
-import { useQuery } from '@tanstack/react-query';
 
-import { fetchPayees, fetchSecurities, fetchTags } from '@/lib/api';
 import { cn } from '@/lib/cn';
 import { CheckList, LinkButton } from '@/components/ui/CheckList';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { PillField } from '@/components/ui/PillField';
-import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import {
     dismissOnEscape,
     happenedInside,
@@ -18,18 +16,17 @@ import {
     useReturnFocusOnClose,
 } from '@/components/ui/popoverDismissal';
 import type { AccountSummary } from '@/lib/types';
-import type { ReportCleared, ReportSpec } from '@/types/report';
+import type { ReportSpec } from '@/types/report';
 
+import type { ReportAccountScope } from './reportFilterOptions';
+import { TAX_TREATMENTS, TAX_TREATMENT_LABELS, activeFilterCount } from './reportFilters';
 import {
-    NO_PAYEE_ID, UNTAGGED_ID, accountOptions, categoryOptions, payeeOptions, payeeRowId, securityOptions,
-    tagOptions, type ReportAccountScope,
-} from './reportFilterOptions';
-import {
-    NO_PAYEE_LABEL, TAX_TREATMENTS, TAX_TREATMENT_LABELS, UNTAGGED_LABEL, activeFilterCount, clearAllFilters,
-    inTreatmentOrder, namers, type FilterDim,
-} from './reportFilters';
+    CLEARED_CHOICES, FILTER_TEXT_PLACEHOLDER, MAX_FILTER_TEXT_LENGTH, PR1_FIELDS, filterTextPatch, useReportFilterModel,
+    type ReportFilterField,
+} from './useReportFilterModel';
 
 export type { ReportAccountScope } from './reportFilterOptions';
+export type { ReportFilterField } from './useReportFilterModel';
 
 /**
  * The report's Filter popover (ADR-0104): which postings a report counts, by
@@ -48,37 +45,14 @@ export type { ReportAccountScope } from './reportFilterOptions';
  * the investment reports' Securities and Tax treatment (ADR-0118 D1), and offers only the
  * accounts it can cover (`accountScope`). What a field reads (tags, payees,
  * securities) is read only when the field is shown.
+ *
+ * The reads, the rows of each list and the patch each change writes are
+ * useReportFilterModel's, which the phone's filter sheet reads too; this is the
+ * popover that draws them, with its own timing for typed text.
  */
-
-/** A field of the Filter popover: a filter (reportFilters' FilterDim) the report reads. */
-export type ReportFilterField = FilterDim;
-
-/** PR 1's popover: the aggregation's and the Transactions report's filters. */
-const PR1_FIELDS: readonly ReportFilterField[] = ['accounts', 'categories', 'payees', 'tags', 'amount', 'text', 'cleared'];
-
-/*
- * The accounts the Accounts field offers (ReportAccountScope, reportFilterOptions).
- * `all` is PR 1's and `real` says the same thing by its name: every real account,
- * closed ones too (ADR-0085), never a category or a Holdings sibling (the system's
- * own). `brokerages` is the investment reports' and Returns': the investment
- * accounts, each as its brokerage.
- */
-
-const CLEARED_OPTIONS: readonly SegmentedOption<'All' | ReportCleared>[] = [
-    { value: 'All', label: 'All' },
-    { value: 'Cleared', label: 'Cleared' },
-    { value: 'NotCleared', label: 'Not cleared' },
-];
 
 /** The popover's fields' look: the register filter's dense field. */
 const FIELD = 'h-control-28px w-full rounded border border-border bg-surface px-2 text-xs';
-
-/**
- * The most text the server reads (ReportsEndpoints.MaxSpecTextLength); it refuses a
- * longer one. Both count UTF-16 code units, and the text is trimmed before it is
- * sent, so what the field holds is never refused.
- */
-const MAX_TEXT_LENGTH = 500;
 
 export function ReportFilterControls({
     ledgerId,
@@ -195,22 +169,8 @@ function FilterPanel({
     fields: readonly ReportFilterField[];
     accountScope: ReportAccountScope;
 }) {
-    const shows = (field: ReportFilterField) => fields.includes(field);
-    // Read when the popover opens, under the keys every tag, payee and security list
-    // shares, and only for a field the popover shows.
-    const tagsQuery = useQuery({ queryKey: ['tags', ledgerId], queryFn: () => fetchTags(ledgerId), enabled: shows('tags') });
-    const payeesQuery = useQuery({ queryKey: ['payees', ledgerId], queryFn: () => fetchPayees(ledgerId), enabled: shows('payees') });
-    const securitiesQuery = useQuery({
-        queryKey: ['securities', ledgerId],
-        queryFn: () => fetchSecurities(ledgerId),
-        enabled: shows('securities'),
-    });
-    const tags = tagsQuery.data;
-    const look = namers({ accounts, tags, securities: securitiesQuery.data });
-    // A pill's name: "…" while the names are on their way, never "gone" before
-    // anything has been read (as the chips say it, filterChips).
-    const named = (name: ((id: string) => string | undefined) | undefined, id: string) =>
-        name === undefined ? '…' : name(id) ?? '(no longer exists)';
+    const model = useReportFilterModel({ ledgerId, spec, onChange, accounts, fields, accountScope });
+    const { shows } = model;
     const panelRef = useRef<HTMLDivElement>(null);
 
     // Text is applied when typing pauses, on Enter, and as the popover closes. The
@@ -228,57 +188,20 @@ function FilterPanel({
         setText((typed) => (typed.trim() === (spec.text ?? '') ? typed : spec.text ?? ''));
     }, [spec.text]);
     useEffect(() => {
-        const next = text.trim() === '' ? undefined : text.trim();
+        const next = filterTextPatch(text).text;
         if (next === spec.text) return;
         const t = setTimeout(() => onChangeRef.current({ text: next }), 300);
         return () => clearTimeout(t);
     }, [text, spec.text]);
     useLayoutEffect(() => {
         applyTextRef.current = () => {
-            const next = text.trim() === '' ? undefined : text.trim();
+            const next = filterTextPatch(text).text;
             if (next !== spec.text) onChangeRef.current({ text: next });
         };
         return () => { applyTextRef.current = null; };
     }, [applyTextRef, text, spec.text]);
 
-    const accountIds = spec.accountIds ?? [];
-    const securityIds = spec.securityIds ?? [];
-    const treatments = spec.taxTreatments ?? [];
-    const categoryIds = spec.categoryIds ?? [];
-    const payees = spec.payees ?? [];
-    const tagIds = spec.tagIds ?? [];
-    const list = <T,>(values: readonly T[]): T[] | undefined => (values.length > 0 ? [...values] : undefined);
-
-    // The rows of each list, built when what they read changes, not on every
-    // change of the spec: a ledger's payees run to thousands.
-    const [showClosed, setShowClosed] = useState(true);
-    const accountRows = useMemo(
-        () => accountOptions(accounts ?? [], accountScope, showClosed, spec.accountIds ?? []),
-        [accounts, accountScope, showClosed, spec.accountIds],
-    );
-    const [showInactive, setShowInactive] = useState(true);
-    const categoryRows = useMemo(
-        () => categoryOptions(accounts ?? [], showInactive, spec.categoryIds ?? []),
-        [accounts, showInactive, spec.categoryIds],
-    );
-    const securityRows = useMemo(() => securityOptions(securitiesQuery.data ?? []), [securitiesQuery.data]);
-    const payeeRows = useMemo(() => payeeOptions(payeesQuery.data ?? []), [payeesQuery.data]);
-    const tagRows = useMemo(() => tagOptions(tags ?? []), [tags]);
-    const payeeSelected = useMemo(
-        () => [...(spec.payees ?? []).map(payeeRowId), ...(spec.noPayee ? [NO_PAYEE_ID] : [])],
-        [spec.payees, spec.noPayee],
-    );
-    const tagSelected = useMemo(
-        () => [...(spec.tagIds ?? []), ...(spec.untagged ? [UNTAGGED_ID] : [])],
-        [spec.tagIds, spec.untagged],
-    );
-    const loading = (read: boolean) => (read ? 'No matches' : 'Loading…');
-    const num = (v: string): number | undefined => {
-        const n = Number(v);
-        return v.trim() === '' || Number.isNaN(n) ? undefined : Math.abs(n);
-    };
-
-    const count = activeFilterCount(spec);
+    const { count } = model;
 
     return (
         <div
@@ -292,8 +215,8 @@ function FilterPanel({
             {shows('accounts') ? (
                 <PillField
                     label="Accounts"
-                    values={accountIds.map((v) => ({ key: v, name: named(look.account, v) }))}
-                    onRemove={(v) => onChange({ accountIds: list(accountIds.filter((x) => x !== v)) })}
+                    values={model.accounts.pills}
+                    onRemove={model.accounts.removePill}
                     field={(fieldRef) => (
                         <CheckList
                             label="Accounts"
@@ -301,16 +224,16 @@ function FilterPanel({
                             // A real account the money moved in, closed ones too
                             // (ADR-0085); a Holdings sibling is the system's own.
                             // The investment reports cover brokerages only.
-                            options={accountRows}
-                            selected={accountIds}
-                            onChange={(ids) => onChange({ accountIds: list(ids) })}
-                            emptyText={loading(accounts !== undefined)}
+                            options={model.accounts.rows}
+                            selected={model.accounts.selected}
+                            onChange={model.accounts.select}
+                            emptyText={model.accounts.emptyText}
                             extra={(
                                 <Checkbox
                                     label="Show closed accounts"
                                     wrapperClassName="text-xs"
-                                    checked={showClosed}
-                                    onChange={(e) => setShowClosed(e.target.checked)}
+                                    checked={model.accounts.showClosed}
+                                    onChange={(e) => model.accounts.setShowClosed(e.target.checked)}
                                 />
                             )}
                         />
@@ -320,16 +243,16 @@ function FilterPanel({
             {shows('securities') ? (
                 <PillField
                     label="Securities"
-                    values={securityIds.map((v) => ({ key: v, name: named(look.security, v) }))}
-                    onRemove={(v) => onChange({ securityIds: list(securityIds.filter((x) => x !== v)) })}
+                    values={model.securities.pills}
+                    onRemove={model.securities.removePill}
                     field={(fieldRef) => (
                         <CheckList
                             label="Securities"
                             inputRef={fieldRef}
-                            options={securityRows}
-                            selected={securityIds}
-                            onChange={(ids) => onChange({ securityIds: list(ids) })}
-                            emptyText={loading(securitiesQuery.data !== undefined)}
+                            options={model.securities.rows}
+                            selected={model.securities.selected}
+                            onChange={model.securities.select}
+                            emptyText={model.securities.emptyText}
                         />
                     )}
                 />
@@ -341,8 +264,8 @@ function FilterPanel({
                     </legend>
                     <div className="flex items-center gap-3">
                         {/* Every treatment ticked is a list of all five, never no filter. */}
-                        <LinkButton onClick={() => onChange({ taxTreatments: [...TAX_TREATMENTS] })}>Select all</LinkButton>
-                        <LinkButton onClick={() => onChange({ taxTreatments: undefined })}>Clear</LinkButton>
+                        <LinkButton onClick={model.taxTreatments.selectAll}>Select all</LinkButton>
+                        <LinkButton onClick={model.taxTreatments.clear}>Clear</LinkButton>
                     </div>
                     <div className="flex flex-col gap-1 pt-0.5">
                         {TAX_TREATMENTS.map((t) => (
@@ -350,14 +273,10 @@ function FilterPanel({
                                 key={t}
                                 label={TAX_TREATMENT_LABELS[t]}
                                 wrapperClassName="text-xs"
-                                checked={treatments.includes(t)}
+                                checked={model.taxTreatments.selected.includes(t)}
                                 // Kept in the list's order; the last one off is no
                                 // filter, never an empty list that matches nothing.
-                                onChange={(e) => onChange({
-                                    taxTreatments: list(inTreatmentOrder(e.target.checked
-                                        ? [...treatments, t]
-                                        : treatments.filter((x) => x !== t))),
-                                })}
+                                onChange={(e) => model.taxTreatments.set(t, e.target.checked)}
                             />
                         ))}
                     </div>
@@ -369,27 +288,24 @@ function FilterPanel({
             {shows('categories') ? (
                 <PillField
                     label="Categories · includes subcategories"
-                    values={categoryIds.map((v) => ({
-                        key: v,
-                        name: named(look.categoryPath && ((id) => look.categoryPath!(id)?.join('/')), v),
-                    }))}
-                    onRemove={(v) => onChange({ categoryIds: list(categoryIds.filter((x) => x !== v)) })}
+                    values={model.categories.pills}
+                    onRemove={model.categories.removePill}
                     field={(fieldRef) => (
                         <CheckList
                             label="Categories"
                             inputRef={fieldRef}
                             // Every category, the ledger's Uncategorized and
                             // inactive ones among them: a report reads history.
-                            options={categoryRows}
-                            selected={categoryIds}
-                            onChange={(ids) => onChange({ categoryIds: list(ids) })}
-                            emptyText={loading(accounts !== undefined)}
+                            options={model.categories.rows}
+                            selected={model.categories.selected}
+                            onChange={model.categories.select}
+                            emptyText={model.categories.emptyText}
                             extra={(
                                 <Checkbox
                                     label="Show inactive categories"
                                     wrapperClassName="text-xs"
-                                    checked={showInactive}
-                                    onChange={(e) => setShowInactive(e.target.checked)}
+                                    checked={model.categories.showInactive}
+                                    onChange={(e) => model.categories.setShowInactive(e.target.checked)}
                                 />
                             )}
                         />
@@ -399,24 +315,16 @@ function FilterPanel({
             {shows('payees') ? (
                 <PillField
                     label="Payees"
-                    values={[
-                        ...payees.map((p) => ({ key: `p:${p}`, name: p })),
-                        ...(spec.noPayee ? [{ key: 'none', name: NO_PAYEE_LABEL }] : []),
-                    ]}
-                    onRemove={(key) => onChange(key === 'none'
-                        ? { noPayee: undefined }
-                        : { payees: list(payees.filter((p) => `p:${p}` !== key)) })}
+                    values={model.payees.pills}
+                    onRemove={model.payees.removePill}
                     field={(fieldRef) => (
                         <CheckList
                             label="Payees"
                             inputRef={fieldRef}
-                            options={payeeRows}
-                            selected={payeeSelected}
-                            onChange={(ids) => onChange({
-                                payees: list(ids.filter((id) => id !== NO_PAYEE_ID).map((id) => id.slice(2))),
-                                noPayee: ids.includes(NO_PAYEE_ID) ? true : undefined,
-                            })}
-                            emptyText={loading(payeesQuery.data !== undefined)}
+                            options={model.payees.rows}
+                            selected={model.payees.selected}
+                            onChange={model.payees.select}
+                            emptyText={model.payees.emptyText}
                         />
                     )}
                 />
@@ -424,25 +332,17 @@ function FilterPanel({
             {shows('tags') ? (
                 <PillField
                     label="Tags"
-                    values={[
-                        ...tagIds.map((v) => ({ key: v, name: named(look.tag, v) })),
-                        ...(spec.untagged ? [{ key: '__untagged__', name: UNTAGGED_LABEL }] : []),
-                    ]}
-                    onRemove={(key) => onChange(key === '__untagged__'
-                        ? { untagged: undefined }
-                        : { tagIds: list(tagIds.filter((x) => x !== key)) })}
+                    values={model.tags.pills}
+                    onRemove={model.tags.removePill}
                     field={(fieldRef) => (
                         <CheckList
                             label="Tags"
                             inputRef={fieldRef}
                             // A row is a tag's id, which is what the spec keeps.
-                            options={tagRows}
-                            selected={tagSelected}
-                            onChange={(ids) => onChange({
-                                tagIds: list(ids.filter((id) => id !== UNTAGGED_ID)),
-                                untagged: ids.includes(UNTAGGED_ID) ? true : undefined,
-                            })}
-                            emptyText={loading(tags !== undefined)}
+                            options={model.tags.rows}
+                            selected={model.tags.selected}
+                            onChange={model.tags.select}
+                            emptyText={model.tags.emptyText}
                         />
                     )}
                 />
@@ -453,8 +353,8 @@ function FilterPanel({
                         <Field label="Amount min">
                             <MoneyInput
                                 currency={amountCurrency}
-                                value={spec.minAmount ?? ''}
-                                onValueChange={(t) => onChange({ minAmount: num(t) })}
+                                value={model.amount.min}
+                                onValueChange={model.amount.setMin}
                                 aria-label="Amount min"
                                 className={FIELD}
                             />
@@ -462,8 +362,8 @@ function FilterPanel({
                         <Field label="Amount max">
                             <MoneyInput
                                 currency={amountCurrency}
-                                value={spec.maxAmount ?? ''}
-                                onValueChange={(t) => onChange({ maxAmount: num(t) })}
+                                value={model.amount.max}
+                                onValueChange={model.amount.setMax}
                                 aria-label="Amount max"
                                 className={FIELD}
                             />
@@ -487,9 +387,9 @@ function FilterPanel({
                             e.preventDefault();
                             applyTextRef.current?.();
                         }}
-                        placeholder="Payee, memo, check #, category or tag"
+                        placeholder={FILTER_TEXT_PLACEHOLDER}
                         aria-label="Text"
-                        maxLength={MAX_TEXT_LENGTH}
+                        maxLength={MAX_FILTER_TEXT_LENGTH}
                         className={FIELD}
                     />
                 </Field>
@@ -501,9 +401,9 @@ function FilterPanel({
                     </span>
                     <SegmentedControl
                         label="Cleared"
-                        options={CLEARED_OPTIONS}
-                        value={spec.cleared ?? 'All'}
-                        onChange={(v) => onChange({ cleared: v === 'All' ? undefined : v })}
+                        options={CLEARED_CHOICES}
+                        value={model.cleared.value}
+                        onChange={model.cleared.set}
                     />
                 </div>
             ) : null}
@@ -515,7 +415,7 @@ function FilterPanel({
                     <button
                         type="button"
                         onClick={() => {
-                            onChange(clearAllFilters());
+                            model.clearAll();
                             setText('');
                             // The link goes with the filters; focus stays in the
                             // popover rather than falling to the page (ADR-0023 §L).

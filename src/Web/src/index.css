@@ -181,19 +181,27 @@
      * contents. At 0.8x an `h-7` icon button would be 22.4px around 13px
      * text, and at 1.2x a primary button would be 48px.
      *
-     * Seven values, which is more than a scale wants, but each is load-bearing
+     * Eleven values, which is more than a scale wants, but each is load-bearing
      * somewhere: 28px is the dense register control and Button's in-row `xs`,
-     * 36/40/44 are Button's other sizes, 24 and 32 are the sidebar disc and the
-     * day-of-week toggle, and 20px is the compact kebab that fits a ~23px
-     * sidebar nav row.
+     * 36/40/44/48 are Button's other sizes, 24 and 32 are the sidebar disc and the
+     * day-of-week toggle, 20px is the compact kebab that fits a ~23px sidebar nav
+     * row, and 22, 26 and 30px are the phone register's status glyph (selecting,
+     * resting) and its lot card's table rows.
      */
     --spacing-control-20px: 1.25rem;
     --spacing-control-24px: 1.5rem;
     --spacing-control-28px: 1.75rem;
+    --spacing-control-30px: 1.875rem; /* the phone lot card's table rows */
     --spacing-control-32px: 2rem;
     --spacing-control-36px: 2.25rem;
     --spacing-control-40px: 2.5rem;
     --spacing-control-44px: 2.75rem;
+    /* Button's `touch` size, the phone's primary targets. */
+    --spacing-control-48px: 3rem;
+    /* The phone register's status glyph, drawn inside a 44px target. */
+    --spacing-control-26px: 1.625rem;
+    /* The same glyph while a register is selecting, drawn inline in the date line. */
+    --spacing-control-22px: 1.375rem;
 
     /* Fixed boxes — dropdown widths, label columns, scroll caps, progress
        bars, and the register's scroll gutter. Named by PIXEL rather than by
@@ -204,12 +212,28 @@
     --spacing-fixed-8px: 0.5rem;
     --spacing-fixed-6px: 0.375rem;
     --spacing-fixed-12px: 0.75rem;
+    /* The phone tag sheet's colour bar, beside a 24px checkbox. */
+    --spacing-fixed-18px: 1.125rem;
+    --spacing-fixed-36px: 2.25rem; /* the bulk strip's edge fade */
+    /* The phone title bar's ledger crumb: at most this share of the row. */
+    --spacing-crumb-max: 44%;
     --spacing-fixed-40px: 2.5rem;
     --spacing-fixed-48px: 3rem;
+    /* The phone editor's footer summary row: a headline and its detail beside a 20px figure. */
+    --spacing-fixed-46px: 2.875rem;
+    /* The phone layouts' rows and bars: a lead gutter or sheet row (52), a bulk strip or
+       editor header (60), and the room a list leaves under its last row for a docked bar (84). */
+    --spacing-fixed-52px: 3.25rem;
     --spacing-fixed-56px: 3.5rem; /* the collapsed sidebar rail (FU-051) */
+    --spacing-fixed-60px: 3.75rem;
     --spacing-fixed-64px: 4rem;
     --spacing-fixed-80px: 5rem;
+    --spacing-fixed-84px: 5.25rem;
     --spacing-fixed-96px: 6rem;
+    /* The screen's top a phone picker sheet leaves clear: the editor's own header stays in view. */
+    --spacing-fixed-112px: 7rem;
+    /* A notice's seat above a docked bar (100) and a floating button (60). */
+    --spacing-fixed-116px: 7.25rem;
     --spacing-fixed-128px: 8rem;
     --spacing-fixed-160px: 10rem;
     --spacing-fixed-176px: 11rem;
@@ -271,6 +295,50 @@
     &::-webkit-scrollbar-track {
         background: transparent;
     }
+}
+
+/*
+ * The room a screen leaves for a device's own chrome: the home indicator under a docked
+ * bar, the notch over a title bar. `env(safe-area-inset-*)` is 0 where there is none, so
+ * these cost nothing on a desktop; they are named utilities because an arbitrary
+ * `pb-[env(...)]` is off the spacing ramp (spacingScale.test.ts). They set the inset and
+ * nothing more, so put them on a wrapper whose child carries the bar's own padding.
+ */
+@utility pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+}
+
+@utility pt-safe {
+    padding-top: env(safe-area-inset-top);
+}
+
+@utility pl-safe {
+    padding-left: env(safe-area-inset-left);
+}
+
+@utility pr-safe {
+    padding-right: env(safe-area-inset-right);
+}
+
+/*
+ * A sheet that stops short of the top of the screen, leaving the page's title bar in
+ * view (the phone's Filter): a cap of its overlay's height less the 52px token, set on a
+ * full-height sheet (whose own height is the overlay's). It is a cap, not a height, so it
+ * sits beside the sheet's `h-full` instead of competing with it in a class merge. It is
+ * named here rather than written as an arbitrary `max-h-[calc(...)]`, which would sit
+ * outside the pinned lengths.
+ */
+@utility max-h-sheet-tall {
+    max-height: calc(100% - var(--spacing-fixed-52px));
+}
+
+/*
+ * The cap of a phone picker sheet (a security, a tag, an account): as high as its list, but
+ * never into the top 112px, which leaves the editor's own header in view above it. Set on a
+ * sheet whose height is `auto`, so a short list does not stretch to the cap.
+ */
+@utility max-h-sheet-picker {
+    max-height: calc(100% - var(--spacing-fixed-112px));
 }
 
 /*
@@ -779,6 +847,12 @@ input[type="number"] {
         table-layout: auto !important;
     }
     [data-print="report"] [data-print="only"] { display: block; }
+    /* A chart that fills a flexed box on screen (Holdings performance) is in a box with no
+       height on paper, so it keeps the height an unfitted chart has (24rem, h-fixed-384px). */
+    [data-print="report"] [data-chart-fit] {
+        height: 24rem !important;
+        flex: none !important;
+    }
     body:has([data-print="report"]),
     [data-print="report"] {
         page: report;

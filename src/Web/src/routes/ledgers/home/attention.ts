@@ -156,6 +156,13 @@ export function checkedPhrase(state: LedgerConsistencyState | undefined): string
     return state?.lastCheckedAt ? `consistency checked ${formatRelative(state.lastCheckedAt)}` : 'consistency not checked yet';
 }
 
+/** `checkedPhrase` as a sentence of its own (capitalised, no full stop): the narrow quiet
+ *  line, where it follows "Nothing needs you today." rather than "Checked:". */
+export function checkedSentence(state: LedgerConsistencyState | undefined): string {
+    const phrase = checkedPhrase(state);
+    return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+}
+
 /** Where a problem is fixed. */
 export type ProblemDestination =
     | { kind: 'settings'; tab: SettingsTab; check?: true }

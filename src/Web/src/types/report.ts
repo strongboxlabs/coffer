@@ -157,7 +157,7 @@ export interface ReportSpec {
      * Which report this spec belongs to. ABSENT means the transaction
      * aggregation, so every row saved before a second report existed keeps
      * reading as it was written; only a different report carries a marker.
-     * On a `returns` spec `measure` and `groupBy` are inert placeholders (the
+     * On a `returns` or `holdings-performance` spec `measure` and `groupBy` are inert placeholders (the
      * type needs them), and `bucket` is the interval: Month, Quarter or Year.
      * On a `transactions` spec `measure`, `groupBy`, `bucket`, `rollup`, `topN`
      * and `compare` are inert.
@@ -184,14 +184,15 @@ export interface ReportSpec {
      * each kind offers its own values (kindSpecs.ts `GROUPINGS_BY_KIND`).
      */
     grouping?: ReportGrouping;
-    /** Portfolio, Capital gains, Investment income: any of these securities. Absent is all. */
+    /** Portfolio, Capital gains, Investment income and Holdings performance: any of these securities. Absent is all. */
     securityIds?: string[];
     /** Capital gains: sales in accounts of any of these tax treatments. Absent is all. */
     taxTreatments?: ReportTaxTreatment[];
     /** Loan schedule: the loan account. Absent is the ledger's first loan by name. */
     loanAccountId?: string;
     /**
-     * Returns only: the benchmark symbol to draw beside the series (ADR-0114 D1), one
+     * Returns and Holdings performance: the benchmark symbol to draw beside the series
+     * (ADR-0114 D1, ADR-0127 D4; Holdings performance sends and saves it the same way), one
      * of the ledger's benchmarks when picked. Absent or null draws none. Sent as the
      * `benchmark` query parameter and stored with a save; the server checks only its
      * shape (a symbol such as VT), so a saved spec keeps a symbol later removed from
@@ -199,11 +200,18 @@ export interface ReportSpec {
      * Gain view hides the control.
      */
     benchmark?: string | null;
+    /**
+     * Holdings performance only: `false` removes every security whose Active flag is off
+     * before anything is computed, so rows, lines, the summary and the CSV all agree
+     * (ADR-0127). Absent is shown; the browser writes `false` only when Show inactive
+     * securities is unticked and omits the key otherwise. Saved with the report.
+     */
+    showInactive?: boolean;
 }
 
 /** The report a spec describes. The aggregation is the absence of a marker. */
 export type ReportKind = 'returns' | 'transactions' | 'net-worth' | 'balances' | 'portfolio'
-    | 'allocation' | 'gains' | 'investment-income' | 'loan-schedule';
+    | 'allocation' | 'gains' | 'investment-income' | 'holdings-performance' | 'loan-schedule';
 
 /** An as-of preset: a day that moves with the calendar (ADR-0104 D5). */
 export type ReportAsOfPreset = 'Today' | 'EndOfLastMonth' | 'EndOfLastQuarter' | 'EndOfLastYear';
@@ -660,6 +668,98 @@ export interface ReturnsSeriesResult {
      * the combined line has no point: a range that opens after today (ADR-0118 D2).
      */
     summary: ReturnsResult | null;
+}
+
+// Holdings performance — GET /reports/holdings-performance
+//
+// One row per security, measured as one holding however it was bought and sold, one
+// combined line for the holdings together and every holding's cumulative line. Returns
+// are FRACTIONS (one tenth is +10%), from 0%, not a base-100 index. Every figure is the
+// server's; a figure that needs a missing exchange rate is null with `rate_unavailable`
+// and `rateUnavailable` naming each pair and day (ADR-0114 D9).
+
+/** The figures a holding's row and the combined line share. */
+interface HoldingsPerformanceFigures {
+    /** Value at the last instant before the window opens; zero when bought inside it. */
+    startValue: number | null;
+    /** Money in less money out at valuation prices. */
+    netBought: number | null;
+    /** Income net of fees (a fee is negative income). */
+    income: number | null;
+    /** End value - start value - net bought + income. */
+    gain: number | null;
+    /** The cumulative time-weighted return over the days held; null with `reason`. */
+    timeWeightedCumulative: number | null;
+    /** The same, annualized; given only when at least a year was covered. */
+    timeWeightedAnnualized: number | null;
+    /** Why a figure is missing; `under_a_year_covered` leaves the cumulative in place. */
+    reason: ReturnsReason | null;
+    /** The cumulative figure less the benchmark's over the same covered days. */
+    versusBenchmark: number | null;
+    versusBenchmarkReason: ReturnsReason | null;
+    coveredFrom: string | null;
+    coveredTo: string | null;
+    coveredDays: number | null;
+    rateUnavailable: RateUnavailable[];
+}
+
+export interface HoldingPerformanceRow extends HoldingsPerformanceFigures {
+    securityId: string;
+    ticker: string | null;
+    name: string;
+    /** Null once sold in full. */
+    endShares: number | null;
+    /** Null once sold in full, or when a rate is missing. */
+    endValue: number | null;
+    /** `yyyy-MM-dd`; null while the holding is held. */
+    soldOn: string | null;
+    /** `yyyy-MM-dd`; null when it was already held as the window opened. */
+    addedOn: string | null;
+    /** A position at the window's start or end had no price and was carried at cost. */
+    pricedAtCost: boolean;
+}
+
+export interface HoldingsPerformanceCombined extends HoldingsPerformanceFigures {
+    endValue: number | null;
+}
+
+/** Income and fees that belong to no security: positive magnitudes, in the report's currency. */
+export interface HoldingsPerformanceUnattributed {
+    income: number | null;
+    fees: number | null;
+    rateUnavailable: RateUnavailable[];
+}
+
+export interface HoldingsPerformanceSeries {
+    /** The period ends, given once; the last equals the result's `to`. */
+    dates: string[];
+    combined: { values: (number | null)[]; reasons: (ReturnsReason | null)[] };
+    /** In the order of the rows, one value per date; null breaks the line. */
+    holdings: { securityId: string; values: (number | null)[] }[];
+    benchmark: { values: (number | null)[]; reasons: (ReturnsReason | null)[] } | null;
+}
+
+export interface HoldingsPerformanceResult {
+    from: string;
+    to: string;
+    interval: 'month' | 'quarter' | 'year';
+    scope: 'ledger' | 'account' | 'accounts';
+    /** The reporting currency, or the one account's. */
+    currencyCode: string;
+    /** Held holdings by end value, largest first; then the sold ones, latest sale first. */
+    holdings: HoldingPerformanceRow[];
+    combined: HoldingsPerformanceCombined;
+    unattributed: HoldingsPerformanceUnattributed;
+    series: HoldingsPerformanceSeries;
+    /** Null when the request named no benchmark. */
+    benchmark: ReturnsBenchmark | null;
+    computedAt: string;
+    engineVersion: string;
+    /**
+     * Present only when hiding inactive securities left no holding: how many of the hidden
+     * securities had share movements in the selected accounts by the window's end.
+     */
+    hiddenInactive?: number;
 }
 
 export type SavedReportVisibility = 'private' | 'ledger';

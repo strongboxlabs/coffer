@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
 import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import type { ModalPlacement } from '@/components/ui/Modal';
 import { setAccountActive } from '@/lib/api';
 import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
 
@@ -17,10 +18,13 @@ import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
  * holds when the action is taken. A row that has moved on opens the shared conflict dialog,
  * which the host renders as `dialog`. Use current refreshes the lists and sends nothing more.
  * `noun` names the thing in that dialog: an account by default, a category on its tab.
+ *
+ * `placement` is where that dialog sits (Modal's): the desktop's centred one by default, a
+ * sheet on the phone (ADR-0135, sheet placement).
  */
-export function useSetActive(ledgerId: string) {
+export function useSetActive(ledgerId: string, placement: ModalPlacement = 'centred') {
     const queryClient = useQueryClient();
-    const conflict = useEntityConflict();
+    const conflict = useEntityConflict(placement);
     const mutation = useMutation({
         mutationFn: (args: { accountId: string; active: boolean; version: number; noun?: string }) =>
             conflict.guard<void>({

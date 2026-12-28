@@ -293,7 +293,7 @@ describe('the catalog', () => {
         const catalog = (await screen.findByRole('heading', { name: 'Reports', level: 2 })).closest('section')!;
         expect(within(catalog).getAllByRole('link').map((l) => l.firstElementChild!.textContent)).toEqual([
             'Income and Expenses', 'Transactions', 'Net worth', 'Account balances', 'Portfolio', 'Asset allocation',
-            'Capital gains', 'Investment income', 'Returns', 'Loan schedule',
+            'Capital gains', 'Investment income', 'Returns', 'Holdings performance', 'Loan schedule',
         ]);
         expect(within(catalog).getByText('Every transaction in a range, filtered and sorted, ready to export.')).toBeInTheDocument();
     });

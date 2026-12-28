@@ -14,7 +14,7 @@ namespace Coffer.Api.Tests.Integration.Stress;
 /// <summary>
 /// The scale lane: snapshot create + restore against a ~50k-transaction ledger
 /// holding 200 securities in each of two brokerages. Deliberately OUTSIDE the default test run — the
-/// <c>Integration.Stress</c> namespace is excluded from the sharded suite
+/// <c>Integration.Stress</c> namespace is excluded from the sharded and the queued suite
 /// (<c>scripts/ci-dotnet-shards.sh</c>), because building the fixture takes minutes
 /// and would dominate every ordinary run. Invoke it explicitly by filtering on this
 /// namespace:

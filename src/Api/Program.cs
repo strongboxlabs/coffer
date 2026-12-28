@@ -1960,6 +1960,7 @@ app.MapNetWorthReportEndpoints();
 app.MapPortfolioReportEndpoints();
 app.MapInvestmentReportEndpoints();
 app.MapReturnsReportEndpoints();
+app.MapHoldingsPerformanceReportEndpoints();
 app.MapLoanScheduleEndpoints();
 app.MapReportLinesEndpoints();
 app.MapSavedReportsEndpoints();

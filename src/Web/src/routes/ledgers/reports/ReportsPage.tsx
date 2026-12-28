@@ -1,11 +1,6 @@
 import { useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 
-import {
-    deleteSavedReport, fetchAccounts, fetchCurrentUser, fetchSavedReports, fetchSecurities, fetchTags, fetchVisibleLedgers,
-} from '@/lib/api';
 import { errorMessage } from '@/lib/errorMessage';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { ContextMenu, type ContextMenuAnchor } from '@/components/ui/ContextMenu';
@@ -19,9 +14,9 @@ import { ListError, ListLoading } from '../structure/StructureStates';
 import { CATALOG } from './catalog';
 import { describeSpec } from './describeSpec';
 import { EditDetailsDialog } from './EditDetailsDialog';
-import { kindSpecFromSearch } from './kindSpecs';
 import { ReportPinToggle } from './PinToggle';
-import { amountCurrencyOf, type SpecNames } from './reportFilters';
+import type { SpecNames } from './reportFilters';
+import { useReportsCatalog } from './useReportsCatalog';
 
 /**
  * `/ledgers/:ledgerId/reports` — the Reports destination (ADR-0104 D1).
@@ -38,56 +33,10 @@ import { amountCurrencyOf, type SpecNames } from './reportFilters';
  * ADR-0104 D2 keeps the benefit by making pinning an explicit act instead.
  */
 export function ReportsPage() {
-    const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
-
-    const ledgersQuery = useQuery({ queryKey: ['ledgers'], queryFn: fetchVisibleLedgers });
-    const ledger = ledgersQuery.data?.find((l) => l.id === ledgerId);
-
-    const savedQuery = useQuery({
-        queryKey: ['saved-reports', ledgerId],
-        queryFn: () => fetchSavedReports(ledgerId),
-    });
-    const saved = savedQuery.data ?? [];
-    // Each saved spec as its own report reads it (kindSpecFromSearch): its kind's
-    // defaults filled, the keys it does not read dropped, a stored legacy key read.
-    const specs = saved.map((r) => kindSpecFromSearch(r.spec));
-    // What names a saved report's filters on its card, as the report's own
-    // subtitle names them (describeSpec), each read only when a card needs it:
-    // the ledger's tags under the key every tag list shares; its accounts and
-    // categories, closed ones included, under the key the report view reads them
-    // by, which also say how an amount bound prints; its securities under the key
-    // every security list shares. Every kind that names accounts is read, Returns'
-    // and the loan's among them.
-    const tagsQuery = useQuery({
-        queryKey: ['tags', ledgerId],
-        queryFn: () => fetchTags(ledgerId),
-        enabled: specs.some((s) => (s.tagIds?.length ?? 0) > 0),
-    });
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: true }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
-        enabled: specs.some((s) => (s.accountIds?.length ?? 0) > 0
-            || (s.categoryIds?.length ?? 0) > 0
-            || s.minAmount !== undefined || s.maxAmount !== undefined
-            || s.loanAccountId !== undefined),
-    });
-    const securitiesQuery = useQuery({
-        queryKey: ['securities', ledgerId],
-        queryFn: () => fetchSecurities(ledgerId),
-        enabled: specs.some((s) => (s.securityIds?.length ?? 0) > 0),
-    });
-    const names: SpecNames = {
-        tags: tagsQuery.data,
-        accounts: accountsQuery.data,
-        amountCurrency: amountCurrencyOf(ledger?.currencyCode, accountsQuery.data),
-        securities: securitiesQuery.data,
-    };
-    // Only a report's owner may change or delete it; the server answers anyone
-    // else 404 (SavedReportsRepository). A member reading a report someone shared
-    // with the ledger therefore gets only its pin, and until the reader is known
-    // no card offers more, rather than a press that may fail.
-    const me = useQuery({ queryKey: ['me'], queryFn: fetchCurrentUser });
-    const readerId = me.data?.id;
+    const {
+        ledgerId, ledger, savedQuery, saved, specs, names, readerId, pendingDelete, askDelete, cancelDelete,
+        confirmDelete, deleteBody, deleteError, deleting,
+    } = useReportsCatalog();
     // A deleted report takes its card's ⋯ with it: focus goes to the next card's
     // ⋯, else the previous card's, else the saved reports' own region, which
     // stays on the page when the last card goes: the list has no add control
@@ -98,23 +47,6 @@ export function ReportsPage() {
     // A card's ⋯ menu, and the report whose details are being edited.
     const [menu, setMenu] = useState<{ report: SavedReport; anchor: ContextMenuAnchor } | null>(null);
     const [editing, setEditing] = useState<SavedReport | null>(null);
-
-    // Creating something you cannot remove is a trap, so delete ships with
-    // Save rather than after it.
-    const [pendingDelete, setPendingDelete] = useState<SavedReport | null>(null);
-    const queryClient = useQueryClient();
-    const remove = useMutation({
-        mutationFn: (id: string) => deleteSavedReport(ledgerId, id),
-        onSuccess: () => {
-            void queryClient.invalidateQueries({ queryKey: ['saved-reports', ledgerId] });
-            // The rail's pins carry each saved report's name and spec, and the
-            // server drops a pin whose report is gone (ADR-0104 Consequences).
-            // Read them again, or the rail keeps a link to a report that no
-            // longer exists until something else refetches it.
-            void queryClient.invalidateQueries({ queryKey: ['report-pins', ledgerId] });
-            setPendingDelete(null);
-        },
-    });
 
     return (
         <MainArea>
@@ -197,8 +129,7 @@ export function ReportsPage() {
                                 onSelect: () => {
                                     // A failure from an earlier attempt belongs to
                                     // that attempt: the confirm opens without it.
-                                    remove.reset();
-                                    setPendingDelete(menu.report);
+                                    askDelete(menu.report);
                                 },
                             },
                         ]}
@@ -215,25 +146,21 @@ export function ReportsPage() {
                     title="Delete this report?"
                     body={
                         <>
-                            {pendingDelete?.visibility === 'ledger'
-                                // Worth saying: a shared report is gone for
-                                // everyone granted the ledger, not just its author.
-                                ? `"${pendingDelete.name}" is shared — deleting it removes it for everyone on this ledger. The transactions it reports on are untouched.`
-                                : `"${pendingDelete?.name}" will be removed. The transactions it reports on are untouched.`}
+                            {deleteBody}
                             {/* The confirm stays open on a failure (it closes only
                                 on success), so it is where the failure is said. */}
-                            {remove.isError ? (
+                            {deleteError !== null ? (
                                 <p role="alert" className="mt-2 text-state-danger">
-                                    {errorMessage(remove.error, 'Could not delete the report.')}
+                                    {deleteError}
                                 </p>
                             ) : null}
                         </>
                     }
                     confirmLabel="Delete"
                     variant="danger"
-                    isConfirming={remove.isPending}
-                    onConfirm={() => { if (pendingDelete) remove.mutate(pendingDelete.id); }}
-                    onCancel={() => setPendingDelete(null)}
+                    isConfirming={deleting}
+                    onConfirm={confirmDelete}
+                    onCancel={cancelDelete}
                 />
 
                 <Section title="Reports">

@@ -201,6 +201,100 @@ public sealed class TwrChainTests
         Assert.Empty(single.InvestedSpans);
     }
 
+    private static Boundary E(int day, decimal valueBeforeFlow, decimal flow, decimal earnings) =>
+        new(Day(day), valueBeforeFlow, flow, earnings);
+
+    /// <summary>
+    /// A sub-period whose earnings are at least its base is not chained: the base is a
+    /// residual, not the capital that earned them. The factor stays where it was, the
+    /// next sub-period starts from the value there, and the figures scale with the
+    /// position (a residual of a few units and one of millions read alike).
+    /// </summary>
+    /// <remarks>Mutation caught: no guard (the factor takes the 2.46x step); the guard
+    /// reading earnings against the end value instead of the base.</remarks>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1_000)]
+    [InlineData(1_000_000)]
+    public void A_sub_period_earning_more_than_its_base_is_not_chained(int scale)
+    {
+        decimal s = scale;
+        // 1000 grows 10% over 60 days, then all but a residual of 13 is sold out (100 days),
+        // a 19 distribution reinvested on the 13 base (146% of it), then the 32 earns 1%.
+        Boundary[] boundaries =
+        [
+            B(0, 1000m * s),
+            B(60, 1100m * s, 1087m * s),
+            E(100, (13m + 19m) * s, 0m, 19m * s),
+            B(160, 32.32m * s),
+        ];
+        var chain = ReturnsCalculator.TwrChain.Build(boundaries);
+
+        Assert.Equal(1.1 * 1.01, chain.FinalFactor, 12);
+        Assert.Equal(60.0 + 60.0, chain.FinalCoveredDays, 9);
+        Assert.Equal(new[] { (Day(0), Day(60)), (Day(100), Day(160)) }, chain.InvestedSpans);
+        Assert.Equal(State.NoInvestedBase, chain.ReadAt(Day(100), 32m * s).State);
+    }
+
+    [Fact]
+    public void Earnings_below_the_base_are_chained_and_equal_to_it_are_not()
+    {
+        // Earnings a cent under the base are chained as any return is; earnings equal to the
+        // base are the point where it stops being the capital at risk.
+        var under = ReturnsCalculator.TwrChain.Build([B(0, 13m), E(30, 25.99m, 0m, 12.99m)]);
+        var equal = ReturnsCalculator.TwrChain.Build([B(0, 13m), E(30, 26m, 0m, 13m)]);
+
+        Assert.Equal(25.99 / 13.0, under.FinalFactor, 12);
+        Assert.Equal(1.0, equal.FinalFactor);
+        Assert.Empty(equal.InvestedSpans);
+        Assert.Null(equal.CoveredFrom);
+    }
+
+    [Fact]
+    public void Fees_over_the_base_are_not_chained_either()
+    {
+        var chain = ReturnsCalculator.TwrChain.Build([B(0, 13m), E(30, 0.5m, 0m, -14m)]);
+
+        Assert.Equal(1.0, chain.FinalFactor);
+        Assert.Empty(chain.InvestedSpans);
+    }
+
+    /// <summary>
+    /// Only EARNINGS condition a sub-period. A sale that empties the position and a
+    /// purchase that doubles it carry a flow as large as the base and are chained: a rule on
+    /// gross activity would drop the last sub-period of every sold-out holding.
+    /// </summary>
+    /// <remarks>Mutation caught: the guard reading |Flow| against the base.</remarks>
+    [Fact]
+    public void A_sale_of_the_whole_position_and_a_purchase_that_doubles_it_are_chained()
+    {
+        Boundary[] boundaries =
+        [
+            B(0, 1000m),
+            B(30, 1050m, -1050m),       // buys as much again: flow equals the base
+            B(60, 2184m, 2184m),        // sells everything: flow equals the value
+        ];
+        var chain = ReturnsCalculator.TwrChain.Build(boundaries);
+
+        Assert.Equal(1.05 * (2184.0 / 2100.0), chain.FinalFactor, 12);
+        Assert.Equal(60.0, chain.FinalCoveredDays, 9);
+    }
+
+    /// <summary>A reading inside a sub-period the chain will not chain is a gap, and a
+    /// benchmark pauses across it; a boundary without earnings changes nothing.</summary>
+    [Fact]
+    public void A_reading_inside_a_sub_period_that_is_not_chained_is_a_gap()
+    {
+        Boundary[] boundaries = [B(0, 1000m), B(30, 1000m, 987m), E(90, 32m, 0m, 19m), B(150, 32m)];
+        var chain = ReturnsCalculator.TwrChain.Build(boundaries);
+
+        Assert.Null(chain.OpenSpanFrom(Day(60)));
+        Assert.Equal(State.NoInvestedBase, chain.ReadAt(Day(60), 14m).State);
+        // After it, the chain is open again from the value at its end.
+        Assert.Equal(Day(90), chain.OpenSpanFrom(Day(120)));
+        Assert.Equal(State.Value, chain.ReadAt(Day(120), 33m).State);
+    }
+
     /// <summary>
     /// The invested time another series is chained over (a benchmark, ADR-0114 D3): the
     /// sub-periods with a positive base, and, inside one, where it began, exactly where

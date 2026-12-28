@@ -3,18 +3,22 @@ import type { ReactNode } from 'react';
 import type { BankRow } from '@/lib/types';
 import { InheritedText } from '@/components/register/InheritedMarker';
 import { ProvenanceIcon } from '@/components/register/ProvenanceIcon';
-import { readOnlyBadge } from '@/lib/annotations/notes';
-import { categoryChipVariant } from '@/lib/categoryChip';
 import { displayAccountPath } from '@/lib/accountPath';
 import { formatLedgerDate } from '@/lib/dates';
-import { groupCurrency } from '@/lib/splitCollapse';
 
 import type {
     RegisterRowBodyCtx,
     RegisterRowContainerCtx,
     RegisterRowStrategy,
 } from '../shell/RegisterRow';
-import { resolveRowStatus, taxDateSubLabel } from '../bank/columns';
+import { resolveRowStatus } from '../bank/columns';
+import {
+    bankAmountFact,
+    bankReadOnlyBadgeFact,
+    counterpartyFact,
+    splitParentIsMixed,
+    taxDateFact,
+} from './bankRowFacts';
 import {
     BANK_COLS,
     renderAccountChip,
@@ -24,7 +28,7 @@ import {
 } from './bankStrategy';
 import { renderRowMemo, renderRowTags } from './rowNotes';
 import { Mixed } from '../../home/Money';
-import { rowAmountText, rowBalance } from './registerMoney';
+import { rowBalance } from './registerMoney';
 
 // ---------------------------------------------------------------------------
 // Bank register row STRATEGY (ADR-0030 reuse). Implements
@@ -45,9 +49,9 @@ function renderTxnBody(txn: BankRow, ctx: RegisterRowBodyCtx): ReactNode {
     // A read-only row names where it is edited: an investment event's
     // counterpart (the brokerage register) or a split line seen from its other
     // side (the split's own register). The row's kind says which.
-    const badge = ctx.isReadOnly ? readOnlyBadge(txn.notesKind) : null;
-    const taxDateLabel = taxDateSubLabel(txn);
-    const dateSubLabel = taxDateLabel ? `tax ${taxDateLabel}` : null;
+    const badge = bankReadOnlyBadgeFact(txn.notesKind, ctx.isReadOnly);
+    const dateSubLabel = taxDateFact(txn);
+    const amount = bankAmountFact(txn);
     return (
         <>
             <span role="cell" className="font-mono tabular-nums">
@@ -70,13 +74,9 @@ function renderTxnBody(txn: BankRow, ctx: RegisterRowBodyCtx): ReactNode {
                 <span role="cell" className="flex min-w-0 flex-col items-start gap-0.5">
                     <span
                         className="inline-flex shrink-0 items-center rounded bg-accent-soft px-1 py-px text-[0.625rem] font-medium uppercase tracking-wide text-accent"
-                        title={
-                            badge === 'investment'
-                                ? 'Row owned by an investment transaction · view + edit in the brokerage register'
-                                : 'One line of a split transaction · edit it in the split’s own register'
-                        }
+                        title={badge.sentence}
                     >
-                        {badge === 'investment' ? '↗ Investment' : '↗ Split'}
+                        {badge.text}
                     </span>
                     {txn.checkNumber ? (
                         <span className="block max-w-full truncate font-mono tabular-nums text-text-muted">
@@ -104,13 +104,13 @@ function renderTxnBody(txn: BankRow, ctx: RegisterRowBodyCtx): ReactNode {
                     'text-right font-mono tabular-nums ' +
                     (scheduled
                         ? ''
-                        : txn.amount < 0
+                        : amount.negative
                             ? 'text-state-danger'
                             : 'text-text')
                 }
             >
                 <span className="block">
-                    {rowAmountText(txn)}
+                    {amount.text}
                 </span>
             </span>
             <span
@@ -131,19 +131,20 @@ function renderSplitParentBody(row: BankRow, ctx: RegisterRowBodyCtx<BankRow>): 
     const { today, expand } = ctx;
     const status = resolveRowStatus(row, today);
     const scheduled = status === 'scheduled';
-    const taxDateLabel = taxDateSubLabel(row);
+    const taxDate = taxDateFact(row);
+    const amount = bankAmountFact(row);
     // A category's split paid from accounts in different currencies has no net, as no
     // figure adds currencies (ADR-0114 D7): its Amount reads the mixed marker.
-    const mixed = ctx.legs !== undefined && groupCurrency(ctx.legs) === null;
+    const mixed = splitParentIsMixed(ctx.legs);
     return (
         <>
             <span role="cell" className="font-mono tabular-nums">
                 <span className="block leading-tight">
                     {formatLedgerDate(row.postedAt)}
                 </span>
-                {taxDateLabel ? (
+                {taxDate ? (
                     <span className="block text-[0.625rem] leading-tight text-text-subtle">
-                        tax {taxDateLabel}
+                        {taxDate}
                     </span>
                 ) : null}
             </span>
@@ -265,12 +266,12 @@ function renderSplitParentBody(row: BankRow, ctx: RegisterRowBodyCtx<BankRow>): 
                     'text-right font-mono tabular-nums ' +
                     (scheduled || mixed
                         ? ''
-                        : row.amount < 0
+                        : amount.negative
                             ? 'text-state-danger'
                             : 'text-text')
                 }
             >
-                {mixed ? <Mixed /> : rowAmountText(row)}
+                {mixed ? <Mixed /> : amount.text}
             </span>
             <span role="cell" className="text-right font-mono tabular-nums">
                 {rowBalance(row)}
@@ -284,15 +285,8 @@ function renderSplitLegBody(leg: BankRow, ctx: RegisterRowBodyCtx): ReactNode {
     // A line carries its transaction's date, so a future-dated split's lines
     // are Scheduled too and drop the colour like their parent (ADR-0023 §H).
     const scheduled = resolveRowStatus(leg, today) === 'scheduled';
-    const chipVariant = categoryChipVariant(
-        leg.counterpartyAccountName,
-        leg.counterpartyAccountType,
-        leg.counterpartyAccountId,
-        leg.counterpartyAccountId !== null && ctx.systemCategoryIds.has(leg.counterpartyAccountId),
-    );
-    const categoryLabel = displayAccountPath(
-        ctx.accountPaths, leg.counterpartyAccountId, leg.counterpartyAccountName,
-    );
+    const counterparty = counterpartyFact(leg, ctx.accountPaths, ctx.systemCategoryIds);
+    const amount = bankAmountFact(leg);
     // Leg body: the two blank lead cells are rendered by the shell; this
     // covers the four remaining blank cells + memo / category / amount /
     // blank-balance (mirrors the former SplitLegRowCells).
@@ -324,10 +318,10 @@ function renderSplitLegBody(leg: BankRow, ctx: RegisterRowBodyCtx): ReactNode {
                 the line's own tags. A line to an account in another currency
                 shows its own other amount after the chip (ADR-0114 D14). */}
             <span role="cell" className="min-w-0 space-y-1.5">
-                {leg.counterpartyAccountName ? (
+                {counterparty ? (
                     renderAccountChip({
-                        variant: chipVariant,
-                        label: categoryLabel,
+                        variant: counterparty.variant,
+                        label: counterparty.label,
                         chipClassName: 'max-w-full truncate',
                         otherAmount: leg.counterpartyAmount,
                         otherCurrency: leg.counterpartyCurrencyCode,
@@ -344,12 +338,12 @@ function renderSplitLegBody(leg: BankRow, ctx: RegisterRowBodyCtx): ReactNode {
                     'text-right font-mono tabular-nums ' +
                     (scheduled
                         ? ''
-                        : leg.amount < 0
+                        : amount.negative
                             ? 'text-state-danger'
                             : 'text-text')
                 }
             >
-                {rowAmountText(leg)}
+                {amount.text}
             </span>
             {/* Balance intentionally blank on leg rows — only the group's
                 final balance is meaningful in the running-total flow. */}

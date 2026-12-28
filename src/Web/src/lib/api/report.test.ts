@@ -6,7 +6,7 @@ import type { PinnedReport, ReportDrill, ReportSpec } from '../../types/report';
 import { ApiError } from './_request';
 import {
     REPORT_LINES_PAGE, ReportNameTakenError, createSavedReport, fetchAllocationHoldings, fetchAllocationReport, fetchBalances,
-    fetchGainSales, fetchGains, fetchInvestmentIncome, fetchInvestmentIncomeLines, fetchInvestmentIncomeLinesCsv,
+    fetchGainSales, fetchGains, fetchHoldingsPerformance, fetchInvestmentIncome, fetchInvestmentIncomeLines, fetchInvestmentIncomeLinesCsv,
     fetchLoanSchedule, fetchNetWorthReport, fetchPortfolio, fetchPortfolioLots, fetchReportLines, fetchReportLinesCsv,
     isTransactionsSort, patchSavedReport, reorderPins, reportLinesQuery, specToQuery,
 } from './report';
@@ -273,6 +273,34 @@ describe('specToQuery for the balance, investment and loan reports (ADR-0118)', 
         expect(specToQuery({ ...inert, ...placeholders, kind: 'loan-schedule' })).toBe('');
     });
 
+    it('sends Holdings performance its interval, accounts, securities, benchmark and window, and never which holdings a chart draws', () => {
+        const q = query({
+            ...placeholders, kind: 'holdings-performance', bucket: 'Quarter', accountIds: ['acct-a'],
+            securityIds: ['sec-a'], benchmark: 'VT', dateMode: 'Static', from: '2024-01-01T00:00:00Z',
+        });
+        expect(Object.fromEntries(q)).toEqual({
+            interval: 'quarter', accountIds: 'acct-a', securityIds: 'sec-a', benchmark: 'VT', from: '2024-01-01T00:00:00Z',
+        });
+        // A list repeats its key.
+        expect(query({
+            ...placeholders, kind: 'holdings-performance', accountIds: ['acct-a', 'acct-b'], securityIds: ['sec-a', 'sec-b'],
+        }).getAll('securityIds')).toEqual(['sec-a', 'sec-b']);
+        // Since inception sends no mode and no dates, as Returns does; a sliding window sends its keys and no complete flag.
+        expect(Object.fromEntries(query({ ...placeholders, kind: 'holdings-performance', dateMode: 'Static' }))).toEqual({ interval: 'month' });
+        expect(Object.fromEntries(query({
+            ...placeholders, kind: 'holdings-performance', dateMode: 'Sliding', windowCount: 3, windowUnit: 'Year', windowAlign: true,
+        }))).toEqual({ interval: 'month', dateMode: 'Sliding', windowCount: '3', windowUnit: 'Year', windowAlign: 'true' });
+    });
+
+    it('sends Holdings performance showInactive=false only when the box is unticked, never true', () => {
+        const base = { ...placeholders, kind: 'holdings-performance', dateMode: 'Static' } as const;
+        expect(Object.fromEntries(query({ ...base, showInactive: false }))).toEqual({ interval: 'month', showInactive: 'false' });
+        expect(Object.fromEntries(query({ ...base, showInactive: true }))).toEqual({ interval: 'month' });
+        expect(Object.fromEntries(query(base))).toEqual({ interval: 'month' });
+        // Another report never sends it.
+        expect(query({ ...placeholders, kind: 'returns', showInactive: false, dateMode: 'Static' }).has('showInactive')).toBe(false);
+    });
+
     it('sends Returns its accounts and Show each account, and none of the keys they replace', () => {
         const q = query({ ...placeholders, kind: 'returns', accountIds: ['acct-a', 'acct-b'], showEachAccount: true, dateMode: 'Static' });
         expect(q.getAll('accountIds')).toEqual(['acct-a', 'acct-b']);
@@ -302,14 +330,17 @@ describe('the new reports\' reads', () => {
         await fetchGains('ledger-1', spec({ kind: 'gains', bucket: 'None' }));
         await fetchInvestmentIncome('ledger-1', spec({ kind: 'investment-income', bucket: 'Quarter' }));
         await fetchLoanSchedule('ledger-1', spec({ kind: 'loan-schedule', loanAccountId: 'loan-a' }));
+        await fetchHoldingsPerformance('ledger-1', spec({ kind: 'holdings-performance', securityIds: ['sec-a'], benchmark: 'VT' }));
         expect(stub.calls.map((c) => c.path)).toEqual([
             `${reports}/net-worth-history`, `${reports}/balances`, `${reports}/portfolio`, `${reports}/allocation`,
-            `${reports}/gains`, `${reports}/investment-income`, `${reports}/loan-schedule`,
+            `${reports}/gains`, `${reports}/investment-income`, `${reports}/loan-schedule`, `${reports}/holdings-performance`,
         ]);
         for (const c of stub.calls) expect(c.search.get('today')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
         expect(stub.calls[1]!.search.get('asOf')).toBe('EndOfLastMonth');
         expect(stub.calls[3]!.search.get('grouping')).toBe('Region');
         expect(stub.calls[6]!.search.get('loanAccountId')).toBe('loan-a');
+        expect(stub.calls[7]!.search.getAll('securityIds')).toEqual(['sec-a']);
+        expect(stub.calls[7]!.search.get('benchmark')).toBe('VT');
     });
 
     it('name a drilled figure by its own parameters beside the report\'s', async () => {

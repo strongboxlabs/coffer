@@ -1,14 +1,3 @@
-import { useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
-
-import {
-    fetchNotificationProviders,
-    fetchNotificationSubscribers,
-    createNotificationSubscriber,
-    deleteNotificationSubscriber,
-    fetchSystemEvents,
-} from '@/lib/api';
 import type { NotificationProvider, NotificationSubscriber } from '@/lib/types';
 import { formatLedgerDateTime } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
@@ -18,28 +7,12 @@ import { Panel, PanelBody, PanelHead } from '@/components/ui/Panel';
 import { pendingChoiceProps, pendingTextProps } from '@/components/ui/pending';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 
+import { useAddTarget } from './useAddTarget';
+import { describeTopics, useNotificationTargets } from './useNotificationTargets';
+
 /** A field of the add form, which looks as a disabled one does while it is pending. */
 const ADD_FIELD = 'mt-1 w-full rounded border border-border bg-surface p-2 '
     + 'disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
-
-const PROVIDERS_KEY = ['admin-notification-providers'] as const;
-const SUBSCRIBERS_KEY = ['admin-notification-subscribers'] as const;
-const EVENTS_KEY = ['admin-system-events'] as const;
-
-/**
- * Every notification topic, mirroring the API's `NotificationTopics.All`. A target with no topic
- * filter receives every topic EXCEPT `upgrade`, which a target receives only by naming it (ADR-0110),
- * so opting in means sending the full list with it. Keep in step with the API; `NotificationTopicsTests`
- * pins the API side, and the opt-in test here pins what this panel sends.
- */
-const ALL_TOPICS = ['backup', 'snapshot', 'sync', 'quotes', 'consistency', 'scheduler', 'upgrade'] as const;
-
-/** A target's topics in words: the full list reads as "all topics", upgrade notices included. */
-function describeTopics(topics: readonly string[] | null | undefined): string {
-    if (!topics || topics.length === 0) return 'all topics';
-    if (ALL_TOPICS.every((t) => topics.includes(t))) return 'all topics, upgrade notices included';
-    return topics.join(', ');
-}
 
 /**
  * Admin — where deployment-scope notifications go (ADR-0096).
@@ -52,34 +25,11 @@ function describeTopics(topics: readonly string[] | null | undefined): string {
  * panel says plainly when they are not.
  */
 export function NotificationsPanel() {
-    const queryClient = useQueryClient();
-    const providers = useQuery({
-        queryKey: PROVIDERS_KEY,
-        queryFn: fetchNotificationProviders,
-        retry: false,
-    });
-    const subscribers = useQuery({
-        queryKey: SUBSCRIBERS_KEY,
-        queryFn: fetchNotificationSubscribers,
-        retry: false,
-    });
-    const events = useQuery({
-        queryKey: EVENTS_KEY,
-        queryFn: fetchSystemEvents,
-        retry: false,
-    });
-
-    const invalidate = () => {
-        queryClient.invalidateQueries({ queryKey: SUBSCRIBERS_KEY });
-        queryClient.invalidateQueries({ queryKey: EVENTS_KEY });
-    };
-
-    const [subscriberKey, setSubscriberKey] = useState('');
-    const [url, setUrl] = useState('');
-    // An added target clears the URL, which leaves Add target disabled with
-    // focus on it; focus goes to the URL field it waits on (ADR-0023 §L).
-    const urlRef = useRef<HTMLInputElement>(null);
-    const [minSeverity, setMinSeverity] = useState('warning');
+    const { providers, subscribers, events, invalidate, remove, coverage, uncovered } = useNotificationTargets();
+    const {
+        subscriberKey, setSubscriberKey, url, setUrl, urlRef, minSeverity, setMinSeverity,
+        monitors, setMonitors, upgradeNotices, setUpgradeNotices, chosen, addDisabled, add, submit,
+    } = useAddTarget({ providers: providers.data, onAdded: invalidate });
     // A removed target takes its row's Remove with it: focus goes to the next
     // row's Remove, the previous row's, or the URL field Add target waits on
     // (ADR-0023 §L).
@@ -87,48 +37,6 @@ export function NotificationsPanel() {
         (subscribers.data?.subscribers ?? []).map((s) => s.id),
         urlRef,
     );
-    // The monitor a heartbeat target will watch. The list comes from the API's coverage
-    // map rather than being hardcoded here, so a new job appears without a UI change.
-    const [monitors, setMonitors] = useState('');
-    // Off by default and never carried over: an available release reaches a target only by this
-    // being ticked for that target (ADR-0110).
-    const [upgradeNotices, setUpgradeNotices] = useState(false);
-
-    const coverage = subscribers.data?.monitorCoverage ?? {};
-    const uncovered = Object.keys(coverage).filter((m) => !coverage[m]).sort();
-
-
-    const add = useMutation({
-        mutationFn: () =>
-            createNotificationSubscriber({
-                subscriberKey,
-                url,
-                // The default, not whatever was last picked while a message provider
-                // was selected. The field is hidden for these, and storing a value the
-                // operator cannot see and the router never reads is how a row starts
-                // disagreeing with the screen that created it.
-                minSeverity: chosen?.detectsAbsence ? 'warning' : minSeverity,
-                // Sent only for a heartbeat provider; the API rejects it on a message
-                // one, because a message target is bound to nothing.
-                monitors: chosen?.detectsAbsence ? monitors : undefined,
-                // Only a message target takes topics, and only an opted-in one needs them: with
-                // none sent it hears every topic but upgrade notices.
-                topics: !chosen?.detectsAbsence && upgradeNotices ? [...ALL_TOPICS] : undefined,
-            }),
-        onSuccess: () => {
-            // Clear the URL specifically: it is a credential, and it is write-only
-            // server-side, so leaving it in the form is the only place it lingers.
-            setUrl('');
-            setUpgradeNotices(false);
-            invalidate();
-        },
-    });
-    const remove = useMutation({
-        mutationFn: (id: string) => deleteNotificationSubscriber(id),
-        onSuccess: invalidate,
-    });
-
-    const chosen = providers.data?.find((p) => p.subscriberKey === subscriberKey);
 
     return (
         <div className="space-y-4">
@@ -315,6 +223,8 @@ export function NotificationsPanel() {
                         <input
                             ref={urlRef}
                             type="url"
+                            autoCapitalize="off"
+                            autoCorrect="off"
                             className={ADD_FIELD}
                             value={url}
                             onChange={(e) => setUrl(e.target.value)}
@@ -391,8 +301,8 @@ export function NotificationsPanel() {
 
                     <Button
                         type="button"
-                        onClick={() => add.mutate()}
-                        disabled={subscriberKey === '' || url.trim() === ''}
+                        onClick={submit}
+                        disabled={addDisabled}
                         pending={add.isPending}
                         pendingLabel="Adding…"
                         fallbackFocusRef={urlRef}

@@ -1,4 +1,8 @@
+using System.ComponentModel;
+using System.Reflection;
 using System.Text.Json;
+
+using ModelContextProtocol.Server;
 
 using Coffer.Api.Contracts;
 using Coffer.Api.Mcp;
@@ -405,6 +409,83 @@ public sealed class SavedReportDescriberTests
     }
 
     [Fact]
+    public void A_holdings_performance_report_says_its_accounts_securities_interval_range_and_benchmark()
+    {
+        // Every holding, since inception by month, unless the spec says otherwise.
+        Assert.Equal("Holdings performance · monthly · since inception", Kind("""{"kind":"holdings-performance"}"""));
+        Assert.Equal("Holdings performance · quarterly · last 3 years · vs VT",
+            Kind("""{"kind":"holdings-performance","interval":"Quarter","dateMode":"Sliding","windowCount":3,"windowUnit":"Year","windowAlign":true,"benchmark":"VT"}"""));
+        // The stored bucket carries the interval, as a Returns spec's does.
+        Assert.Equal("Holdings performance · yearly · 2025",
+            Kind("""{"kind":"holdings-performance","bucket":"Year","dateMode":"Static","from":"2025-01-01T00:00:00Z","to":"2026-01-01T00:00:00Z"}"""));
+        // A day is no interval: the month the app draws.
+        Assert.Equal("Holdings performance · monthly · since inception",
+            Kind("""{"kind":"holdings-performance","bucket":"Day"}"""));
+        // The accounts, then the securities, after the report's name.
+        Assert.Equal(
+            "Holdings performance · Brokerage and Retirement Account · Large-Cap Stock B and International Index · monthly · since inception",
+            Kind($$"""{"kind":"holdings-performance","accountIds":["{{Brokerage}}","{{Retirement}}"],"securityIds":["{{StockB}}","{{International}}"]}"""));
+        Assert.Equal("Holdings performance · Brokerage and an account that no longer exists · 2 securities that no longer exist · monthly · since inception",
+            Kind($$"""{"kind":"holdings-performance","accountIds":["{{Brokerage}}","{{Gone}}"],"securityIds":["{{Gone}}","{{Guid.Empty}}"]}"""));
+        // A value that is no benchmark symbol is no benchmark; which holdings a chart draws is no key.
+        Assert.Equal("Holdings performance · monthly · since inception",
+            Kind("""{"kind":"holdings-performance","benchmark":"not a symbol!","plotted":["x"]}"""));
+    }
+
+    /// <summary>Words are added only when the filter is on (ADR-0127): absent, true and null say nothing.</summary>
+    [Fact]
+    public void A_holdings_performance_report_says_when_it_hides_inactive_securities()
+    {
+        Assert.Equal("Holdings performance · monthly · since inception · inactive securities hidden",
+            Kind("""{"kind":"holdings-performance","showInactive":false}"""));
+        Assert.Equal("Holdings performance · quarterly · last 3 years · vs VT · inactive securities hidden",
+            Kind("""{"kind":"holdings-performance","interval":"Quarter","dateMode":"Sliding","windowCount":3,"windowUnit":"Year","windowAlign":true,"benchmark":"VT","showInactive":false}"""));
+        foreach (var shown in new[] { ",\"showInactive\":true", ",\"showInactive\":null", "" })
+            Assert.Equal("Holdings performance · monthly · since inception",
+                Kind("{\"kind\":\"holdings-performance\"" + shown + "}"));
+    }
+
+    /// <summary>
+    /// Every kind a report can be saved as is known to every place that names the kinds: the
+    /// key is matched, its question is read, its subtitle is its own (not the Income and
+    /// Expenses fallback), and the tools' descriptions name it. A kind added to the catalog
+    /// and left out of one of them fails here.
+    /// </summary>
+    [Fact]
+    public void Every_catalog_kind_is_known_to_the_reader_the_describer_and_the_tool_descriptions()
+    {
+        var kinds = typeof(SavedReportQuestion)
+            .GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(f => f is { IsLiteral: true } && f.FieldType == typeof(string))
+            .Select(f => (string)f.GetRawConstantValue()!)
+            .Where(k => k != SavedReportQuestion.IncomeAndExpenses)
+            .ToList();
+        // Fail closed on the scan itself.
+        Assert.Contains(SavedReportQuestion.HoldingsPerformance, kinds);
+        Assert.Contains(SavedReportQuestion.LoanSchedule, kinds);
+        Assert.Equal(10, kinds.Count);
+
+        string Description(string tool) =>
+            typeof(SavedReportTools).GetMethods(BindingFlags.Public | BindingFlags.Static)
+                .Single(m => m.GetCustomAttribute<McpServerToolAttribute>()?.Name == tool)
+                .GetCustomAttribute<DescriptionAttribute>()!.Description;
+        var listed = Description("list_saved_reports");
+
+        foreach (var kind in kinds)
+        {
+            using var doc = JsonDocument.Parse($$"""{"kind":"{{kind}}"}""");
+            Assert.Equal(kind, SavedReportQuestion.KindOf(doc.RootElement));
+            Assert.Null(SavedReportQuestion.Read(Ledger, doc.RootElement, out var question));
+            Assert.Equal(kind, question!.Kind);
+            var subtitle = SavedReportDescriber.Describe(question, Household, Today);
+            Assert.False(
+                subtitle.StartsWith("Expenses", StringComparison.Ordinal) || subtitle.StartsWith("Both", StringComparison.Ordinal),
+                $"{kind} is described by the Income and Expenses fallback: {subtitle}");
+            Assert.Contains($"'{kind}'", listed, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public void Each_kind_is_matched_exactly_and_anything_else_is_income_and_expenses()
     {
         foreach (var (kind, key) in new[]
@@ -413,6 +494,7 @@ public sealed class SavedReportDescriberTests
                      ("portfolio", SavedReportQuestion.Portfolio), ("allocation", SavedReportQuestion.Allocation),
                      ("gains", SavedReportQuestion.Gains), ("investment-income", SavedReportQuestion.InvestmentIncome),
                      ("loan-schedule", SavedReportQuestion.LoanSchedule),
+                     ("holdings-performance", SavedReportQuestion.HoldingsPerformance),
                  })
         {
             using var doc = JsonDocument.Parse($$"""{"kind":"{{kind}}"}""");
@@ -423,7 +505,7 @@ public sealed class SavedReportDescriberTests
             object?[] specs =
             [
                 question.NetWorthSpec, question.BalancesSpec, question.PortfolioSpec, question.AllocationSpec,
-                question.GainsSpec, question.IncomeSpec, question.LoanSpec,
+                question.GainsSpec, question.IncomeSpec, question.LoanSpec, question.HoldingsSpec,
             ];
             Assert.Single(specs, s => s is not null);
         }

@@ -43,7 +43,8 @@ public static class SavedReportTools
         "class, region, vehicle, security or account on a date; 'gains', realized gains and " +
         "losses on sales, short- and long-term, by security, account or tax treatment; " +
         "'investment-income', dividends, interest and distributions by category, security or " +
-        "account; 'loan-schedule', each payment still to come on a loan), shared (true when the " +
+        "account; 'loan-schedule', each payment still to come on a loan; 'holdings-performance', " +
+        "each holding's time-weighted return over a window), shared (true when the " +
         "ledger's members can see it), mine (true when the caller owns it) and subtitle: what it " +
         "asks, in the words its card in the app uses (for example 'Expenses · in Category A · by " +
         "category · monthly · last 12 months'; an As of preset is named with the day it resolves " +
@@ -113,7 +114,10 @@ public static class SavedReportTools
         "total; investmentIncome for 'investment-income', in the summary's shape (rows per period " +
         "and group, groupTotals, periodTotals, total); loanSchedule for 'loan-schedule', exactly " +
         "what loan_schedule returns for its loan (the ledger's first loan by name when it names " +
-        "none). Each is exactly what the app's report shows for the same settings, every total " +
+        "none); holdingsPerformance for 'holdings-performance', one row per security with its " +
+        "time-weighted return, a combined line and the lines to chart, exactly what " +
+        "GET /reports/holdings-performance answers for the same settings. Each is exactly what " +
+        "the app's report shows for the same settings, every total " +
         "the server's: never re-sum rows. An As of preset (today, end of last month, quarter or " +
         "year) resolves on the server's UTC date. lines for " +
         "'transactions', up to 100 of the report's lines from offset, in the report's own order, " +
@@ -269,6 +273,20 @@ public static class SavedReportTools
                         .ConfigureAwait(false),
                 };
 
+            case SavedReportQuestion.HoldingsPerformance:
+                var holdings = question.HoldingsSpec!;
+                var (holdingsFrom, holdingsTo) = holdings.Window.ResolveWindow(
+                    ScheduledBoundary.LastCountedInstant(null, clock),
+                    ScheduledBoundary.ScheduledFrom(null, clock));
+                return run with
+                {
+                    HoldingsPerformance = await investments.HoldingsPerformanceAsync(
+                            ledgerId, holdings.AccountIds, holdings.SecurityIds, holdingsFrom, holdingsTo,
+                            holdings.Interval, today: null, cancellationToken, holdings.Benchmark,
+                            holdings.ShowInactive)
+                        .ConfigureAwait(false),
+                };
+
             case SavedReportQuestion.LoanSchedule:
                 return run with
                 {
@@ -333,11 +351,13 @@ public static class SavedReportTools
     private static IReadOnlyList<Guid>? KindAccounts(SavedReportQuestion q) =>
         q.NetWorthSpec?.AccountIds ?? q.BalancesSpec?.AccountIds ?? q.PortfolioSpec?.AccountIds
         ?? q.AllocationSpec?.AccountIds ?? q.GainsSpec?.AccountIds ?? q.IncomeSpec?.AccountIds
+        ?? q.HoldingsSpec?.AccountIds
         ?? (q.Kind == SavedReportQuestion.Returns ? q.AccountIds : null);
 
     /// <summary>The securities a report filters on.</summary>
     private static IReadOnlyList<Guid>? KindSecurities(SavedReportQuestion q) =>
-        q.PortfolioSpec?.SecurityIds ?? q.GainsSpec?.SecurityIds ?? q.IncomeSpec?.SecurityIds;
+        q.PortfolioSpec?.SecurityIds ?? q.GainsSpec?.SecurityIds ?? q.IncomeSpec?.SecurityIds
+        ?? q.HoldingsSpec?.SecurityIds;
 }
 
 /// <summary>A saved report as <c>list_saved_reports</c> gives it: nothing a reader of the app's
@@ -346,7 +366,7 @@ public static class SavedReportTools
 /// <param name="Kind">The catalog report it is: <c>income-and-expenses</c>,
 /// <c>transactions</c>, <c>returns</c> or one of ADR-0118's (<c>net-worth</c>, <c>balances</c>,
 /// <c>portfolio</c>, <c>allocation</c>, <c>gains</c>, <c>investment-income</c>,
-/// <c>loan-schedule</c>).</param>
+/// <c>loan-schedule</c>, <c>holdings-performance</c>).</param>
 /// <param name="Shared">The ledger's members can see it.</param>
 /// <param name="Mine">The caller owns it.</param>
 /// <param name="Subtitle">What it asks, as its card says it (<see cref="SavedReportDescriber"/>);
@@ -398,6 +418,11 @@ public sealed record McpSavedReportRun(Guid Id, string Name, string Kind, string
     /// spec, in the summary's shape.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ReportSummaryDto? InvestmentIncome { get; init; }
+
+    /// <summary>Holdings performance: what <c>GET /reports/holdings-performance</c> answers for
+    /// the spec.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HoldingsPerformanceResult? HoldingsPerformance { get; init; }
 
     /// <summary>Loan schedule: what <c>GET /reports/loan-schedule</c> answers for the spec.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

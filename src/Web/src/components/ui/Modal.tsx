@@ -9,14 +9,18 @@ import {
 } from 'react';
 
 import { cn } from '@/lib/cn';
+import { useLayoutHold } from '@/lib/layoutMode';
 
+import { FOCUSABLE, tabbablesOf } from './modalFocus';
 import { happenedInside } from './popoverDismissal';
 import { successorOf } from './rowRemovalFocus';
+import { useSheetHistory } from './sheetHistory';
 
 // Modal — the single overlay shell for the app (ADR-0023 §L). Provides the
 // pieces every dialog needs, which drift when hand-rolled in each one:
 //
-//   * backdrop + centered panel (one backdrop opacity, app-wide)
+//   * backdrop + centered panel (one backdrop opacity, app-wide), or the same
+//     panel as a bottom sheet (`placement="sheet"`, the phone's)
 //   * Esc to dismiss, backdrop-click to dismiss (each opt-out-able)
 //   * focus trap (Tab/Shift+Tab cycle within the panel)
 //   * initial focus: where the content put it (an autoFocus field, or content
@@ -29,6 +33,7 @@ import { successorOf } from './rowRemovalFocus';
 //   * role="dialog" aria-modal, labelled by `titleId` (preferred) or `ariaLabel`
 //   * an overlay that scrolls when the panel is taller than the viewport (the
 //     panel itself never clips, so lists inside it overlay its edge)
+//   * for a sheet, the browser's Back closes it and nothing else (sheetHistory.ts)
 //
 // Controlled: render when `open`, unmount when not. The shell never closes
 // itself — `onClose` fires on Esc / backdrop; the caller decides when to unmount.
@@ -44,15 +49,29 @@ import { successorOf } from './rowRemovalFocus';
 // An Escape pressed while focus has left every dialog (the focused control was
 // removed) reaches the document instead, and only the newest dialog closes.
 
-const FOCUSABLE =
-    'a[href],button:not([disabled]),textarea:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])';
-
 /** Every open dialog, oldest first, so a stray Escape closes the newest only. */
 const openDialogs: object[] = [];
+
+/**
+ * Where the panel sits. `centred` is every desktop dialog. `sheet` is the phone's:
+ * the panel rises from the bottom edge, full width, its top corners rounded (the
+ * dialogs' own radius), and the focus, Escape, backdrop and stacking behaviour
+ * above are the same.
+ */
+export type ModalPlacement = 'centred' | 'sheet';
 
 export interface ModalProps {
     open: boolean;
     onClose: () => void;
+    /** Where the panel sits; default `centred`. */
+    placement?: ModalPlacement;
+    /**
+     * A `sheet` as tall as the window, its content scrolling inside the panel while
+     * the overlay stays put (an editor whose footer must stay in view). The caller
+     * lays the panel out as a column: a `min-h-0 flex-1 overflow-y-auto` body, and
+     * what must not scroll outside it. Ignored for `centred`.
+     */
+    fullHeight?: boolean;
     /** id of the heading the caller renders inside — wires aria-labelledby. */
     titleId?: string;
     /** Accessible name when there's no visible heading to point at. */
@@ -70,12 +89,21 @@ export interface ModalProps {
     fallbackFocusRef?: RefObject<HTMLElement | null>;
     dismissOnBackdrop?: boolean;
     dismissOnEsc?: boolean;
+    /**
+     * A `sheet` is closed by the browser's Back as well (components/ui/sheetHistory.ts):
+     * `onClose`, whatever `dismissOnEsc` and `dismissOnBackdrop` say, as a sheet holding a
+     * draft is dropped by Back with no question. `backRefused` is the one case it is not:
+     * a request is in flight, and Back leaves the sheet open as Close and Escape do.
+     */
+    backRefused?: boolean;
     children: ReactNode;
 }
 
 export function Modal({
     open,
     onClose,
+    placement = 'centred',
+    fullHeight = false,
     titleId,
     ariaLabel,
     className,
@@ -83,9 +111,13 @@ export function Modal({
     fallbackFocusRef,
     dismissOnBackdrop = true,
     dismissOnEsc = true,
+    backRefused = false,
     children,
 }: ModalProps) {
     const panelRef = useRef<HTMLDivElement | null>(null);
+    useSheetHistory(open && placement === 'sheet', onClose, backRefused);
+    // The layout holds still while a sheet is open: a window change would swap the page under it.
+    useLayoutHold(open && placement === 'sheet');
 
     // The latest close handler, Esc setting and fallback, read when a key
     // arrives or the dialog closes. The open effect below must not depend on
@@ -197,8 +229,7 @@ export function Modal({
                 return;
             }
             if (e.key !== 'Tab' || !panel) return;
-            const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE))
-                .filter((el) => el.offsetParent !== null);
+            const items = tabbablesOf(panel);
             if (items.length === 0) {
                 e.preventDefault();
                 panel.focus();
@@ -255,15 +286,29 @@ export function Modal({
     // on a page, and a dialog taller than the viewport scrolls with the
     // overlay. The inner wrapper is at least the overlay's height, so a short
     // panel stays centred; a click on it is a backdrop click.
+    //
+    // A sheet is the same shell seated at the bottom edge: no padding, the
+    // panel full width with only its top corners rounded. A full-height sheet
+    // is the one case where the panel scrolls its own body and the overlay
+    // does not: the phone's pickers are sheets and its suggestions sit in page
+    // flow, so no absolutely positioned list lives inside it to be clipped.
+    const sheet = placement === 'sheet';
+    const full = sheet && fullHeight;
     return (
         <div
             role="presentation"
             onClick={dismissOnBackdrop ? onClose : undefined}
             // m-0: a dialog rendered inside a spaced stack (space-y-*) would
             // otherwise take its margin and stop short of the window's edge.
-            className="fixed inset-0 z-50 m-0 overflow-y-auto bg-black/40"
+            className={sheet
+                ? cn('fixed inset-0 z-50 m-0 bg-black/40', full ? 'overflow-hidden' : 'overflow-y-auto')
+                : 'fixed inset-0 z-50 m-0 overflow-y-auto bg-black/40'}
         >
-            <div className="flex min-h-full items-center justify-center p-4">
+            <div
+                className={sheet
+                    ? cn('flex items-end justify-center', full ? 'h-full' : 'min-h-full')
+                    : 'flex min-h-full items-center justify-center p-4'}
+            >
                 <div
                     ref={panelRef}
                     role="dialog"
@@ -273,11 +318,19 @@ export function Modal({
                     tabIndex={-1}
                     onClick={(e) => e.stopPropagation()}
                     onKeyDown={onPanelKeyDown}
-                    className={cn(
-                        'w-full rounded-lg border border-border bg-surface shadow-xl',
-                        'focus-visible:outline-none',
-                        className ?? 'max-w-md',
-                    )}
+                    className={sheet
+                        ? cn(
+                            'w-full rounded-t-lg border border-b-0 border-border bg-surface shadow-xl',
+                            // The surface runs under a turned device's notch; its content does not.
+                            'pl-safe pr-safe focus-visible:outline-none',
+                            full && 'flex h-full flex-col overflow-hidden',
+                            className,
+                        )
+                        : cn(
+                            'w-full rounded-lg border border-border bg-surface shadow-xl',
+                            'focus-visible:outline-none',
+                            className ?? 'max-w-md',
+                        )}
                 >
                     {children}
                 </div>

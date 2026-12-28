@@ -18,6 +18,19 @@ export interface CheckListOption {
     searchText?: string;
 }
 
+/** What a list says when a search leaves nothing. */
+export const CHECKLIST_EMPTY_TEXT = 'No matches';
+
+/** The hint in a list's search box: "Search <what the list holds>…". */
+export function checkListSearchPlaceholder(label: string): string {
+    return `Search ${label.toLowerCase()}…`;
+}
+
+/** How many rows a list shows, said beside its Select all and Clear: "12 shown". */
+export function shownCountLabel(shown: number): string {
+    return `${shown.toLocaleString('en-US')} shown`;
+}
+
 /** The options a search leaves: those whose label or search text holds the query, case aside. */
 export function matchOptions(
     options: readonly CheckListOption[],

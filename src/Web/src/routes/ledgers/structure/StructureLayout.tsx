@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { Link, Outlet, useLocation, useParams } from '@tanstack/react-router';
 
-import { fetchAccounts, fetchTags } from '@/lib/api';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
+
+import { useStructureTabCounts } from './useStructureTabCounts';
 
 /**
  * `/ledgers/:ledgerId/accounts`, `/categories` and `/tags` — the Structure destination
@@ -22,38 +22,11 @@ const TABS = [
     { id: 'tags', label: 'Tags', to: '/ledgers/$ledgerId/tags', suffix: '/tags' },
 ] as const;
 
-/**
- * What each tab lists when it opens, which is what its count says: inactive rows are left
- * out, the way each tab starts, and the number does not follow a tab's own "Show inactive".
- * A tab whose read has not answered shows no count rather than a zero it has not earned.
- *
- * Two reads, not three. The accounts read also carries every category, so the Categories
- * count comes from it: asking /categories instead would run its per-category usage
- * aggregate, a pass over every leg in the ledger, to print one number. The Accounts tab
- * reads under this same key, so on that tab the two are one request.
- */
-function useTabCounts(ledgerId: string) {
-    const accounts = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: false }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: false }),
-    });
-    const tags = useQuery({
-        queryKey: ['tags', ledgerId],
-        queryFn: () => fetchTags(ledgerId),
-    });
-    const rows = accounts.data;
-    return {
-        accounts: rows?.filter((a) => a.accountType !== 'category').length,
-        categories: rows?.filter((a) => a.accountType === 'category').length,
-        tags: tags.data?.length,
-    } as const;
-}
-
 export function StructureLayout() {
     const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
     const { pathname } = useLocation();
     const { ledger, canEdit } = useLedgerRole(ledgerId);
-    const counts = useTabCounts(ledgerId);
+    const counts = useStructureTabCounts(ledgerId);
 
     // The scroll container belongs to this layout, so it outlives a change of tab; left alone, a
     // tab would open at the previous tab's offset, with the heading and the strip scrolled away.

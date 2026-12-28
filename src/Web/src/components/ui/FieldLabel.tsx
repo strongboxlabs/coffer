@@ -2,6 +2,8 @@ import type { LabelHTMLAttributes, ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 
+import { FIELD_LABEL_CLASS, useFieldText } from './fieldSize';
+
 // FieldLabel — the small all-caps field label (ADR-0023 §P): the
 // `text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted`
 // string, in one component rather than inlined across editors.
@@ -20,12 +22,10 @@ export function FieldLabel({
     className,
     ...props
 }: LabelHTMLAttributes<HTMLLabelElement> & { children: ReactNode }) {
+    const text = useFieldText();
     return (
         <label
-            className={cn(
-                'text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted',
-                className,
-            )}
+            className={cn(FIELD_LABEL_CLASS, text.label, className)}
             {...props}
         >
             {children}

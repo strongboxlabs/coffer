@@ -130,6 +130,14 @@ const REVIEWED: ReadonlyMap<string, Review> = new Map<string, Review>([
         reason: 'The boxes a report\'s table scrolls in, walked up from the table as a print starts, so each '
             + 'one\'s offset is put back once the table has been measured. No event is asked about.',
     }],
+    ['routes/ledgers/reports/ReturnsTable.tsx', {
+        uses: { closest: 1, contains: 1 },
+        onTarget: 1,
+        reason: 'The phone Returns table\'s held header row copy follows the table\'s sideways scroll. One call finds '
+            + 'the table\'s own header, not the held copy. The other asks whether a scroll\'s target, a box the table '
+            + 'scrolls in, holds that header. A scroll is no press and the scroller stays in the page while it '
+            + 'scrolls, so nothing can have removed the target.',
+    }],
     ['routes/ledgers/home/WidgetHost.tsx', {
         uses: { closest: 4 },
         onTarget: 3,

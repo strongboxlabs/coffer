@@ -107,13 +107,15 @@ describe('the investment editor in a dialog', () => {
             screen.getByLabelText('Action'),
             screen.getByLabelText('Date'),
             screen.getByLabelText('Payee'),
-            screen.getByLabelText('Memo'),
             screen.getByRole('combobox', { name: 'Category' }),
             screen.getByLabelText('Amount'),
             screen.getByLabelText('Fee amount'),
         ]) {
             expect(el).toHaveClass(`${NARROW}h-control-40px`);
         }
+        // The memo is a textarea that grows with its text (as the bank editor's does), so a
+        // narrow dialog sets its floor, not its height.
+        expect(screen.getByLabelText('Memo')).toHaveClass(`${NARROW}min-h-control-40px`);
     });
 
     it('makes Cancel and the primary 44px buttons sharing the width', () => {

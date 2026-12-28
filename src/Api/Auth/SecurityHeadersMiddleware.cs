@@ -29,6 +29,7 @@ namespace Coffer.Api.Auth;
 /// </remarks>
 public sealed class SecurityHeadersMiddleware
 {
+    // No manifest-src: the web app manifest (/manifest.webmanifest) is same-origin, which default-src 'self' covers, so it is deliberately left to default-src.
     internal const string ContentSecurityPolicy =
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; "
         + "font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; "

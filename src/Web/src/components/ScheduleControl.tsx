@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
+import { cn } from '@/lib/cn';
 import { errorMessage } from '@/lib/errorMessage';
 import { formatRelative } from '@/lib/ledgerOperationDisplay';
 import { pendingTextProps, usePendingChoiceProps } from '@/components/ui/pending';
@@ -62,6 +63,7 @@ export function ScheduleControl({
     canEnable = true,
     disabledHint,
     enabledElsewhere = false,
+    touch = false,
 }: {
     queryKey: readonly unknown[];
     load: () => Promise<ScheduleView>;
@@ -84,6 +86,13 @@ export function ScheduleControl({
      * otherwise be a state nobody can escape from the UI.
      */
     enabledElsewhere?: boolean;
+    /**
+     * The phone's form (the Reminders page's auto-post card): the time field is 48px tall
+     * and every note is 13px, as the rest of the phone's notes are. Nothing else changes:
+     * the same writes, on change, with no Save. With no switch to indent under
+     * (`enabledElsewhere`) the lines sit flush left. The desktop form is the default.
+     */
+    touch?: boolean;
 }) {
     const queryClient = useQueryClient();
     // The on/off switch writes: it holds from the change (pending.ts).
@@ -129,9 +138,14 @@ export function ScheduleControl({
     // waits on it: pending, so it keeps focus (pending.ts), not disabled.
     const toggleDisabled = !canEnable && !(schedule?.enabled ?? false);
     const toggleWaits = query.isPending || mutation.isPending;
+    // The touch form's notes are the phone's 13px notes on the phone's note leading.
+    const noteSize = touch ? 'text-[0.8125rem] leading-[1.35]' : 'text-[0.6875rem]';
+    // Under the switch the notes line up with its text: the box and the gap (16 + 8 px on the
+    // desktop, the large 20 + 8 px on the phone).
+    const indent = touch ? (enabledElsewhere ? '' : 'pl-icon-lg ml-2') : 'pl-6';
 
     return (
-        <div className="space-y-2">
+        <div className={touch ? 'space-y-1.5' : 'space-y-2'}>
             {enabledElsewhere ? (
                 /*
                  * No switch, and no "turn back on" either. This job has no disabled
@@ -140,14 +154,25 @@ export function ScheduleControl({
                  * nobody had ever turned on, because GET synthesizes `enabled: false`
                  * for a job with no row.
                  */
-                <div className="text-sm font-medium">{label}</div>
+                <div className={touch ? 'text-[0.9375rem] font-semibold' : 'text-sm font-medium'}>{label}</div>
             ) : (
-                <label className="flex items-center gap-2 text-sm font-medium">
+                <label
+                    className={
+                        // The switch is a touch target (ADR-0132): a 44 px row, the large box, the phone's text.
+                        touch
+                            ? 'flex min-h-control-44px items-center gap-2 text-base font-medium'
+                            : 'flex items-center gap-2 text-sm font-medium'
+                    }
+                >
                     <input
                         type="checkbox"
                         checked={schedule?.enabled ?? false}
                         disabled={toggleDisabled}
-                        className="size-icon-md rounded border-border text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                        className={
+                            touch
+                                ? 'size-icon-lg shrink-0 rounded border-border accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
+                                : 'size-icon-md shrink-0 rounded border-border accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-50'
+                        }
                         {...pendingChoiceProps<HTMLInputElement>(toggleWaits, {
                             onChange: (e) => setEnabled(e.target.checked),
                         })}
@@ -156,20 +181,23 @@ export function ScheduleControl({
                 </label>
             )}
             {!canEnable && disabledHint ? (
-                <p className="pl-6 text-[0.6875rem] text-text-subtle">{disabledHint}</p>
+                <p className={cn(indent, noteSize, 'text-text-subtle')}>{disabledHint}</p>
             ) : null}
-            <div className="flex flex-wrap items-center gap-2 pl-6 text-sm text-text-muted">
+            <div className={cn('flex flex-wrap items-center gap-2 text-text-muted', indent, touch ? 'text-base' : 'text-sm')}>
                 <span>at</span>
                 <input
                     type="time"
                     value={timeValue(schedule?.hourLocal ?? 19, schedule?.minuteLocal ?? 0)}
                     disabled={!enabledElsewhere && !schedule?.enabled}
                     onChange={(e) => setTime(e.target.value)}
-                    className="rounded border border-border bg-surface px-2 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50"
+                    className={cn(
+                        'rounded border border-border bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50 aria-disabled:cursor-default aria-disabled:opacity-50',
+                        touch ? 'h-control-48px px-4 text-base' : 'px-2 py-1 text-sm',
+                    )}
                     aria-label="Daily run time"
                     {...pendingTextProps<HTMLInputElement>(mutation.isPending)}
                 />
-                <span className="text-[0.6875rem]">
+                <span className={noteSize}>
                     {schedule?.enabled && !schedule.timezone
                         ? 'server time zone — re-save to use yours'
                         : schedule?.timezone ?? browserTz}
@@ -177,7 +205,7 @@ export function ScheduleControl({
                 </span>
             </div>
             {schedule?.enabled && schedule.nextRunAt ? (
-                <p className="pl-6 text-[0.6875rem] text-text-subtle">
+                <p className={cn(indent, noteSize, 'text-text-subtle')}>
                     Next run: {new Date(schedule.nextRunAt).toLocaleString()}
                 </p>
             ) : null}
@@ -185,9 +213,9 @@ export function ScheduleControl({
                 A job the scheduler switched off has enabled=false and nextRunAt=null, so
                 anything sharing that condition renders nothing for precisely the case
                 worth showing. */}
-            <ScheduleHealth schedule={schedule} />
+            <ScheduleHealth schedule={schedule} noteClass={cn(indent, noteSize)} />
             {mutation.isError ? (
-                <p role="alert" className="pl-6 text-sm text-state-danger">
+                <p role="alert" className={cn(indent, touch ? 'text-base' : 'text-sm', 'text-state-danger')}>
                     {errorMessage(mutation.error, 'Could not update the schedule.')}
                 </p>
             ) : null}
@@ -215,7 +243,7 @@ function timeValue(hour: number, minute: number): string {
 /**
  * The health of a schedule, rendered whether or not it is enabled.
  */
-function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
+function ScheduleHealth({ schedule, noteClass }: { schedule: ScheduleView | undefined; noteClass: string }) {
     if (!schedule) return null;
 
     const failures = schedule.consecutiveFailures ?? 0;
@@ -228,7 +256,7 @@ function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
     // false` and need different responses from the reader.
     if (reason === DISABLED_BY_FAILURES) {
         return (
-            <p role="status" className="pl-6 text-[0.6875rem] text-state-danger">
+            <p role="status" className={cn(noteClass, 'text-state-danger')}>
                 Switched off automatically after {failures} failed{' '}
                 {failures === 1 ? 'run' : 'runs'} — it will not run again until you turn
                 it back on.
@@ -239,7 +267,7 @@ function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
 
     if (reason === DISABLED_BY_KEY_MATERIAL) {
         return (
-            <p role="status" className="pl-6 text-[0.6875rem] text-state-danger">
+            <p role="status" className={cn(noteClass, 'text-state-danger')}>
                 Switched off because its stored passphrase could not be opened after a
                 restore. Set a new one to turn it back on.
             </p>
@@ -251,7 +279,7 @@ function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
     // count at zero, and badging that red would call a healthy job broken.
     if (failures > 0) {
         return (
-            <p role="status" className="pl-6 text-[0.6875rem] text-state-warning">
+            <p role="status" className={cn(noteClass, 'text-state-warning')}>
                 {failures} failed {failures === 1 ? 'run' : 'runs'} in a row.
                 {lastError ? <> Last error: {lastError}</> : null}
                 {schedule.lastSuccessAt ? (
@@ -272,7 +300,7 @@ function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
         return (
             <p
                 role="status"
-                className={`pl-6 text-[0.6875rem] ${stopped ? 'text-state-danger' : 'text-state-warning'}`}
+                className={cn(noteClass, stopped ? 'text-state-danger' : 'text-state-warning')}
             >
                 {stopped ? 'Has done nothing' : 'Did nothing on its last run'} — nothing since{' '}
                 {formatRelative(since)}.
@@ -284,7 +312,7 @@ function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
     // Ran, did not fail, and did part of its work.
     if (lastError) {
         return (
-            <p className="pl-6 text-[0.6875rem] text-text-subtle">
+            <p className={cn(noteClass, 'text-text-subtle')}>
                 Last run completed with warnings: {lastError}
             </p>
         );
@@ -295,7 +323,7 @@ function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
     // about success; it is shown, as "attempted", only when no success is recorded.
     if (schedule.lastSuccessAt) {
         return (
-            <p className="pl-6 text-[0.6875rem] text-text-subtle">
+            <p className={cn(noteClass, 'text-text-subtle')}>
                 Last succeeded {formatRelative(schedule.lastSuccessAt)}
             </p>
         );
@@ -303,7 +331,7 @@ function ScheduleHealth({ schedule }: { schedule: ScheduleView | undefined }) {
 
     if (schedule.lastRunAt) {
         return (
-            <p className="pl-6 text-[0.6875rem] text-text-subtle">
+            <p className={cn(noteClass, 'text-text-subtle')}>
                 Last attempted {formatRelative(schedule.lastRunAt)}
             </p>
         );

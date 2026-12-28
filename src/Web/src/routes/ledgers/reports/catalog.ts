@@ -23,7 +23,7 @@ import type { ReportSpec } from '../../../types/report';
  * its own endpoint (`/reports/lines`) and drawn by its own view. So is each
  * question with a repository, a shape and an endpoint of its own (ADR-0118): Net
  * worth, Account balances, Portfolio, Asset allocation, Capital gains, Investment
- * income, Returns and the Loan schedule — one entry per question, not a dropdown
+ * income, Returns, Holdings performance and the Loan schedule (ADR-0118, ADR-0127) — one entry per question, not a dropdown
  * value. Each spec carries its `kind` (the entry's key), which the one
  * `/reports/view` route sends to that report's view. A spec with no `kind` is the
  * aggregation, which is what every saved row from before a second report existed is.
@@ -74,6 +74,7 @@ export const PORTFOLIO_REPORT_NAME = 'Portfolio';
 export const ALLOCATION_REPORT_NAME = 'Asset allocation';
 export const GAINS_REPORT_NAME = 'Capital gains';
 export const INCOME_REPORT_NAME = 'Investment income';
+export const HOLDINGS_PERFORMANCE_REPORT_NAME = 'Holdings performance';
 export const LOAN_REPORT_NAME = 'Loan schedule';
 
 /**
@@ -180,6 +181,15 @@ export const CATALOG: readonly CatalogReport[] = [
             showEachAccount: true,
             view: 'chart',
         },
+    },
+    {
+        key: 'holdings-performance',
+        name: HOLDINGS_PERFORMANCE_REPORT_NAME,
+        blurb: 'How each holding performed on its own, whatever you bought and sold, optionally against a benchmark.',
+        // Since inception, monthly, every holding of every brokerage: no dates and
+        // static, as Returns opens. Nothing is plotted but the combined line until a
+        // holding is ticked in the report.
+        spec: { kind: 'holdings-performance', ...PLACEHOLDERS, bucket: 'Month', dateMode: 'Static' },
     },
     {
         key: 'loan-schedule',

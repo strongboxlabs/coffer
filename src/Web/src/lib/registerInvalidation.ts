@@ -70,7 +70,7 @@ export function invalidateLedgerRegister(
     // seed can't self-correct on reopen. A wholesale / external writer reaching
     // this seam may have reshaped a header's legs, so drop the per-header seed
     // caches — the next editor open re-fetches. (An in-editor save already drops
-    // its own header's entry in InvestmentTxnRowEdit.invalidateAfterSave; this
+    // its own header's entry in useInvestmentTxnEditor's post-save refresh; this
     // covers everything else — MCP writes, other tabs, category/tag renames.)
     void queryClient.removeQueries({ queryKey: ['header-legs', ledgerId] });
 }
@@ -125,6 +125,7 @@ export function invalidateConvertedReads(
     // A drill-down's and the Transactions report's lines carry converted amounts and totals.
     void queryClient.invalidateQueries({ queryKey: ['report-lines', ledgerId] });
     void queryClient.invalidateQueries({ queryKey: ['returns-series', ledgerId] });
+    void queryClient.invalidateQueries({ queryKey: ['holdings-performance', ledgerId] });
     // ADR-0118's reports and their drills: each combined figure is converted (ADR-0114 D7).
     // Written out key by key: HomeReadsRule.test.ts reads each refresh's key statically.
     void queryClient.invalidateQueries({ queryKey: ['net-worth-report', ledgerId] });

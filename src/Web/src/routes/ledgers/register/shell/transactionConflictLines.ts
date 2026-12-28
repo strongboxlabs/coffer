@@ -1,6 +1,6 @@
 import type { ConflictLine } from '@/components/conflict/conflictLines';
 import { formatLedgerDate } from '@/lib/dates';
-import { formatCurrency } from '@/lib/money';
+import { formatCurrency, formatPrice, formatShares } from '@/lib/money';
 import type {
     PatchInvestmentTransactionRequest,
     PatchTransactionRequest,
@@ -134,10 +134,14 @@ export function investmentEditLines(
         push(out, 'Security', labels.securityName(body.securityId ?? null), labels.securityName(row.securityId));
     }
     if (body.shares !== undefined && !same(body.shares, row.quantity)) {
-        push(out, 'Shares', String(body.shares ?? ''), String(row.quantity ?? ''));
+        // A count and a price as the register prints them: a count grouped with every
+        // place it carries, a price at up to six places, so two figures that differ never
+        // read the same (ADR-0119 D14, ADR-0114 D15).
+        push(out, 'Shares', formatShares(body.shares), formatShares(row.quantity));
     }
     if (body.price !== undefined && !same(body.price, row.unitPrice)) {
-        push(out, 'Price', money(body.price), money(row.unitPrice));
+        const price = (n: number | null | undefined) => (n === null || n === undefined ? '' : formatPrice(n, row.currencyCode));
+        push(out, 'Price', price(body.price), price(row.unitPrice));
     }
     if (body.amount !== undefined) {
         const now = row.settledAmount ?? row.amount;

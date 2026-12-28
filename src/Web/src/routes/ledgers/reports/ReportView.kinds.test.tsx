@@ -57,6 +57,7 @@ describe('the report view, by kind', () => {
     it.each([
         ['net-worth', 'Net worth'], ['balances', 'Account balances'], ['portfolio', 'Portfolio'], ['allocation', 'Asset allocation'],
         ['gains', 'Capital gains'], ['investment-income', 'Investment income'], ['loan-schedule', 'Loan schedule'],
+        ['holdings-performance', 'Holdings performance'],
     ])('opens %s as its own report, never as the aggregation', async (kind, name) => {
         const stub = renderView(`kind=${kind}`);
         const crumbs = await screen.findByRole('navigation', { name: /breadcrumb/i });

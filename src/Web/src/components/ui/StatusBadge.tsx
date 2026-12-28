@@ -22,9 +22,17 @@ import { cn } from '@/lib/cn';
 // of label content. Per ADR-0021 Rule 5.
 
 const statusBadgeVariants = cva(
-    'inline-flex size-icon-md items-center justify-center rounded-full text-[0.625rem] font-bold leading-none',
+    'inline-flex items-center justify-center rounded-full font-bold leading-none',
     {
         variants: {
+            // `default` is the register's badge. The phone draws the same badge, the same
+            // marks and colours, in two sizes of its own: a 26px glyph in a card's gutter,
+            // and a 22px one drawn inline while the register selects.
+            size: {
+                default: 'size-icon-md text-[0.625rem]',
+                phone: 'size-control-26px text-[1.125rem]',
+                phoneInline: 'size-control-22px text-base',
+            },
             status: {
                 // Cleared and Reconciling share one treatment on purpose: the
                 // glyph is what tells them apart (check vs dot), so the colour
@@ -45,7 +53,7 @@ const statusBadgeVariants = cva(
                 danger: 'bg-state-danger-soft text-state-danger',
             },
         },
-        defaultVariants: { status: 'cleared' },
+        defaultVariants: { status: 'cleared', size: 'default' },
     },
 );
 
@@ -72,14 +80,14 @@ export interface StatusBadgeProps
         VariantProps<typeof statusBadgeVariants> {}
 
 export const StatusBadge = forwardRef<HTMLSpanElement, StatusBadgeProps>(
-    function StatusBadge({ className, status, ...props }, ref) {
+    function StatusBadge({ className, status, size, ...props }, ref) {
         const resolved = status ?? 'cleared';
         return (
             <span
                 ref={ref}
                 aria-label={ARIA[resolved]}
                 role="img"
-                className={cn(statusBadgeVariants({ status: resolved }), className)}
+                className={cn(statusBadgeVariants({ status: resolved, size }), className)}
                 {...props}
             >
                 {LABELS[resolved]}

@@ -1,6 +1,6 @@
 # 0090 — Ledger management is not a system option, and breadcrumbs are not navigation
 
-* Status: Accepted (amended 2026-11-25 with [ADR-0083](0083-multi-user-management-invites.md): the rail's last-viewed fallback holds only while the ledger list still offers that ledger)
+* Status: Accepted (amended 2026-11-25 with [ADR-0083](0083-multi-user-management-invites.md): the rail's last-viewed fallback holds only while the ledger list still offers that ledger; amended 2026-12-24: the last-viewed ledger survives a reload of the tab)
 * Date: 2026-08-03
 * Relates: [ADR-0021](0021-ui-layout-and-principles.md) (sidebar shell + UI principles), [ADR-0060](0060-whole-db-backup-and-admin-role.md) (`/system`), [ADR-0069](0069-category-management-surface.md) (nav-swap amendment — tabs as URL state), [ADR-0088](0088-setup-asks-one-question.md) (the hub is the post-setup home)
 
@@ -89,6 +89,12 @@ fixable without touching it.
 fallback holds only while the ledger list still offers that ledger: after the reader deletes
 a ledger or removes themselves from it, the rail moves to the first visible ledger instead of
 naming one it can no longer open.
+
+*(Amended 2026-12-24.)* "Last-viewed" means last viewed in this browser tab, and it survives a
+reload of the tab: the rail keeps the id in `sessionStorage` (`coffer.lastLedgerId`), so
+reloading a page outside a ledger, such as `/system` after an upgrade, keeps the ledger the
+reader was in. A new tab still starts at the first visible ledger, and signing out forgets the
+id, so the next reader on the tab starts at their own first ledger.
 
 ## Consequences
 

@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { IndexBucketDto } from '@/lib/types/register';
 
+import { bucketIndexAtOffset, formatYearMonthLong } from './bucketSeek';
+import { SCROLL_ACTIVE_MARK_CLASS, SCROLL_PILL_CLASS } from './shell/registerCues';
+
 /**
  * Date-aware scroll-track for the register (ADR-0024 follow-up).
  *
@@ -133,10 +136,7 @@ export function RegisterScrollTrack({
     function pointerYToBucketIndex(clientY: number): number {
         const el = trackRef.current;
         if (!el || bucketPixelHeight === 0) return 0;
-        const rect = el.getBoundingClientRect();
-        const y = clientY - rect.top;
-        const idx = Math.floor(y / bucketPixelHeight);
-        return Math.max(0, Math.min(buckets.length - 1, idx));
+        return bucketIndexAtOffset(clientY - el.getBoundingClientRect().top, trackHeight, buckets.length);
     }
 
     function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
@@ -275,7 +275,7 @@ export function RegisterScrollTrack({
                         className={
                             'absolute -translate-y-1/2 ' +
                             (isActive
-                                ? 'right-6 h-fixed-2px w-fixed-12px bg-accent rounded-full'
+                                ? `right-6 h-fixed-2px w-fixed-12px rounded-full ${SCROLL_ACTIVE_MARK_CLASS}`
                                 : 'right-[26px] h-px w-fixed-6px bg-text-muted/40')
                         }
                         style={{ top: bucketPixelHeight * (i + 0.5) }}
@@ -292,14 +292,11 @@ export function RegisterScrollTrack({
             {pillIndex != null && bucketPixelHeight > 0 ? (
                 <div
                     aria-hidden
-                    className="
+                    className={`
                         absolute right-9 -translate-y-1/2
-                        whitespace-nowrap rounded
-                        bg-surface border border-border
-                        px-1.5 py-0.5
-                        text-[0.6875rem] font-medium tabular-nums text-text
-                        shadow-md pointer-events-none
-                    "
+                        px-1.5 py-0.5 text-[0.6875rem]
+                        pointer-events-none ${SCROLL_PILL_CLASS}
+                    `}
                     style={{ top: bucketPixelHeight * (pillIndex + 0.5) }}
                 >
                     {formatYearMonthLong(buckets[pillIndex].yearMonth)}
@@ -319,18 +316,3 @@ function formatYearShort(year: string): string {
     return "’" + year.slice(-2);
 }
 
-/**
- * `2024-03` → `Mar 2024`. Renders in the SPA-default locale so it
- * follows the OS / browser preference (e.g. `mars 2024` on a
- * French system). Used for the pill label + the scrollbar
- * `aria-valuetext`.
- */
-function formatYearMonthLong(yearMonth: string): string {
-    const [yearStr, monthStr] = yearMonth.split('-');
-    const year = Number.parseInt(yearStr, 10);
-    const month = Number.parseInt(monthStr, 10);
-    if (!Number.isFinite(year) || !Number.isFinite(month)) return yearMonth;
-    // Day=1 is a placeholder — we render { year, month } only.
-    const d = new Date(year, month - 1, 1);
-    return d.toLocaleString(undefined, { month: 'short', year: 'numeric' });
-}

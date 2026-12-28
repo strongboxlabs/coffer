@@ -1,10 +1,20 @@
 import { useId, type ChangeEventHandler } from 'react';
 
-import { type RecurrenceState, buildRrule, humanizeRrule } from '@/lib/recurrence';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { pendingChoiceProps, pendingTextProps, usePendingButtonProps } from '@/components/ui/pending';
 import { cn } from '@/lib/cn';
 import type { SecondAmountDirection } from '@/lib/secondAmount';
+
+import {
+    AUTO_COMMIT_MAX_DAYS, defaultSchedule, ESTIMATE_SAMPLE_MAX, FREQ_OPTIONS, SHORT_MONTH_HINT, useRecurrenceModel, WEEKDAYS,
+    type ScheduleValue,
+} from './useRecurrenceModel';
+import { SchedulePreviewText } from './SchedulePreviewText';
+
+// The schedule's value, defaults and edits live in useRecurrenceModel (shared with the phone's series
+// sheet); the editors and tests import them from here.
+export { defaultSchedule };
+export type { ScheduleValue };
 
 // Recurrence builder for the reminder editor (ADR-0051 slice B). The schedule
 // section of the reminder dialog: a fully controlled view over the closed
@@ -28,73 +38,6 @@ const DISABLED_LOOK = 'disabled:cursor-not-allowed disabled:opacity-50';
 const inputClass =
     'mt-1 w-full rounded-md border border-border bg-surface px-2 py-1.5 text-sm text-text ' +
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ' + PENDING_LOOK + ' ' + DISABLED_LOOK;
-
-const FREQ_OPTIONS: ReadonlyArray<{ value: RecurrenceState['freq']; label: string; unit: string }> = [
-    { value: 'daily', label: 'Daily', unit: 'day' },
-    { value: 'weekly', label: 'Weekly', unit: 'week' },
-    { value: 'monthly', label: 'Monthly', unit: 'month' },
-    { value: 'yearly', label: 'Yearly', unit: 'year' },
-];
-
-// Canonical SU..SA order (matches RecurrenceState.weekdays / lib/recurrence).
-const WEEKDAYS: ReadonlyArray<{ code: string; label: string }> = [
-    { code: 'SU', label: 'S' },
-    { code: 'MO', label: 'M' },
-    { code: 'TU', label: 'T' },
-    { code: 'WE', label: 'W' },
-    { code: 'TH', label: 'T' },
-    { code: 'FR', label: 'F' },
-    { code: 'SA', label: 'S' },
-];
-
-const WEEKDAY_ORDER = WEEKDAYS.map((d) => d.code);
-
-export interface ScheduleValue {
-    recurrence: RecurrenceState;          // { freq, interval, weekdays, monthDay }
-    startDate: string;                    // 'YYYY-MM-DD'
-    endDate: string | null;               // null = never
-    autoCommitDaysBefore: number | null;  // null = manual approve; >=0 = auto-commit N days before due
-    /**
-     * null = use the amount typed below; N (1-24) = average the last N committed
-     * occurrences of this series (mig 220).
-     */
-    estimateSampleCount: number | null;
-}
-
-/** Day-of-month (1..31) parsed from a 'YYYY-MM-DD' string; falls back to 1. */
-function dayOfMonth(startDate: string): number {
-    const day = Number.parseInt(startDate.slice(8, 10), 10);
-    return Number.isInteger(day) && day >= 1 && day <= 31 ? day : 1;
-}
-
-/** Weekday code (SU..SA) of a 'YYYY-MM-DD' string, or null if unparseable. */
-function weekdayOf(startDate: string): string | null {
-    const ms = Date.parse(`${startDate}T00:00:00`);
-    if (Number.isNaN(ms)) return null;
-    return WEEKDAY_ORDER[new Date(ms).getDay()] ?? null;
-}
-
-/** Same month/day one calendar year later (Feb 29 -> Feb 28 in a non-leap
- *  target year). A sensible default end when the user switches to "ends On". */
-function oneYearAfter(startDate: string): string {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate);
-    if (m === null) return startDate;
-    const year = Number(m[1]) + 1;
-    const isLeap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-    const day = m[2] === '02' && m[3] === '29' && !isLeap(year) ? 28 : Number(m[3]);
-    return `${year}-${m[2]}-${String(day).padStart(2, '0')}`;
-}
-
-/** A sensible default for create: Monthly on the start date's day-of-month, no end, manual. */
-export function defaultSchedule(startDate: string): ScheduleValue {
-    return {
-        recurrence: { freq: 'monthly', interval: 1, weekdays: [], monthDay: dayOfMonth(startDate) },
-        startDate,
-        endDate: null,
-        autoCommitDaysBefore: null,
-        estimateSampleCount: null,
-    };
-}
 
 export function RecurrenceBuilder(props: {
     value: ScheduleValue;
@@ -130,58 +73,14 @@ export function RecurrenceBuilder(props: {
 }): React.JSX.Element {
     const pendingProps = usePendingButtonProps();
     const { value, onChange, pending = false, estimateEligible = false } = props;
+    const model = useRecurrenceModel(value, onChange);
     const transfer = props.transferAcrossCurrencies ?? null;
     const transferLineId = useId();
     // Every text-like field's pending props, and a choice's with its change.
     const textField = pendingTextProps<HTMLInputElement>(pending);
     const choice = <E extends HTMLElement>(change: ChangeEventHandler<E>) =>
         pendingChoiceProps<E>(pending, { onChange: change });
-    const { recurrence } = value;
-    const freqMeta = FREQ_OPTIONS.find((f) => f.value === recurrence.freq) ?? FREQ_OPTIONS[0];
-
-    const emitRecurrence = (patch: Partial<RecurrenceState>) =>
-        onChange({ ...value, recurrence: { ...recurrence, ...patch } });
-
-    const handleFreq = (freq: RecurrenceState['freq']) => {
-        // Seed the by-parts when switching INTO a freq that needs them, so the
-        // emitted recurrence is immediately valid (weekly => start's weekday;
-        // monthly => start's day-of-month).
-        if (freq === 'weekly' && recurrence.weekdays.length === 0) {
-            const seed = weekdayOf(value.startDate);
-            emitRecurrence({ freq, weekdays: seed ? [seed] : [] });
-            return;
-        }
-        if (freq === 'monthly' && recurrence.monthDay === 'last') {
-            emitRecurrence({ freq });
-            return;
-        }
-        if (freq === 'monthly') {
-            emitRecurrence({ freq, monthDay: dayOfMonth(value.startDate) });
-            return;
-        }
-        emitRecurrence({ freq });
-    };
-
-    const toggleWeekday = (code: string) => {
-        const has = recurrence.weekdays.includes(code);
-        // Keep at least one weekday selected: an empty BYDAY makes buildRrule
-        // drop the part, and the server then falls back to the start date's
-        // weekday - so an empty UI would silently mean "the start weekday".
-        if (has && recurrence.weekdays.length === 1) return;
-        const next = has
-            ? recurrence.weekdays.filter((c) => c !== code)
-            : [...recurrence.weekdays, code];
-        next.sort((a, b) => WEEKDAY_ORDER.indexOf(a) - WEEKDAY_ORDER.indexOf(b));
-        emitRecurrence({ weekdays: next });
-    };
-
-    const monthDayIsLast = recurrence.monthDay === 'last';
-    const monthDayNumber = typeof recurrence.monthDay === 'number' ? recurrence.monthDay : 1;
-
-    const preview =
-        humanizeRrule(buildRrule(recurrence), value.startDate) +
-        (value.startDate ? ` · from ${value.startDate}` : '') +
-        (value.endDate ? `, until ${value.endDate}` : '');
+    const { recurrence, monthDayIsLast, monthDayNumber } = model;
 
     return (
         <div className="space-y-3">
@@ -193,7 +92,7 @@ export function RecurrenceBuilder(props: {
                         className={inputClass}
                         value={recurrence.freq}
                         aria-label="Frequency"
-                        {...choice<HTMLSelectElement>((e) => handleFreq(e.target.value as RecurrenceState['freq']))}
+                        {...choice<HTMLSelectElement>((e) => model.setFreq(e.target.value as ScheduleValue['recurrence']['freq']))}
                     >
                         {FREQ_OPTIONS.map((f) => (
                             <option key={f.value} value={f.value}>{f.label}</option>
@@ -210,13 +109,10 @@ export function RecurrenceBuilder(props: {
                             value={recurrence.interval}
                             {...textField}
                             aria-label="Interval"
-                            onChange={(e) => {
-                                const n = Number.parseInt(e.target.value, 10);
-                                emitRecurrence({ interval: Number.isInteger(n) && n >= 1 ? n : 1 });
-                            }}
+                            onChange={(e) => model.setIntervalText(e.target.value)}
                         />
                         <span className="text-sm text-text-muted">
-                            {recurrence.interval === 1 ? freqMeta.unit : `${freqMeta.unit}s`}
+                            {model.intervalUnit}
                         </span>
                     </div>
                 </div>
@@ -236,7 +132,7 @@ export function RecurrenceBuilder(props: {
                                     aria-pressed={on}
                                     aria-label={d.code}
                                     title={d.code}
-                                    {...pendingProps(pending, () => toggleWeekday(d.code))}
+                                    {...pendingProps(pending, () => model.toggleWeekday(d.code))}
                                     className={cn(
                                         'size-control-32px rounded-full border text-xs font-medium transition-colors',
                                         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
@@ -274,11 +170,7 @@ export function RecurrenceBuilder(props: {
                                 disabled={monthDayIsLast}
                                 {...textField}
                                 aria-label="Day of month"
-                                onChange={(e) => {
-                                    const n = Number.parseInt(e.target.value, 10);
-                                    if (!Number.isInteger(n)) return;
-                                    emitRecurrence({ monthDay: Math.min(31, Math.max(1, n)) });
-                                }}
+                                onChange={(e) => model.setMonthDayText(e.target.value)}
                             />
                         </div>
                         <label className="flex items-center gap-2 pb-2">
@@ -286,17 +178,14 @@ export function RecurrenceBuilder(props: {
                                 type="checkbox"
                                 checked={monthDayIsLast}
                                 className={PENDING_LOOK}
-                                {...choice<HTMLInputElement>((e) =>
-                                    emitRecurrence({
-                                        monthDay: e.target.checked ? 'last' : dayOfMonth(value.startDate),
-                                    }))}
+                                {...choice<HTMLInputElement>((e) => model.setLastDay(e.target.checked))}
                             />
                             <span className="text-sm text-text">Last day</span>
                         </label>
                     </div>
-                    {typeof recurrence.monthDay === 'number' && recurrence.monthDay >= 29 ? (
+                    {model.shortMonthHint ? (
                         <p className="mt-1 text-xs text-text-muted">
-                            Days 29-31 are skipped in shorter months. Use the Last day option for month-end.
+                            {SHORT_MONTH_HINT}
                         </p>
                     ) : null}
                 </div>
@@ -311,7 +200,7 @@ export function RecurrenceBuilder(props: {
                     value={value.startDate}
                     {...textField}
                     aria-label="Start date"
-                    onChange={(e) => onChange({ ...value, startDate: e.target.value })}
+                    onChange={(e) => model.setStartDate(e.target.value)}
                 />
             </div>
 
@@ -325,7 +214,7 @@ export function RecurrenceBuilder(props: {
                             name="recurrence-end-mode"
                             checked={value.endDate === null}
                             className={PENDING_LOOK}
-                            {...choice<HTMLInputElement>(() => onChange({ ...value, endDate: null }))}
+                            {...choice<HTMLInputElement>(model.setNeverEnds)}
                         />
                         <span>Never</span>
                     </label>
@@ -338,11 +227,7 @@ export function RecurrenceBuilder(props: {
                             // Selecting "On" seeds a concrete end date (one year
                             // out) so the choice registers and the date field is
                             // populated and editable; "Never" clears it again.
-                            {...choice<HTMLInputElement>(() =>
-                                onChange({
-                                    ...value,
-                                    endDate: value.endDate ?? oneYearAfter(value.startDate),
-                                }))}
+                            {...choice<HTMLInputElement>(model.setEndsOn)}
                         />
                         <span>On</span>
                     </label>
@@ -352,7 +237,7 @@ export function RecurrenceBuilder(props: {
                         value={value.endDate ?? ''}
                         {...textField}
                         aria-label="End date"
-                        onChange={(e) => onChange({ ...value, endDate: e.target.value || null })}
+                        onChange={(e) => model.setEndDate(e.target.value)}
                     />
                 </div>
             </div>
@@ -368,7 +253,7 @@ export function RecurrenceBuilder(props: {
                                 name="recurrence-amount-mode"
                                 checked={value.estimateSampleCount === null}
                                 className={PENDING_LOOK}
-                                {...choice<HTMLInputElement>(() => onChange({ ...value, estimateSampleCount: null }))}
+                                {...choice<HTMLInputElement>(model.setAmountAsEntered)}
                             />
                             <span>As entered</span>
                         </label>
@@ -381,13 +266,9 @@ export function RecurrenceBuilder(props: {
                                     ? transferLineId
                                     : undefined}
                                 className={PENDING_LOOK}
-                                {...choice<HTMLInputElement>(() =>
-                                    onChange({
-                                        ...value,
-                                        // 3 is the default: enough to smooth a variable bill,
-                                        // short enough to track a real change in it.
-                                        estimateSampleCount: value.estimateSampleCount ?? 3,
-                                    }))}
+                                // 3 is the default: enough to smooth a variable bill,
+                                // short enough to track a real change in it.
+                                {...choice<HTMLInputElement>(model.setAmountEstimated)}
                             />
                             <span>Estimate from history</span>
                         </label>
@@ -401,20 +282,12 @@ export function RecurrenceBuilder(props: {
                                        rather than clamping — the column has always carried
                                        its cap, so there are no out-of-range rows to keep
                                        editable. */
-                                    max={24}
+                                    max={ESTIMATE_SAMPLE_MAX}
                                     className={cn(inputClass, 'mt-0 w-fixed-64px')}
                                     value={value.estimateSampleCount}
                                     {...textField}
                                     aria-label="Occurrences to average"
-                                    onChange={(e) => {
-                                        const n = Number.parseInt(e.target.value, 10);
-                                        onChange({
-                                            ...value,
-                                            estimateSampleCount: Number.isNaN(n)
-                                                ? 1
-                                                : Math.min(24, Math.max(1, n)),
-                                        });
-                                    }}
+                                    onChange={(e) => model.setEstimateCountText(e.target.value)}
                                 />
                                 <span className="text-text-muted">occurrences</span>
                             </div>
@@ -450,7 +323,7 @@ export function RecurrenceBuilder(props: {
                             name="recurrence-commit-mode"
                             checked={value.autoCommitDaysBefore === null}
                             className={PENDING_LOOK}
-                            {...choice<HTMLInputElement>(() => onChange({ ...value, autoCommitDaysBefore: null }))}
+                            {...choice<HTMLInputElement>(model.setManualApproval)}
                         />
                         <span>Manual approval</span>
                     </label>
@@ -460,11 +333,7 @@ export function RecurrenceBuilder(props: {
                             name="recurrence-commit-mode"
                             checked={value.autoCommitDaysBefore !== null}
                             className={PENDING_LOOK}
-                            {...choice<HTMLInputElement>(() =>
-                                onChange({
-                                    ...value,
-                                    autoCommitDaysBefore: value.autoCommitDaysBefore ?? 0,
-                                }))}
+                            {...choice<HTMLInputElement>(model.setAutoPost)}
                         />
                         <span>Auto-post</span>
                     </label>
@@ -483,18 +352,12 @@ export function RecurrenceBuilder(props: {
                                  * so far ahead of its due date that the balance drops
                                  * long before the money leaves.
                                  */
-                                max={90}
+                                max={AUTO_COMMIT_MAX_DAYS}
                                 className={cn(inputClass, 'mt-0 w-fixed-80px')}
                                 value={value.autoCommitDaysBefore}
                                 {...textField}
                                 aria-label="Days before due"
-                                onChange={(e) => {
-                                    const n = Number.parseInt(e.target.value, 10);
-                                    onChange({
-                                        ...value,
-                                        autoCommitDaysBefore: Number.isInteger(n) && n >= 0 ? n : 0,
-                                    });
-                                }}
+                                onChange={(e) => model.setAutoCommitDaysText(e.target.value)}
                             />
                             <span className="text-text-muted">days before</span>
                         </div>
@@ -503,7 +366,7 @@ export function RecurrenceBuilder(props: {
             </div>
 
             {/* Live preview */}
-            <p className="text-xs text-text-muted">{preview}</p>
+            <p className="text-xs text-text-muted"><SchedulePreviewText text={model.preview} /></p>
         </div>
     );
 }

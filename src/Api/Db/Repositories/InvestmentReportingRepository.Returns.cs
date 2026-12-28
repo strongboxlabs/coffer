@@ -278,6 +278,29 @@ public sealed partial class InvestmentReportingRepository
                 Unconverted: (RateUnavailable?)null))
             .ToList();
 
+        // EARNINGS: the dividends, interest and fees the brokerages posted, the portfolio's
+        // own return (the 'income' and 'fee' posting roles the flow query above leaves out).
+        // They are not flows and change no figure: each sub-period's total, taken against its
+        // base, tells the chain whether that base is the capital that earned them
+        // (ReturnsCalculator.Boundary.Earnings). One row per leg: the resolved view yields a
+        // leg once per resolved counterparty.
+        var earningsQ = _db.ResolvedTransactions.AsNoTracking()
+            .Where(r => brokerageIds.Contains(r.AccountId)
+                        && r.CounterpartyAccountType == CategoryAccountType
+                        && (r.PostingRole == PostingRoles.Income || r.PostingRole == PostingRoles.Fee)
+                        && !r.IsHidden
+                        && r.IsMergedInto == null
+                        && r.PostedAt <= endValuedAt);
+        if (fromUtc is { } earningsFrom) earningsQ = earningsQ.Where(r => r.PostedAt >= earningsFrom);
+        var earningRows = await earningsQ
+            .Select(r => new { r.Id, r.PostedAt, r.Amount, r.AccountId })   // +amount = income, - = fee
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var earnings = earningRows
+            .DistinctBy(x => x.Id)
+            .Select(x => (x.PostedAt, x.Amount, x.AccountId, Source: EarningsSource, Unconverted: (RateUnavailable?)null))
+            .ToList();
+
         // IN-KIND SHARE TRANSFERS. An in-kind rollover moves securities between
         // brokerages with no cash leg anywhere, and the perimeter test above
         // cannot see it: every leg of a transfer_shares header faces an account
@@ -559,7 +582,88 @@ public sealed partial class InvestmentReportingRepository
             .Where(f => f.PostedAt > startValuedAt && f.PostedAt <= endValuedAt));
         return new ReturnsScope(
             scope, startDate, endDate, startValuedAt, endValuedAt, brokerages, brokerageIds,
-            siblingIds, siblingToBrokerage, inPerimeter, flows);
+            siblingIds, siblingToBrokerage, inPerimeter, flows, earnings);
+    }
+
+    /// <summary>The source an earnings entry carries (it is no contribution source).</summary>
+    private const string EarningsSource = "earnings";
+
+    /// <summary>
+    /// Each sub-period's earnings for <see cref="ReturnsCalculator.Boundary.Earnings"/>: the
+    /// income less fees posted after the previous boundary up to and including this one, in the
+    /// figures' currency, each at its own date's rate. The first period opens where the start
+    /// is valued. Null when a rate an entry needs is missing, so the chain is not built over
+    /// a partial figure (ADR-0114 D9).
+    /// </summary>
+    private static decimal? EarningsIn(
+        IReadOnlyList<(DateTime PostedAt, decimal? Amount)> earnings, DateTime after, DateTime through)
+    {
+        var sum = 0m;
+        foreach (var e in earnings)
+        {
+            if (e.PostedAt <= after || e.PostedAt > through) continue;
+            if (e.Amount is not { } amount) return null;
+            sum += amount;
+        }
+        return sum;
+    }
+
+    /// <summary>
+    /// The instants inside a flow-to-flow sub-period that the chain must also be cut at to
+    /// judge its earnings against the capital that earned them. A sub-period here runs from one
+    /// external flow to the next, so it can hold years of income: its total says nothing about
+    /// whether any ONE payment overwhelmed the base it was paid on (an account left alone for
+    /// decades pays out more than it opened with). The sub-periods whose earnings, summed
+    /// without sign, reach their base are the only ones where one payment can, so those, and
+    /// only those, are cut at each of their earnings instants (a boundary with no flow,
+    /// which changes no return) and valued there. Each cut then holds one payment against
+    /// the value just before it, as the holdings report does. Empty when nothing is suspect,
+    /// or a rate an entry needs is missing (the figures say so).
+    /// </summary>
+    private static IReadOnlyList<DateTime> EarningsInstants(
+        ReturnsScope s, PortfolioValuation valuation, string target)
+    {
+        if (s.Earnings.Count == 0) return [];
+        var earnings = new List<(DateTime At, decimal Amount)>(s.Earnings.Count);
+        foreach (var e in s.Earnings)
+        {
+            if (valuation.Flow(e, target).Amount is not { } amount) return [];
+            earnings.Add((e.PostedAt, amount));
+        }
+        var flows = new List<(DateTime At, decimal Amount)>(s.Flows.Count);
+        foreach (var f in s.Flows)
+        {
+            if (valuation.Flow(f, target).Amount is not { } amount) return [];
+            flows.Add((f.PostedAt, amount));
+        }
+        // The chain's own bases: the start value less the flows it already holds, plus the
+        // flow at the start; every later base is the value at the boundary, flow included.
+        if (valuation.In(AsUtc(s.StartValuedAt), s.BrokerageIds, target).Amount is not { } valued) return [];
+        var startBase = valued
+            - flows.Where(f => f.At <= s.StartValuedAt).Sum(f => f.Amount)
+            + flows.Where(f => f.At == s.StartDate).Sum(f => f.Amount);
+
+        var dates = new SortedSet<DateTime>(flows.Select(f => f.At)) { s.StartDate, s.EndDate };
+        var cuts = new SortedSet<DateTime>();
+        var after = s.StartValuedAt;
+        decimal? baseValue = null;
+        var first = true;
+        foreach (var d in dates)
+        {
+            if (!first && baseValue is { } b && b > 0m)
+            {
+                var inside = earnings.Where(e => e.At > after && e.At <= d).ToList();
+                if (inside.Sum(e => Math.Abs(e.Amount)) >= b)
+                    foreach (var e in inside.Where(e => e.At < d && e.At != s.StartDate))
+                        cuts.Add(e.At);
+            }
+            if (!first) after = d;
+            baseValue = first
+                ? startBase
+                : valuation.In(AsUtc(d), s.BrokerageIds, target).Amount;
+            first = false;
+        }
+        return [.. cuts];
     }
 
     /// <summary>
@@ -702,7 +806,8 @@ public sealed partial class InvestmentReportingRepository
         IReadOnlyList<Guid> SiblingIds,
         IReadOnlyDictionary<Guid, Guid> SiblingToBrokerage,
         IReadOnlyList<Guid> InPerimeter,
-        IReadOnlyList<(DateTime PostedAt, decimal Amount, Guid AccountId, string Source, RateUnavailable? Unconverted)> Flows);
+        IReadOnlyList<(DateTime PostedAt, decimal Amount, Guid AccountId, string Source, RateUnavailable? Unconverted)> Flows,
+        IReadOnlyList<(DateTime PostedAt, decimal Amount, Guid AccountId, string Source, RateUnavailable? Unconverted)> Earnings);
 
     /// <summary>A scoped brokerage: identity, the two fields the since-inception anchor
     /// rule reads, and the currency its figures are in. <c>OpeningArrives</c> is set, by
@@ -730,6 +835,9 @@ public sealed partial class InvestmentReportingRepository
     /// outright rather than approximating it, so a lower cap buys a faster null,
     /// not a coarser number.
     /// </para>
+    /// <para>The count is the flow instants and the window's ends: a lower bound. A sub-period
+    /// whose earnings reach its base is also cut at each earnings instant (ADR-0129 D3), and which
+    /// sub-periods those are is known only once they are valued, which this does not do.</para>
     /// <para>For the brokerages <paramref name="accountIds"/> names: none is the ledger, one is
     /// that account, several a group whose payments between each other are no flow
     /// (ADR-0118).</para>
@@ -895,8 +1003,18 @@ public sealed partial class InvestmentReportingRepository
         var currencyOf = s.Brokerages.ToDictionary(b => b.Id, b => b.CurrencyCode);
         var valuation = await PortfolioValuation.LoadAsync(
                 _db, Rates, ledgerId, s.BrokerageIds, s.SiblingToBrokerage, currencyOf, Openings(s.Brokerages),
-                ValuedInstants(s), target, s.Flows, null, cancellationToken)
+                ValuedInstants(s), target, s.Flows.Concat(s.Earnings), null, cancellationToken)
             .ConfigureAwait(false);
+
+        // Where a sub-period's earnings reach its base, the chain is also cut at each of them
+        // (EarningsInstants): valued in a second read, only when there is such a period.
+        var cuts = EarningsInstants(s, valuation, target);
+        if (cuts.Count > 0)
+            valuation = await PortfolioValuation.LoadAsync(
+                    _db, Rates, ledgerId, s.BrokerageIds, s.SiblingToBrokerage, currencyOf, Openings(s.Brokerages),
+                    [.. ValuedInstants(s), .. cuts.Select(AsUtc)], target, s.Flows.Concat(s.Earnings), null,
+                    cancellationToken)
+                .ConfigureAwait(false);
 
         return Figures(s, valuation, target);
     }
@@ -951,7 +1069,9 @@ public sealed partial class InvestmentReportingRepository
 
         // Time-weighted boundaries: the window start, each external-flow instant, and
         // the window end (see ValuedInstants).
+        // plus the instants a sub-period's earnings are judged at (EarningsInstants).
         var boundaryDates = new SortedSet<DateTime>(flows.Select(x => x.PostedAt)) { startDate, endDate };
+        foreach (var cut in EarningsInstants(s, valuation, target)) boundaryDates.Add(cut);
 
         // Every missing rate any figure needed, named once (ADR-0114 D9).
         var missing = new List<RateUnavailable>();
@@ -1121,9 +1241,18 @@ public sealed partial class InvestmentReportingRepository
         double? twrYears = null;
         int? twrDays = null;
 
+        // What each sub-period earned, for the chain's conditioning rule: the first period
+        // opens where the start is valued, every later one at the boundary before it.
+        var earningValues = s.Earnings
+            .Select(e => (e.PostedAt, Amount: Track(valuation.Flow(e, target))))
+            .ToList();
+        var periodOpens = s.StartValuedAt;
+
         List<ReturnsCalculator.Boundary>? boundaries = new(boundaryDates.Count);
         foreach (var d in boundaryDates)
         {
+            var earned = d == startDate ? 0m : EarningsIn(earningValues, periodOpens, d);
+            if (d != startDate) periodOpens = d;
             decimal? value;
             if (d == startDate) value = startValue;        // already value-before-flow
             // The default end counts its own instant, so a flow can land there; the
@@ -1133,8 +1262,8 @@ public sealed partial class InvestmentReportingRepository
             else if (d == endDate) value = endValue - ContributionAt(d);
             else value = Track(valuation.In(AsUtc(d), brokerageIds, target)) - ContributionAt(d);
             var flow = ContributionAt(d);
-            if (value is not { } v || flow is not { } fl) { boundaries = null; break; }
-            boundaries.Add(new ReturnsCalculator.Boundary(d, v, -fl));
+            if (value is not { } v || flow is not { } fl || earned is not { } er) { boundaries = null; break; }
+            boundaries.Add(new ReturnsCalculator.Boundary(d, v, -fl, er));
         }
         if (boundaries is not null)
         {
@@ -1481,17 +1610,24 @@ public sealed partial class InvestmentReportingRepository
         // A benchmark in another currency converts into each series' currency at every
         // instant a sub-period of that series can start or end at (its start, its end, each
         // flow) and at every period end (ADR-0114 D3).
+        // The instants each line's chain is also cut at to judge its earnings (empty until the
+        // first read has valued the lines; see EarningsInstants), where it can start or end a
+        // sub-period as a flow does.
+        var lineCuts = new IReadOnlyList<DateTime>[lines.Count];
+        Array.Fill(lineCuts, []);
         void DeclareBenchmarkRates(ExchangeRateNeeds needs)
         {
             if (bench is null) return;
-            foreach (var line in lines)
+            for (var i = 0; i < lines.Count; i++)
             {
+                var line = lines[i];
                 if (string.Equals(bench.CurrencyCode, line.CurrencyCode, StringComparison.Ordinal)) continue;
                 void Declare(DateTime instant) =>
                     RateDay.Of(instant, needs.ServerToday).Declare(needs, bench.CurrencyCode, line.CurrencyCode);
                 Declare(line.Scope.StartDate);
                 Declare(line.Scope.EndDate);
                 foreach (var flow in line.Scope.Flows) Declare(flow.PostedAt);
+                foreach (var cut in lineCuts[i]) Declare(cut);
                 foreach (var mark in marks) Declare(mark);
             }
         }
@@ -1517,15 +1653,42 @@ public sealed partial class InvestmentReportingRepository
         var valuation = await PortfolioValuation.LoadAsync(
                 _db, Rates, ledgerId, primary.BrokerageIds, primary.SiblingToBrokerage, currencyOf,
                 Openings(primary.Brokerages), instants, primaryCurrency,
-                primaryLookback.Flows.Concat(Arrivals(primaryLookback.Brokerages)), DeclareBenchmarkRates,
+                primaryLookback.Flows.Concat(primaryLookback.Earnings).Concat(Arrivals(primaryLookback.Brokerages)),
+                DeclareBenchmarkRates,
                 cancellationToken)
             .ConfigureAwait(false);
+
+        // Where a line's sub-period earns as much as its base, its chain is also cut at each
+        // earnings instant (EarningsInstants), valued in a second read; none when no line has
+        // such a period. The summary's scope is cut by the same rule.
+        var cutsAny = false;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            lineCuts[i] = EarningsInstants(lines[i].Scope, valuation, lines[i].CurrencyCode);
+            cutsAny |= lineCuts[i].Count > 0;
+        }
+        var primaryCuts = EarningsInstants(primary, valuation, primaryCurrency);
+        if (cutsAny || primaryCuts.Count > 0)
+        {
+            foreach (var cut in lineCuts.SelectMany(c => c).Concat(primaryCuts))
+                instants.Add(ToTimestampScale(AsUtc(cut)));
+            valuation = await PortfolioValuation.LoadAsync(
+                    _db, Rates, ledgerId, primary.BrokerageIds, primary.SiblingToBrokerage, currencyOf,
+                    Openings(primary.Brokerages), instants, primaryCurrency,
+                    primaryLookback.Flows.Concat(primaryLookback.Earnings).Concat(Arrivals(primaryLookback.Brokerages)),
+                    DeclareBenchmarkRates,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         var built = lines
             .Select(line => (Line: line, Built: BuildSeries(line, marks, valuation, cancellationToken)))
             .ToList();
 
-        var drawn = await DrawBenchmarkAsync(ledgerId, bench, benchmarkResult, built, marks, valuation, cancellationToken)
+        var drawn = await DrawBenchmarkAsync(
+                ledgerId, bench, benchmarkResult,
+                [.. built.Select(b => (b.Line.CurrencyCode, b.Built.Points, b.Built.Chain))],
+                marks[^1], valuation.Rates, cancellationToken)
             .ConfigureAwait(false);
 
         var series = new List<ReturnsSeries>(lines.Count);
@@ -1605,25 +1768,26 @@ public sealed partial class InvestmentReportingRepository
         Guid ledgerId,
         BenchmarkInLedger? bench,
         ReturnsBenchmark? asked,
-        IReadOnlyList<(SeriesLine Line, (IReadOnlyList<ReturnsSeriesPoint> Points, ReturnsCalculator.TwrChain Chain) Built)> built,
-        IReadOnlyList<DateTime> marks,
-        PortfolioValuation valuation,
+        IReadOnlyList<(string CurrencyCode, IReadOnlyList<ReturnsSeriesPoint> Points, ReturnsCalculator.TwrChain Chain)> built,
+        DateTime lastDay,
+        ExchangeRateTable rates,
         CancellationToken cancellationToken)
     {
-        if (asked is null) return [.. built.Select(b => b.Built.Points)];
+        if (asked is null) return [.. built.Select(b => b.Points)];
         if (bench is null)
-            return [.. built.Select(b => BenchmarkLine.Without(b.Built.Points, ReturnsSeriesReasons.BenchmarkNotInLedger))];
+            return [.. built.Select(b => BenchmarkLine.Without(b.Points, ReturnsSeriesReasons.BenchmarkNotInLedger))];
 
         // The days every series measures between: from the earliest first invested day that
-        // has a value to the last period end the fetches reach. Outside them no point draws.
+        // has a value to the last day the fetches reach (the last period end). Outside them
+        // no point draws.
         var coveredDays = built
-            .Select(b => b.Built.Chain.CoveredFrom)
+            .Select(b => b.Chain.CoveredFrom)
             .OfType<DateTime>()
-            .Select(d => BenchmarkGrowthTable.CloseDay(bench, DateOnly.FromDateTime(d), valuation.ServerToday))
+            .Select(d => BenchmarkGrowthTable.CloseDay(bench, DateOnly.FromDateTime(d), rates.ServerToday))
             .ToList();
         var loadFrom = coveredDays.Count == 0 ? (DateOnly?)null : coveredDays.Min();
         if (loadFrom is { } lf && bench.FirstGrowthDay is { } first && lf < first) loadFrom = first;
-        var loadTo = DateOnly.FromDateTime(marks[^1]);
+        var loadTo = DateOnly.FromDateTime(lastDay);
         if (bench.FetchedThrough is { } through && through < loadTo) loadTo = through;
 
         // No series was invested, or the benchmark has no history: an empty range reads
@@ -1635,8 +1799,7 @@ public sealed partial class InvestmentReportingRepository
         return
         [
             .. built.Select(b => BenchmarkLine.Draw(
-                b.Built.Points, b.Built.Chain, bench, growth, valuation.Rates, valuation.ServerToday,
-                b.Line.CurrencyCode)),
+                b.Points, b.Chain, bench, growth, rates, rates.ServerToday, b.CurrencyCode)),
         ];
     }
 
@@ -1660,6 +1823,7 @@ public sealed partial class InvestmentReportingRepository
         StartDate = from,
         StartValuedAt = LastInstantBefore(from),
         Flows = [.. lookback.Flows.Where(f => f.PostedAt >= from)],
+        Earnings = [.. lookback.Earnings.Where(f => f.PostedAt >= from)],
     };
 
     /// <summary>The instant the 12 months ending at a period end open: the same point a
@@ -1774,6 +1938,15 @@ public sealed partial class InvestmentReportingRepository
         }
         foreach (var f in flows) Known(f.PostedAt, f.Value);
 
+        // What each sub-period earned, for the chain's conditioning rule (as Figures reads it).
+        // An earning whose rate is missing is as unknown as a flow's: the chain stops before it.
+        var earnings = s.Earnings
+            .Select(e => (e.PostedAt, Value: valuation.Flow(e, target)))
+            .ToList();
+        foreach (var e in earnings) Known(e.PostedAt, e.Value);
+        var earningAmounts = earnings.Select(e => (e.PostedAt, e.Value.Amount)).ToList();
+        var periodOpens = s.StartValuedAt;
+
         // The scalar's own start value: the portfolio before the window opens, less any
         // of the window's flows that valuation already holds (none for an explicit start).
         var startValue = Known(s.StartDate, ValueAt(AsUtc(s.StartValuedAt)))
@@ -1783,13 +1956,17 @@ public sealed partial class InvestmentReportingRepository
         // window's end, each valued before the flow that lands on it. The chain stops
         // before the first boundary that needs a missing rate.
         var boundaryDates = new SortedSet<DateTime>(flows.Select(f => f.PostedAt)) { s.StartDate, s.EndDate };
+        // ... and the instants a sub-period's earnings are judged at (EarningsInstants).
+        foreach (var cut in EarningsInstants(s, valuation, target)) boundaryDates.Add(cut);
         var boundaries = new List<ReturnsCalculator.Boundary>(boundaryDates.Count);
         var chained = true;
         foreach (var d in boundaryDates)
         {
             var value = d == s.StartDate ? startValue : Known(d, ValueAt(d)) - FlowAt(d);
-            if (chained && value is { } v && FlowAt(d) is { } flow)
-                boundaries.Add(new ReturnsCalculator.Boundary(d, v, -flow));
+            var earned = d == s.StartDate ? 0m : EarningsIn(earningAmounts, periodOpens, d);
+            if (d != s.StartDate) periodOpens = d;
+            if (chained && value is { } v && FlowAt(d) is { } flow && earned is { } er)
+                boundaries.Add(new ReturnsCalculator.Boundary(d, v, -flow, er));
             else
                 chained = false;
         }

@@ -1,5 +1,4 @@
 import { useRef, useState, type ReactNode } from 'react';
-import { useNavigate } from '@tanstack/react-router';
 import { RotateCcw } from 'lucide-react';
 
 import { Button } from '@/components/ui/Button';
@@ -7,12 +6,12 @@ import { Chip } from '@/components/ui/Chip';
 import { ContextMenu, type ContextMenuAnchor } from '@/components/ui/ContextMenu';
 import { RowActionsButton } from '@/components/ui/RowActionsButton';
 import { useFocusHandOff } from '@/components/ui/rowRemovalFocus';
-import type { ReportSpec, SavedReport } from '@/types/report';
+import type { ReportSpec } from '@/types/report';
 
 import { EditDetailsDialog } from './EditDetailsDialog';
-import { sameSpec, type ReportSearch } from './reportSpec';
+import type { ReportSearch } from './reportSpec';
 import { SaveReportControl } from './SaveReportControl';
-import { useSavedReport } from './useSavedReport';
+import { useSavedReportHeader } from './useSavedReportHeader';
 
 /**
  * A report's header (ADR-0104 D3), the same on every report view: the title,
@@ -43,24 +42,13 @@ export function ReportHeader({ ledgerId, search, spec, title, exportMenu, childr
     /** Under the title and description: the describer and the view's notes. */
     children: ReactNode;
 }) {
-    const navigate = useNavigate();
-    const { report, mine } = useSavedReport(ledgerId, search.saved);
-    const edited = report !== undefined && !sameSpec(spec, report.spec);
+    const { report, mine, edited, revert, onSaved, onRenamed } = useSavedReportHeader({ ledgerId, search, spec });
     const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
     const [editing, setEditing] = useState(false);
     // Revert takes itself away (the report is no longer Edited): focus goes on to
     // the next button in the row, Export, never to the page (ADR-0023 §L).
     const actionsRef = useRef<HTMLDivElement | null>(null);
     const revertHandOff = useFocusHandOff(() => actionsRef.current?.querySelector<HTMLElement>('button') ?? null);
-
-    // Every move here replaces the history entry, as the controls do: Back leaves the report.
-    const go = (next: ReportSearch) => {
-        void navigate({ to: '/ledgers/$ledgerId/reports/view', params: { ledgerId }, search: next, replace: true });
-    };
-    // The saved question, whole: the stored spec replaces the URL's rather than
-    // merging into it, so a filter added since is gone. Where the report was opened
-    // from is navigation, not the question, and stays.
-    const revert = (saved: SavedReport) => go({ ...saved.spec, saved: saved.id, name: saved.name, back: search.back });
 
     return (
         <>
@@ -71,7 +59,7 @@ export function ReportHeader({ ledgerId, search, spec, title, exportMenu, childr
                 </div>
                 <div ref={actionsRef} className="flex items-start gap-1.5" data-print="hide">
                     {edited && report !== undefined ? (
-                        <Button ref={revertHandOff} size="sm" variant="ghost" onClick={() => revert(report)}>
+                        <Button ref={revertHandOff} size="sm" variant="ghost" onClick={revert}>
                             <RotateCcw aria-hidden className="size-icon-sm" />
                             Revert
                         </Button>
@@ -84,7 +72,7 @@ export function ReportHeader({ ledgerId, search, spec, title, exportMenu, childr
                         savedName={search.name}
                         // Land on the saved report, so a second Save updates it
                         // rather than creating another copy.
-                        onSaved={(saved) => go({ ...search, saved: saved.id, name: saved.name })}
+                        onSaved={onSaved}
                     />
                     {mine ? (
                         <RowActionsButton label="More actions" onOpen={setMenu} />
@@ -110,7 +98,7 @@ export function ReportHeader({ ledgerId, search, spec, title, exportMenu, childr
                     ledgerId={ledgerId}
                     report={report}
                     onClose={() => setEditing(false)}
-                    onSaved={(saved) => go({ ...search, name: saved.name })}
+                    onSaved={onRenamed}
                 />
             ) : null}
         </>

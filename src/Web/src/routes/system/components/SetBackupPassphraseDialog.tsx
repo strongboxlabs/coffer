@@ -1,15 +1,9 @@
-import { useState } from 'react';
-import { useMutation } from '@/lib/mutation';
-
-import { ApiError, setBackupPassphrase } from '@/lib/api';
-import { errorMessage } from '@/lib/errorMessage';
 import { Button } from '@/components/ui/Button';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { Modal } from '@/components/ui/Modal';
 import { pendingTextProps } from '@/components/ui/pending';
 
-/** Mirror of the server minimum (AdminBackupsEndpoints.MinPassphraseLength). */
-const MIN_LENGTH = 8;
+import { MIN_BACKUP_PASSPHRASE_LENGTH as MIN_LENGTH, useSetBackupPassphrase } from './useSetBackupPassphrase';
 
 /**
  * A passphrase field. Pending while the save is in flight (ADR-0023 §L): the save
@@ -30,6 +24,8 @@ const FIELD = 'rounded border border-border bg-surface px-3 py-1.5 text-sm focus
  * it on every scheduled backup, and under ADR-0092 D7 an admin can look it up behind
  * a passkey prompt. The copy draws the line where it actually falls, which is losing the *server*, because a
  * warning an operator can catch out is one they stop believing.
+ *
+ * The values and the save are `useSetBackupPassphrase`'s, shared with the phone's sheet.
  */
 export function SetBackupPassphraseDialog({
     isRotate,
@@ -40,30 +36,11 @@ export function SetBackupPassphraseDialog({
     onClose: () => void;
     onSaved: () => void;
 }) {
-    const [passphrase, setPassphrase] = useState('');
-    const [confirm, setConfirm] = useState('');
-
-    const mutation = useMutation({
-        mutationFn: () => setBackupPassphrase(passphrase),
-        onSuccess: () => onSaved(),
-    });
-
-    const tooShort = passphrase.length > 0 && passphrase.length < MIN_LENGTH;
-    const mismatch = confirm.length > 0 && confirm !== passphrase;
-    const canSubmit = passphrase.length >= MIN_LENGTH && confirm === passphrase;
-
-    function handleSubmit(e: React.FormEvent) {
-        e.preventDefault();
-        if (!canSubmit || mutation.isPending) return;
-        mutation.mutate();
-    }
-
-    const serverInvalid = mutation.error instanceof ApiError
-        && mutation.error.code === 'backup-passphrase-invalid';
+    const form = useSetBackupPassphrase({ onSaved });
 
     return (
         <Modal open onClose={onClose} titleId="set-passphrase-title" className="max-w-md">
-            <form onSubmit={handleSubmit}>
+            <form onSubmit={form.submit}>
                 <header className="border-b border-border px-4 py-3">
                     <h2 id="set-passphrase-title" className="text-base font-semibold">
                         {isRotate ? 'Change backup passphrase' : 'Set backup passphrase'}
@@ -76,7 +53,7 @@ export function SetBackupPassphraseDialog({
                     >
                         This passphrase encrypts every backup — without it, your backups
                         are unreadable. While this install is running you can look it up
-                        again under System → Backups, but a server you've <strong>lost</strong>
+                        again under System → Backups, but a server you've <strong>lost</strong>{' '}
                         can't tell you anything. Store it somewhere separate.
                         {isRotate ? (
                             <span className="mt-1 block">
@@ -91,13 +68,13 @@ export function SetBackupPassphraseDialog({
                         <input
                             id="backup-passphrase"
                             type="password"
-                            value={passphrase}
-                            onChange={(e) => setPassphrase(e.target.value)}
+                            value={form.passphrase}
+                            onChange={(e) => form.setPassphrase(e.target.value)}
                             autoFocus
                             autoComplete="new-password"
-                            aria-invalid={tooShort}
+                            aria-invalid={form.tooShort}
                             className={FIELD}
-                            {...pendingTextProps<HTMLInputElement>(mutation.isPending)}
+                            {...pendingTextProps<HTMLInputElement>(form.saving)}
                         />
                         <span className="text-[0.6875rem] text-text-subtle">
                             At least {MIN_LENGTH} characters.
@@ -109,35 +86,31 @@ export function SetBackupPassphraseDialog({
                         <input
                             id="backup-passphrase-confirm"
                             type="password"
-                            value={confirm}
-                            onChange={(e) => setConfirm(e.target.value)}
+                            value={form.confirm}
+                            onChange={(e) => form.setConfirm(e.target.value)}
                             autoComplete="new-password"
-                            aria-invalid={mismatch}
+                            aria-invalid={form.mismatch}
                             className={FIELD}
-                            {...pendingTextProps<HTMLInputElement>(mutation.isPending)}
+                            {...pendingTextProps<HTMLInputElement>(form.saving)}
                         />
-                        {mismatch ? (
+                        {form.mismatch ? (
                             <span role="alert" className="text-[0.6875rem] text-state-danger">
                                 Passphrases don't match.
                             </span>
                         ) : null}
                     </div>
 
-                    {mutation.isError ? (
-                        <p role="alert" className="text-xs text-state-danger">
-                            {serverInvalid
-                                ? `Passphrase must be at least ${MIN_LENGTH} characters.`
-                                : errorMessage(mutation.error, 'Could not set the passphrase.')}
-                        </p>
+                    {form.errorText !== null ? (
+                        <p role="alert" className="text-xs text-state-danger">{form.errorText}</p>
                     ) : null}
                 </div>
                 <footer className="flex justify-end gap-2 border-t border-border bg-surface-muted/30 px-4 py-2">
                     <Button type="button" variant="secondary" size="sm" onClick={onClose}
-                        pending={mutation.isPending}>
+                        pending={form.saving}>
                         Cancel
                     </Button>
                     <Button type="submit" variant="primary" size="sm"
-                        disabled={!canSubmit} pending={mutation.isPending} pendingLabel="Saving…">
+                        disabled={!form.canSubmit} pending={form.saving} pendingLabel="Saving…">
                         {isRotate ? 'Change' : 'Set passphrase'}
                     </Button>
                 </footer>

@@ -132,8 +132,39 @@ describe('To review', () => {
         renderHome();
 
         const cell = (await rowOf('Payee 1')).querySelector('span[class*="order-5"]') as HTMLElement;
-        expect(cell.className).toContain('@xs/panel:w-fixed-128px');
+        expect(cell.className).toContain('@2xl/panel:w-fixed-128px');
         expect(cell.className).not.toMatch(/w-fixed-224px/);
+    });
+
+    // ADR-0134 F3: the one-line form's fixed columns, Review… and the row menu need 605px at the
+    // least, so a panel narrower than the @2xl step (672px) draws the two-line form: the unprefixed
+    // classes are the two-line form, and every piece that switches to one line does so at that
+    // step or wider.
+    it('below 672px the row carries the two-line classes', async () => {
+        homeStub({ accounts: accounts(4, 3), entries: SEVEN });
+        renderHome();
+
+        const row = await rowOf('Payee 1');
+        const pieces = [...row.children] as HTMLElement[];
+        // Lead, payee, line break, indent, account, category, amount, Review…, row menu.
+        expect(pieces).toHaveLength(9);
+        const steps = new Set<string>();
+        for (const piece of pieces) {
+            for (const [, size] of piece.className.matchAll(/(?:^|\s)@([a-z0-9]+)\/panel:/g)) steps.add(size!);
+        }
+        expect([...steps].sort()).toEqual(['2xl']);
+
+        const [, payee, lineBreak, indent, , category, amount, review] = pieces as [HTMLElement, ...HTMLElement[]];
+        // Below the step: the payee leads the first line with the amount, the account and category sit
+        // under it past a break and an indent, and the actions go to the end of the second line.
+        expect(payee.className).toMatch(/(?:^|\s)order-1(?:\s|$)/);
+        expect(amount.className).toMatch(/(?:^|\s)order-2(?:\s|$)/);
+        expect(lineBreak.className).toContain('basis-full');
+        expect(lineBreak.className).toContain('@2xl/panel:hidden');
+        expect(indent.className).toContain('@2xl/panel:hidden');
+        expect(category.className).toContain('@2xl/panel:w-fixed-128px');
+        expect(review.className).toMatch(/(?:^|\s)ml-auto(?:\s|$)/);
+        expect(review.className).toContain('@2xl/panel:ml-0');
     });
 
     it('asks for no rows when there is nothing to review', async () => {
@@ -626,6 +657,20 @@ describe('a row rounded at import in To review', () => {
         expect(note.textContent).not.toMatch(/[¥$]|JPY/);
         // The other row is unchanged.
         expect(within(await rowOf('Payee 2')).queryByText(/^Rounded from/)).toBeNull();
+    });
+
+    // ADR-0134 named change 11: in the two-line form the amount ends the first line and the actions
+    // sit on the second, so the note ends under the amount with nothing reserved for the actions;
+    // the invisible copy of them is for the one-line form (@2xl), where the actions follow the amount.
+    it('reserves the actions\' width under the note only in the one-line form', async () => {
+        homeStub({ accounts: withYen(1), entries: [onYen(1, 1235, { originalAmount: '1234.5', roundedAtImport: true })] });
+        renderHome();
+
+        const note = within(await rowOf('Payee 1')).getByText('Rounded from 1,234.5 as sent by the bank');
+        const spacer = note.parentElement!.lastElementChild as HTMLElement;
+        expect(spacer).toHaveAttribute('aria-hidden', 'true');
+        expect(spacer).toHaveClass('hidden', '@2xl/panel:flex');
+        expect(spacer.className).not.toMatch(/(?:^|\s)flex(?:\s|$)/);
     });
 
     it('keeps a trailing zero and the sign of the figure as sent', async () => {

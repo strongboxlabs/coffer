@@ -194,7 +194,7 @@ export interface RegisterRowBase extends RegisterRowNotes {
     onlineMatchFiId: string | null;
     /** Bank-feed review flag (migration 037). TRUE on rows a sync just
      *  landed; the register renders these with a distinct treatment
-     *  until the user clicks Approve. */
+     *  until the user clicks Accept. */
     needsReview: boolean;
     /**
      * The bank's figure as the row's originals keep it (ADR-0114 D15): the amount on its

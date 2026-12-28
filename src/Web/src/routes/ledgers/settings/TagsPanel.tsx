@@ -1,28 +1,27 @@
-import { useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useMemo, useRef } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 
-import { cleanupUnusedTags, deleteTag, fetchTags } from '@/lib/api';
 import type { TagDto } from '@/lib/types';
 import { errorMessage } from '@/lib/errorMessage';
 import { cn } from '@/lib/cn';
-import { invalidateHomeReads } from '@/lib/registerInvalidation';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { ContextMenu, type ContextMenuItem } from '@/components/ui/ContextMenu';
+import { ContextMenu } from '@/components/ui/ContextMenu';
 import { Panel } from '@/components/ui/Panel';
-import { useEntityConflict } from '@/components/conflict/useEntityConflict';
 import { useFocusHandOff, useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 
-import { matchesQuery, normalizeQuery, rowLinkClass, transactionCountLabel } from '../structure/rowStyles';
+import { rowLinkClass, transactionCountLabel } from '../structure/rowStyles';
 import { StructureRow } from '../structure/StructureRow';
 import { ActionError, ListEmpty, ListError, ListLoading, ListNoMatches } from '../structure/StructureStates';
 import { StructureToolbar } from '../structure/StructureToolbar';
 import { useRowMenu } from '../structure/useRowMenu';
 import { MergeTagDialog, TagCreateDialog, TagEditDialog } from './TagDialogs';
+import { TagDeleteBody } from './TagDeleteBody';
 import { mergeSummaryText } from './mergeSummary';
+import { tagRowMenu } from './tagRowMenu';
+import { useTagDialogs } from './useTagDialogs';
+import { useTagsList } from './useTagsList';
 
 /**
  * The Tags tab of Structure (Tags v1, ADR-0111). The per-ledger tag dictionary that's
@@ -34,51 +33,20 @@ import { mergeSummaryText } from './mergeSummary';
  * the shared ['tags', ledgerId] query the editor, filter, and register
  * chip colours also use, so a change here repaints all of them). It uses the toolbar, row,
  * menu and states the other two tabs use.
+ *
+ * What the list reads is `useTagsList`, and what the flows write is `useTagDialogs` and the form
+ * hooks beside it, which the phone's sheets read too; this file is the desktop's drawing.
  */
 export function TagsPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
     const navigate = useNavigate();
     const { canEdit } = useLedgerRole(ledgerId);
-    const [query, setQuery] = useState('');
-    const tagsQuery = useQuery({
-        queryKey: ['tags', ledgerId],
-        queryFn: () => fetchTags(ledgerId),
-    });
-    const tags = useMemo(() => tagsQuery.data ?? [], [tagsQuery.data]);
-    const unusedCount = useMemo(() => tags.filter((t) => t.usageCount === 0).length, [tags]);
-    const q = normalizeQuery(query);
-    const shown = useMemo(() => tags.filter((t) => matchesQuery(q, t.name)), [tags, q]);
-
-    // A tag mutation ripples into the register (row chips read tag names +
-    // colours) and the editor/filter autocomplete. ['register', …] is the
-    // ADR-0079 canonical key that reloads a mounted register (not a dead key).
-    const onSaved = () => {
-        void queryClient.invalidateQueries({ queryKey: ['tags', ledgerId] });
-        void queryClient.invalidateQueries({ queryKey: ['register', ledgerId] });
-        // What a tag's transactions list shows is the same ledger data.
-        void queryClient.invalidateQueries({ queryKey: ['tag-transactions', ledgerId] });
-        // The home screen's recent and to-review rows draw each row's tags by name and colour.
-        invalidateHomeReads(queryClient, ledgerId);
-    };
-    // A merge also repoints every saved report filtered on the merged-away tag (ADR-0104
-    // D3, as amended by ADR-0108 D12), so the saved reports and the rail's pins, which
-    // carry each report's spec, are read again. A pin left holding the old tag would open
-    // its report as filtered on a tag that no longer exists, and a Save from there would
-    // write that tag back over the repoint.
-    const onMergeSaved = () => {
-        onSaved();
-        void queryClient.invalidateQueries({ queryKey: ['saved-reports', ledgerId] });
-        void queryClient.invalidateQueries({ queryKey: ['report-pins', ledgerId] });
-    };
-
-    type Dialog =
-        | { kind: 'create' }
-        | { kind: 'edit'; tag: TagDto }
-        | { kind: 'merge'; tag: TagDto; presetTargetId?: string | null };
-    const [dialog, setDialog] = useState<Dialog | null>(null);
-    // The confirmation of the last merge, until the next action replaces it.
-    const [mergeNotice, setMergeNotice] = useState<string | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<TagDto | null>(null);
+    const list = useTagsList(ledgerId);
+    const { tags, unusedCount, query, setQuery, shown, loading, failed, tagsQuery } = list;
+    const flows = useTagDialogs({ ledgerId });
+    const {
+        dialog, setDialog, mergeNotice, setMergeNotice, onSaved, onMergeSaved,
+        deleteTarget, setDeleteTarget, deleteMut, cleanupMut,
+    } = flows;
     const rowMenu = useRowMenu<TagDto>();
     // A tag deleted or merged away takes its row's kebab with it: focus goes to
     // the next row's, the previous row's, or New tag (ADR-0023 §L).
@@ -88,41 +56,15 @@ export function TagsPanel({ ledgerId }: { ledgerId: string }) {
     // goes on to New tag, beside it, not to the page (ADR-0023 §L).
     const cleanupControl = useFocusHandOff(() => newTagRef.current);
 
-    // A dialog or a confirm keeps the row it was opened on, version and all, so a write made
-    // meanwhile conflicts rather than being overwritten (ADR-0126).
-    const conflict = useEntityConflict();
-
-    const deleteMut = useMutation({
-        mutationFn: (tag: TagDto) => conflict.guard<void, unknown>({
-            noun: 'tag',
-            action: 'delete',
-            version: tag.version,
-            send: (version) => deleteTag(ledgerId, tag.id, version),
+    const menuItems = (tag: TagDto) => tagRowMenu(tag, tags.length, {
+        onOpenTransactions: (t) => void navigate({
+            to: '/ledgers/$ledgerId/tags/$tagId',
+            params: { ledgerId, tagId: t.id },
         }),
-        // Use current abandons the delete: the list is read again and the confirm closes.
-        onSuccess: () => { onSaved(); setDeleteTarget(null); },
+        onEdit: (t) => setDialog({ kind: 'edit', tag: t }),
+        onMerge: (t) => setDialog({ kind: 'merge', tag: t }),
+        onDelete: flows.askDelete,
     });
-    const cleanupMut = useMutation({
-        mutationFn: () => cleanupUnusedTags(ledgerId),
-        onSuccess: onSaved,
-    });
-
-    const openTransactions = (tag: TagDto) => void navigate({
-        to: '/ledgers/$ledgerId/tags/$tagId',
-        params: { ledgerId, tagId: tag.id },
-    });
-    const menuItems = (tag: TagDto): ContextMenuItem[] => [
-        { id: 'open', label: 'Open transactions', onSelect: () => openTransactions(tag) },
-        { id: 'edit', label: 'Edit…',
-            onSelect: () => setDialog({ kind: 'edit', tag }) },
-        { id: 'merge', label: 'Merge…', disabled: tags.length < 2,
-            onSelect: () => setDialog({ kind: 'merge', tag }) },
-        { id: 'delete', label: 'Delete', danger: true,
-            onSelect: () => { deleteMut.reset(); setDeleteTarget(tag); } },
-    ];
-
-    const loading = tagsQuery.isPending;
-    const failed = tagsQuery.isError;
 
     return (
         <div className="space-y-4">
@@ -261,40 +203,17 @@ export function TagsPanel({ ledgerId }: { ledgerId: string }) {
                     title={`Delete “${deleteTarget.name}”?`}
                     confirmLabel="Delete"
                     isConfirming={deleteMut.isPending}
-                    body={
-                        <>
-                            {deleteTarget.transactionCount > 0 ? (
-                                <>
-                                    This tag is on{' '}
-                                    <span className="font-medium text-text">
-                                        {transactionCountLabel(deleteTarget.transactionCount)}
-                                    </span>
-                                    ; deleting it removes it from{' '}
-                                    {deleteTarget.transactionCount === 1 ? 'it' : 'them'} (the transactions
-                                    themselves are kept). A side left with no tags of its own then
-                                    shows the other side’s as inherited.
-                                </>
-                            ) : deleteTarget.usageCount > 0 ? (
-                                <>
-                                    No register shows this tag on a transaction. It is on hidden or
-                                    merged-away transactions, on reminders, or behind a line’s own
-                                    tags; deleting it removes it from all of those.
-                                </>
-                            ) : (
-                                <>This permanently deletes the tag. It isn’t used on any transaction.</>
-                            )}
-                            {deleteMut.isError ? (
-                                <p role="alert" className="mt-2 text-state-danger">
-                                    {errorMessage(deleteMut.error, 'Could not delete the tag.')}
-                                </p>
-                            ) : null}
-                        </>
-                    }
+                    body={(
+                        <TagDeleteBody
+                            tag={deleteTarget}
+                            error={deleteMut.isError ? errorMessage(deleteMut.error, 'Could not delete the tag.') : null}
+                        />
+                    )}
                     onConfirm={() => deleteMut.mutate(deleteTarget)}
                     onCancel={() => setDeleteTarget(null)}
                 />
             ) : null}
-            {conflict.dialog}
+            {flows.conflictDialog}
         </div>
     );
 }

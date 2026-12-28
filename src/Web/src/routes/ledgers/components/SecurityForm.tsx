@@ -1,5 +1,8 @@
 import { useState } from 'react';
 
+import { Checkbox } from '@/components/ui/Checkbox';
+import { PHONE_FIELD_TEXT, useFieldSizeClass, useFieldText } from '@/components/ui/fieldSize';
+import { cn } from '@/lib/cn';
 import type {
     CreateSecurityRequest,
     PatchSecurityRequest,
@@ -105,7 +108,7 @@ export function useSecurityForm(initial?: Partial<SecurityDetail>) {
 
 export type SecurityFormState = ReturnType<typeof useSecurityForm>;
 
-const inputCls =
+const INPUT_CLS =
     'w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
 
 /**
@@ -118,11 +121,17 @@ export function SecurityFormFields({
     form,
     errorCode,
     extras,
+    touchRows = false,
 }: {
     form: SecurityFormState;
     errorCode?: string;
     extras?: React.ReactNode;
+    /** Draw the two checkbox rows as the phone's 44 px rows; the dialogs keep today's drawing. */
+    touchRows?: boolean;
 }) {
+    // A layout that sizes its fields (the phone's sheet) says so through the field contexts;
+    // outside one both are empty and the form is the dialogs'.
+    const inputCls = cn(INPUT_CLS, useFieldSizeClass());
     return (
         <>
             <Field
@@ -152,23 +161,20 @@ export function SecurityFormFields({
                     className={inputCls}
                 />
             </Field>
-            <label className="flex items-start gap-2 text-sm">
-                <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={form.quoteSymbol.trim().length > 0 ? form.quoteSymbolPublic : true}
-                    disabled={form.quoteSymbol.trim().length === 0}
-                    onChange={(e) => form.setQuoteSymbolPublic(e.target.checked)}
-                />
-                <span>
-                    Public quote symbol
-                    <span className="block text-xs text-text-subtle">
+            <CheckRow
+                touch={touchRows}
+                title="Public quote symbol"
+                hint={(
+                    <>
                         Uncheck for a private / feed-only symbol (e.g. a 529 portfolio
                         number): matched only against your bank feed, never sent to
                         external price providers.
-                    </span>
-                </span>
-            </label>
+                    </>
+                )}
+                checked={form.quoteSymbol.trim().length > 0 ? form.quoteSymbolPublic : true}
+                disabled={form.quoteSymbol.trim().length === 0}
+                onChange={(checked) => form.setQuoteSymbolPublic(checked)}
+            />
             <Field
                 label="CUSIP"
                 hint="Optional."
@@ -235,24 +241,62 @@ export function SecurityFormFields({
 
             {extras}
 
-            <label className="flex items-start gap-2 text-sm">
-                <input
-                    type="checkbox"
-                    className="mt-0.5"
-                    checked={form.hasSymbol ? form.autoPrice : false}
-                    disabled={!form.hasSymbol}
-                    onChange={(e) => form.setAutoPrice(e.target.checked)}
-                />
-                <span>
-                    Auto-update prices
-                    {!form.hasSymbol ? (
-                        <span className="block text-xs text-text-subtle">
-                            Add a ticker or quote symbol to enable.
-                        </span>
-                    ) : null}
-                </span>
-            </label>
+            <CheckRow
+                touch={touchRows}
+                title="Auto-update prices"
+                hint={!form.hasSymbol ? <>Add a ticker or quote symbol to enable.</> : undefined}
+                checked={form.hasSymbol ? form.autoPrice : false}
+                disabled={!form.hasSymbol}
+                onChange={(checked) => form.setAutoPrice(checked)}
+            />
         </>
+    );
+}
+
+/**
+ * One checkbox row of the form: a native box in a small-text label by default (the dialogs'
+ * drawing), or with `touch` the phone sheet's: the teal box on a 44 px row, its hint at the
+ * phone's 13 px note size (ADR-0135).
+ */
+function CheckRow({ touch, title, hint, checked, disabled, onChange }: {
+    touch: boolean;
+    title: string;
+    hint?: React.ReactNode;
+    checked: boolean;
+    disabled: boolean;
+    onChange: (checked: boolean) => void;
+}) {
+    if (touch) {
+        return (
+            <Checkbox
+                boxSize="lg"
+                label={(
+                    <>
+                        {title}
+                        {hint ? <span className={cn('block text-text-subtle', PHONE_FIELD_TEXT.note)}>{hint}</span> : null}
+                    </>
+                )}
+                checked={checked}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.checked)}
+                wrapperClassName="min-h-control-44px gap-3 text-base text-text"
+            />
+        );
+    }
+    return (
+        <label className="flex items-start gap-2 text-sm">
+            <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={checked}
+                disabled={disabled}
+                onChange={(e) => onChange(e.target.checked)}
+            />
+            <span>
+                {title}
+                {hint ? <span className="block text-xs text-text-subtle">{hint}</span> : null}
+            </span>
+        </label>
     );
 }
 
@@ -269,17 +313,18 @@ function Field({
     required?: boolean;
     children: React.ReactNode;
 }) {
+    const text = useFieldText();
     return (
         <label className="flex flex-col gap-1">
-            <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">
+            <span className={cn('text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted', text.label)}>
                 {label}
                 {required ? <span aria-hidden className="ml-0.5 text-state-danger">*</span> : null}
             </span>
             {children}
             {error ? (
-                <span role="alert" className="text-xs text-state-danger">{error}</span>
+                <span role="alert" className={cn('text-xs text-state-danger', text.note)}>{error}</span>
             ) : hint ? (
-                <span className="text-xs text-text-subtle">{hint}</span>
+                <span className={cn('text-xs text-text-subtle', text.note)}>{hint}</span>
             ) : null}
         </label>
     );

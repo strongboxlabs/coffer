@@ -31,6 +31,7 @@ public sealed class MaintainerPathCatalogTests
     {
         ["tests/Api.Tests/Unit/DecisionCitationCatalogTests.cs"] = Marked,
         ["tests/Api.Tests/Unit/InKindRebuildPredicateTests.cs"] = Marked,
+        ["tests/Api.Tests/Unit/Infra/DotnetQueueReconcileScriptTests.cs"] = Marked,
         ["tests/Api.Tests/Unit/Packaging/InstallContractTests.cs"] = Marked,
         ["tests/Importer.Moneydance.Tests/Db/Migration263InKindSaleTests.cs"] = Marked,
         ["tests/Api.Tests/Integration/Infra/MaintainerTree.cs"] =

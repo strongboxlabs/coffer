@@ -3,35 +3,23 @@ import {
     useEffect,
     useId,
     useLayoutEffect,
-    useMemo,
     useRef,
-    useState,
     type KeyboardEvent,
     type ReactNode,
 } from 'react';
-import { useQuery } from '@tanstack/react-query';
 
-import {
-    ApiError,
-    fetchFrequentCounterparties,
-    fetchMergeCandidates,
-    fetchSimilarPayees,
-    fetchTags,
-} from '@/lib/api';
+import { ApiError } from '@/lib/api';
 import { DateField } from './components/DateField';
-import { formatCurrency, roundToMinorUnits, sumAmounts } from '@/lib/money';
+import { formatCurrency } from '@/lib/money';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { cn } from '@/lib/cn';
 import { fitTextareaHeight, refitOnWidthChange } from '@/lib/fitTextareaHeight';
-import { taxDateToRequest } from '@/lib/taxDate';
 import type {
     AccountSummary,
     CreateTransactionRequest,
-    FrequentCounterpartiesResponse,
     PatchTransactionRequest,
     PayeeSuggestion,
     RateUnavailable,
-    TransactionPosting,
 } from '@/lib/types';
 import { rowBalance } from './register/strategies/registerMoney';
 import { Mixed } from './home/Money';
@@ -43,31 +31,18 @@ import { happenedInside } from '@/components/ui/popoverDismissal';
 import { Typeahead } from '@/components/ui/Typeahead';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { AccountCategoryPicker } from '@/components/register/AccountCategoryPicker';
-import { pickableCounterparties } from '@/lib/accountPath';
-import { counterpartyWords, type CounterpartyKind } from '@/lib/counterparty';
-import { postingIssues, validatePostings } from './bank-edit/validation';
-import { useTxnRowDraft } from './bank-edit/hooks/useTxnRowDraft';
-import { seedIsCreate, seedNotesBaseline } from './bank-edit/draft';
-import { buildNotes, collapseNotes, notesIssues } from './bank-edit/notesBody';
-import { inheritedAfterSave } from './bank-edit/inheritedAfterSave';
 import { NotesFieldCaption } from './bank-edit/fields/NotesFieldCaption';
-import {
-    normalizeMemo,
-    tagCountCeiling,
-    unionTags,
-    type InheritedNotes,
-} from '@/lib/annotations/notes';
+import { type InheritedNotes } from '@/lib/annotations/notes';
 import { InheritedMarker } from '@/components/register/InheritedMarker';
 import { TagSelect } from '@/components/tags/TagSelect';
 import { SimilarPayeesPanel } from './bank-edit/fields/SimilarPayeesPanel';
 import { MergeCandidatesPanel } from './bank-edit/fields/MergeCandidatesPanel';
 import { SplitsGrid } from './bank-edit/fields/SplitsGrid';
-import { postingCurrency } from './bank-edit/postingCurrency';
+import { useBankTxnEditor } from './bank-edit/hooks/useBankTxnEditor';
 import type { PostingDraft } from './bank-edit/postingDraft';
-import { secondAmountSide, secondAmountToSend } from './bank-edit/secondAmount';
 import { OneLineSecondAmount } from './bank-edit/fields/SecondAmountField';
 import type { SecondAmountSide } from '@/lib/secondAmount';
-import { saveErrorWords, saveRefusal } from './saveErrorWords';
+import { saveRefusal } from './saveErrorWords';
 
 // Transaction editor (ADR-0025). One component, one state shape,
 // one save handler for every transaction mutation: new single,
@@ -251,7 +226,7 @@ export type TxnRowEditLayoutProps =
 
 export type TxnRowEditProps = TxnRowEditCommonProps & TxnRowEditLayoutProps;
 
-interface TxnRowEditCommonProps {
+export interface TxnRowEditCommonProps {
     /** Slice 2c.6c: the editor fetches similar-payee suggestions
      *  via this ledger scope when opened in edit mode on a
      *  single-posting row. Required because TxnRowEdit owns the
@@ -532,30 +507,22 @@ export function patchErrorMessage(error: unknown): string {
 // Editor
 // --------------------------------------------------------------------
 
-export function TxnRowEdit({
-    ledgerId,
-    mode,
-    payees,
-    accounts,
-    accountPaths,
-    currency,
-    layout = 'register',
-    cols,
-    onSavePatch,
-    onSaveCreate,
-    onCancel,
-    isSaving,
-    saveError,
-    cancelOnOutsideClick = true,
-    footerLeading,
-    submitLabel,
-    submittingLabel,
-    submitting,
-    hints = true,
-    onSecondAmountSideChange,
-    amountNote = null,
-    taxDate = true,
-}: TxnRowEditProps) {
+export function TxnRowEdit(props: TxnRowEditProps) {
+    const {
+        ledgerId,
+        mode,
+        payees,
+        accounts,
+        accountPaths,
+        layout = 'register',
+        cols,
+        onCancel,
+        isSaving,
+        cancelOnOutsideClick = true,
+        footerLeading,
+        amountNote = null,
+        taxDate = true,
+    } = props;
     const pendingProps = usePendingButtonProps();
     const dialog = layout === 'dialog';
     // The header fields' touch size in a narrow dialog (components/ui/fieldSize).
@@ -582,14 +549,23 @@ export function TxnRowEdit({
         fitTextareaHeight(el, MEMO_MAX_PX);
     }
 
-    // All editable state — the seven header/posting fields, the posting
-    // mutators and the auto-focus marker. Destructured into the same local
-    // names the JSX already used, so moving it out of the shell changed no
-    // call site. See hooks/useTxnRowDraft.ts for the three properties
-    // (once-only seeding, synchronous addPosting, stable mutator identity)
-    // that the consolidation had to preserve.
+    // The model: the draft, the queries that feed the fields, the validation, the merge arm,
+    // the save body and the labels (bank-edit/hooks/useBankTxnEditor.ts), shared with the
+    // phone's sheet. Called here, at the top, so the similar-payees query lives as long as
+    // the editor does (bank-edit/README.md). Destructured into the same local names the JSX
+    // always used, so moving it out of the shell changed no call site. It takes the props as
+    // they came (what it needs of them is typed in the hook), so the shell names no pending
+    // state where the model is built: the pending-button rule follows names, and a call that
+    // named `isSaving` would take every name read out of it for a busy one.
+    const editor = useBankTxnEditor(props);
     const {
-        draft: { payee, txnMemo, checkNumber, postedAt, transactedAt, tags, postings },
+        payee,
+        txnMemo,
+        checkNumber,
+        postedAt,
+        transactedAt,
+        tags,
+        postings,
         setPayee,
         setTxnMemo,
         setCheckNumber,
@@ -598,18 +574,38 @@ export function TxnRowEdit({
         setTags,
         patchPosting,
         addPosting,
-        removePosting,
         reorderPostings,
         movePosting,
         focusKey,
         setFocusKey,
-    } = useTxnRowDraft(
-        mode,
-        currency,
-        // Read once, when the draft is seeded: the places a stored second amount is
-        // seeded at.
-        (id) => (id === null ? null : accounts.find((a) => a.id === id)?.currencyCode ?? null),
-    );
+        removePostingAndCollapse: collapsePosting,
+        tagCeiling,
+        allTags,
+        inherited,
+        inheritedFrom,
+        memoInheriting,
+        tagsInheriting,
+        similarPayees,
+        merge,
+        counterpartyKind,
+        counterparty,
+        isEligibleCounterparty,
+        currencyOf,
+        sideOf,
+        onlySide,
+        frequent,
+        sourceTotal,
+        validation,
+        issues,
+        dateIssue,
+        saveBlockers,
+        saveBlocked: saveDisabled,
+        save: handleSave,
+        saveLabel: saveButtonLabel,
+        savingLabel,
+        submittingNow,
+        saveErrorText,
+    } = editor;
 
     // Size the memo field on mount, and whenever the layout swaps between one
     // line and a split: each layout mounts its own memo field, and a collapse
@@ -624,32 +620,13 @@ export function TxnRowEdit({
         return refitOnWidthChange(el, MEMO_MAX_PX);
     }, [isSplitLayout]);
 
-    // What the editor opened with: a save sends only the notes that differ
-    // from it (see bank-edit/notesBody.ts). Captured once, like the draft.
-    const [notesBaseline] = useState(() => seedNotesBaseline(mode));
-    const isCreate = seedIsCreate(mode);
-    // The size the transaction's tag limit measures growth from: the stored
-    // set, or what a collapse produced from the stored sets. Nothing is stored
-    // for a create, so its limit counts from zero, as the server's does.
-    const [tagBaseline, setTagBaseline] = useState(() => (isCreate ? 0 : notesBaseline.tags.length));
-    // Set once a collapse fills the fields: from then on a save sends them.
-    const [collapsed, setCollapsed] = useState(false);
-
-    // Removing the second-to-last line collapses the split: the Memo and Tags
-    // fields take the joined memo and the combined tags, so the user sees what
-    // will be saved. Cancel discards it with everything else.
-    //
-    // Stable identity, like the draft's own mutators: it is handed to the
-    // memoised split rows. The live values come through a ref.
-    const collapseInputs = useRef({ postings, txnMemo, tags });
-    useEffect(() => {
-        collapseInputs.current = { postings, txnMemo, tags };
-    }, [postings, txnMemo, tags]);
     // The collapse takes the whole splits grid away, every kebab and Add split
     // with it, so no leg's control can take the focus Remove split held. The
     // one-posting layout's "Split this transaction →", the posting list's add
     // control there, takes it (ADR-0023 §L), once the layout has swapped and
-    // only if focus was lost.
+    // only if focus was lost. The model collapses the split and says it did.
+    //
+    // Stable identity, like the model's own: it is handed to the memoised split rows.
     const splitRef = useRef<HTMLButtonElement | null>(null);
     const collapseFocus = useRef(false);
     useLayoutEffect(() => {
@@ -659,199 +636,8 @@ export function TxnRowEdit({
         if (active === null || active === document.body) splitRef.current?.focus();
     });
     const removePostingAndCollapse = useCallback((key: string) => {
-        const current = collapseInputs.current;
-        if (current.postings.length === 2) {
-            collapseFocus.current = true;
-            const remaining = current.postings.find((p) => p.key !== key);
-            if (remaining !== undefined) {
-                const collapsed = collapseNotes(
-                    { memo: current.txnMemo, tags: current.tags }, remaining);
-                setTxnMemo(collapsed.memo);
-                setTags(collapsed.tags);
-                setCollapsed(true);
-                // The limit measures growth from what the server's collapse of
-                // the STORED sets would give, not from the edited ones.
-                if (!isCreate) {
-                    setTagBaseline(unionTags(notesBaseline.tags, remaining.stored?.tags ?? []).length);
-                }
-            }
-        }
-        removePosting(key);
-    }, [isCreate, notesBaseline, removePosting, setTxnMemo, setTags]);
-
-    // The one-split inheritance hint, as the save will leave it: from the
-    // counterparty the draft has, not the one stored, and nothing once the
-    // stored posting is replaced (bank-edit/inheritedAfterSave.ts). Shown only
-    // on one posting: a split's transaction values are its own.
-    const inherited = mode.kind === 'edit' && postings.length === 1
-        ? inheritedAfterSave(
-            mode.inherited,
-            mode.postings.length === 1 ? mode.postings[0]!.legId : null,
-            postings[0]!,
-        )
-        : null;
-    const accountName = (id: string | null): string | null =>
-        id === null
-            ? null
-            : accountPaths.get(id) ?? accounts.find((a) => a.id === id)?.name ?? null;
-    const inheritedFrom = accountName(inherited?.fromAccountId ?? null);
-    // Emptying a field is the way back to the other side's value: the field
-    // then inherits again, and says so.
-    const memoInheriting = inherited !== null
-        && inherited.memo !== null
-        && normalizeMemo(txnMemo) === null;
-    const tagsInheriting = inherited !== null && inherited.tags.length > 0 && tags.length === 0;
-
-    // Slice 2c.6c: similar-payee recall. Static fetch at row-open
-    // (per design — no typeahead refetch). The server returns
-    // empty for non-bank-feed rows / no matches / non-single-
-    // posting prior rows, so the chip row simply doesn't render
-    // when the result is empty. Enabled only for edit-mode
-    // single-posting opens; splits don't fit the one-chip = one-
-    // (payee, category) shape Tier 1 returns.
-    const editSingleHeaderId =
-        hints && mode.kind === 'edit' && mode.postings.length === 1
-            ? mode.headerId
-            : null;
-    const similarPayees = useQuery({
-        queryKey: ['similar-payees', ledgerId, editSingleHeaderId],
-        queryFn: () => fetchSimilarPayees(ledgerId, editSingleHeaderId!),
-        enabled: editSingleHeaderId !== null,
-        staleTime: Infinity, // static list, no refetch while editor is open
-    });
-
-    // Slice 2c.6d: merge candidates. Static fetch at row-open
-    // (same UX as similar-payees — no typeahead). Surfaces
-    // manual rows whose source-account aggregate matches the
-    // target, within ±7 days. Clicking a chip arms
-    // `mergeFromHeaderId`, and the next save folds THIS row into
-    // the candidate, which survives as it was entered. Nothing is
-    // copied into the form.
-    //
-    // Enabled for ANY edit-mode row (not just needs_review) —
-    // the matching algorithm decides whether anything fits, and
-    // empty results hide the panel. We use mode.headerId here
-    // (not editSingleHeaderId) so split-target editors also see
-    // the panel; the server still only returns rows whose
-    // aggregated source amount matches.
-    const editHeaderId = hints && mode.kind === 'edit' ? mode.headerId : null;
-    const mergeCandidates = useQuery({
-        queryKey: ['merge-candidates', ledgerId, editHeaderId],
-        queryFn: () => fetchMergeCandidates(ledgerId, editHeaderId!),
-        enabled: editHeaderId !== null,
-        staleTime: Infinity,
-    });
-    // The picked candidate — set when the user clicks a merge
-    // candidate chip, sent on the next save, cleared by clicking it
-    // again. Null = no merge. The form is left as the user had it.
-    const [mergeFromHeaderId, setMergeFromHeaderId] = useState<string | null>(null);
-    // The armed candidate's version (FU-100): the merge names it beside the edited row's.
-    const [mergeFromVersion, setMergeFromVersion] = useState<number | undefined>(undefined);
-
-    const sourceAccountId =
-        mode.kind === 'new' ? mode.sourceAccountId : mode.sourceAccountId;
-
-    // The currency each posting's Amount is typed and rounded in (ADR-0114 D14, D15).
-    // Stable while the accounts are, so the split rows it is handed to keep theirs.
-    const currencyOf = useCallback(
-        (p: PostingDraft) => postingCurrency(p.counterpartyId, sourceAccountId, accounts, currency),
-        [sourceAccountId, accounts, currency],
-    );
-
-    // ADR-0043: counterparty selection is id-based via the shared
-    // AccountCategoryPicker. Eligibility = the pickable set (active,
-    // non-system) minus the source account; the picker displays an
-    // existing counterparty's name from the FULL accounts map, so a
-    // system-account counterparty (the bank-feed sync stamps every
-    // incoming row with Uncategorized) still round-trips even though
-    // it isn't offered for a fresh pick. That replaces the old
-    // text → resolveCounterpartyId round-trip + its system-account
-    // lookup workaround.
-    const pickableCounterpartyIds = useMemo(() => {
-        const ids = new Set<string>();
-        for (const a of pickableCounterparties(accounts, accountPaths)) {
-            if (a.id !== sourceAccountId) ids.add(a.id);
-        }
-        return ids;
-    }, [accounts, accountPaths, sourceAccountId]);
-
-    const isEligibleCounterparty = useMemo(
-        () => (a: AccountSummary) => pickableCounterpartyIds.has(a.id),
-        [pickableCounterpartyIds],
-    );
-
-    /**
-     * Which side of the posting this editor is standing on.
-     *
-     * The field holds the COUNTERPARTY, so its name depends on the register:
-     * an account's register faces categories, a CATEGORY's register faces
-     * money accounts. Labelled "Category" on both, it named the wrong thing on
-     * half of them — the same defect the register's own column header had, two
-     * lines from the `counterpartyKind` that already made this distinction for
-     * the filter picker.
-     *
-     * Decided ONCE here and handed down as a kind, not a label: the split
-     * grid, each posting row and the validation hint all name the counterparty
-     * too, and each had its own hard-coded "category" until it was threaded.
-     */
-    const counterpartyKind: CounterpartyKind = useMemo(
-        () => (accounts.some((a) => a.id === sourceAccountId && a.accountType === 'category')
-            ? 'account'
-            : 'category'),
-        [accounts, sourceAccountId],
-    );
-    const counterparty = counterpartyWords(counterpartyKind);
-
-    /**
-     * Which postings carry a second amount, the other account's own figure (ADR-0114
-     * D13, D14), decided ONCE here beside `counterpartyKind` and handed down, as that
-     * is: the one-posting field, each split line, the validation and the save all read
-     * it. A real source and a real counterparty in different currencies; never a
-     * category's register, nor a category counterparty (bank-edit/secondAmount.ts).
-     * Stable while the accounts are, so the split rows it is handed to keep theirs.
-     */
-    const sideOf = useCallback(
-        (p: PostingDraft): SecondAmountSide | null => secondAmountSide(p, {
-            sourceAccountId,
-            accounts,
-            currency,
-            accountName: (id) => accountPaths.get(id) ?? accounts.find((a) => a.id === id)?.name ?? id,
-        }),
-        [sourceAccountId, accounts, currency, accountPaths],
-    );
-
-    // The source account's most-used counterparties, pinned to the
-    // top of each posting's picker (matches the investment editor).
-    const frequentQuery = useQuery({
-        queryKey: ['frequent-counterparties', ledgerId, sourceAccountId],
-        queryFn: () => fetchFrequentCounterparties(ledgerId, sourceAccountId),
-        staleTime: 60_000,
-    });
-    const frequent: FrequentCounterpartiesResponse | null =
-        frequentQuery.data ?? null;
-
-    // Ledger tag dictionary — powers the TagSelect list (existing
-    // names + colour) and create-on-first-use. Shared cache
-    // key with the register filter + colour provider.
-    const tagsQuery = useQuery({
-        queryKey: ['tags', ledgerId],
-        queryFn: () => fetchTags(ledgerId),
-        staleTime: 60_000,
-    });
-
-    // Live running total (informational; sum-constraint is per-
-    // posting at the server, not across the transaction), in the one currency
-    // every posting's Amount is in. On a category's register each posting is in
-    // its paying account's currency, and when they differ there is no total, as
-    // no figure adds currencies (ADR-0114 D7): `amount` is null and the editor
-    // shows the mixed marker in its place.
-    const sourceTotal = useMemo((): { amount: number | null; currency: string } => {
-        const currencies = new Set(postings.map((p) => currencyOf(p)));
-        if (currencies.size > 1) return { amount: null, currency };
-        // Exactly, and a posting whose amount is not a number adds nothing, as before.
-        const n = sumAmounts(postings.map((p) => Number(p.amount)));
-        return { amount: n, currency: [...currencies][0] ?? currency };
-    }, [postings, currencyOf, currency]);
+        if (collapsePosting(key)) collapseFocus.current = true;
+    }, [collapsePosting]);
 
     // Click-outside cancels the edit (modern web pattern) — unless the host
     // manages its own dismissal (the reminders occurrence dialog, ADR-0049).
@@ -872,184 +658,9 @@ export function TxnRowEdit({
         };
     }, [onCancel, cancelOnOutsideClick, isSaving]);
 
-    // Validation — Save is disabled until every posting parses to
-    // a valid (parseable amount, recognised counterparty) shape.
-    // Zero-amount postings ARE allowed: paycheck splits routinely
-    // carry zero-amount line items (a tax surcharge, a retirement-plan
-    // overflow, a bonus accrual) that flicker positive in some pay periods
-    // and stay at zero in others. The DB places no constraint either; the
-    // earlier "must be non-zero" client rule was an overreach that
-    // locked users out of merging into any paycheck-style target.
-    const validation = useMemo(
-        () => [
-            ...validatePostings(postings, sideOf),
-            ...notesIssues({ tags, tagBaseline, postings }),
-        ],
-        [postings, tags, tagBaseline, sideOf],
-    );
-    // The same defects as data, for the splits grid: it marks the offending
-    // ROW and its summary strip links to the offending FIELD, neither of which
-    // a sentence can do. One rule set behind both — see bank-edit/validation.ts.
-    const issues = useMemo(
-        () => postingIssues(postings, counterpartyKind, sideOf),
-        [postings, counterpartyKind, sideOf],
-    );
-    // When folding into a merge candidate, the editor's postings
-    // / payee / memo are about to be discarded — they don't need
-    // to validate. Save stays enabled purely on the merge stamp.
-    // A save in flight is not a reason to disable it: Save is then
-    // pending, keeping focus and refusing a second press (pending.ts).
-    const saveDisabled = mergeFromHeaderId === null && validation.length > 0;
-
-    // The primary button's label tracks what the save actually
-    // does. A needs_review row is being Accepted; when the user
-    // armed a merge candidate, the action becomes a Fold-into:
-    // the editor row vanishes, the candidate stays as the
-    // canonical surviving row (inverted-merge direction). Form
-    // edits in the editor are moot when folding — the label
-    // makes the direction explicit so users don't expect their
-    // edits to apply.
-    const isNeedsReviewAccept = mode.kind === 'edit' && mode.needsReview;
-    const isMerging = mergeFromHeaderId !== null;
-    const saveButtonLabel = isMerging ? 'Fold into selected →'
-        : isNeedsReviewAccept ? 'Accept'
-            : (submitLabel ?? 'Save');
-    // What Save reads while its own save is in flight. PendingLabel lays both
-    // labels out from the first render, so Save never changes size.
-    const savingLabel = isMerging ? 'Folding…'
-        : isNeedsReviewAccept ? 'Accepting…'
-            : (submittingLabel ?? 'Saving…');
     // Enter in the memo presses Save, so the press holds it as a click does
     // (ADR-0023 §L), and Save refuses it while unavailable or busy.
     const saveRef = useRef<HTMLButtonElement | null>(null);
-
-    function buildSaveBody():
-        | { kind: 'create'; body: CreateTransactionRequest }
-        | { kind: 'patch'; body: PatchTransactionRequest }
-        | null
-    {
-        // Inverted-merge direction: when a candidate is selected, the editor
-        // row is about to become a loser — its content is moot. The body is
-        // the merge alone, `{ mergeFromHeaderId }`, and the host's save sends
-        // it to the merge route, not as a PATCH (bank-edit/save.ts). The
-        // candidate stays untouched, so there's nothing to apply to the editor
-        // row's payee / memo / postings / tags.
-        //
-        // FIRST, before the postings are read at all. The validation loop below
-        // returns null on a posting with no counterparty, and `saveDisabled`
-        // deliberately skips validation while merging — so placed after the
-        // loop, folding a row with no counterparty would silently do nothing:
-        // the button says "Fold into selected →" and is enabled, and the click
-        // reaches a builder that bails before it sees the merge stamp. An
-        // uncategorised imported row is exactly that shape.
-        // `mode.kind === 'edit'` is the type narrowing this block needs ahead of
-        // the create early-return; merging is an edit-only action anyway (the candidates query is gated on an edit
-        // header), so it costs nothing to state it.
-        if (mergeFromHeaderId !== null && mode.kind === 'edit') {
-            // Merge stamp ONLY — no `approve`. Clearing needs_review on the loser
-            // is the server's job (TransactionsRepository's merge branch), so
-            // sending the flag would be a second mechanism for one invariant and
-            // would imply a caller that omits it gets a different outcome. It does
-            // not. Identical to the body the investment editor sends.
-            return {
-                kind: 'patch',
-                body: {
-                    mergeFromHeaderId,
-                    ...(mergeFromVersion === undefined ? {} : { mergeFromVersion }),
-                },
-            };
-        }
-
-        // Postings carry shape only; every memo and tag travels in `notes`.
-        // An amount the user changed is rounded at its currency's places, as its blur
-        // would have (a save by Enter or a click leaves no blur behind it); one left as
-        // it was seeded is sent as stored, so a stored figure finer than its currency
-        // is kept (ADR-0114 D15). A posting between real accounts in different
-        // currencies also sends the other account's own figure, signed opposite to
-        // Amount; every other posting leaves the key out, so its body is as before
-        // (ADR-0114 D13).
-        const items: TransactionPosting[] = [];
-        for (const p of postings) {
-            const typed = Number(p.amount);
-            if (p.counterpartyId === null || Number.isNaN(typed)) return null;
-            const other = secondAmountToSend(p, sideOf(p));
-            items.push({
-                legId: p.legId,
-                counterpartyAccountId: p.counterpartyId,
-                amount: p.amount === p.seededAmount ? typed : roundToMinorUnits(typed, currencyOf(p)),
-                ...(other !== null ? { counterpartyAmount: other } : {}),
-            });
-        }
-
-        // Only what changed (see bank-edit/notesBody.ts). The side is the
-        // register's account, which becomes the owner when this save splits a
-        // one-split.
-        const notes = buildNotes({
-            side: mode.sourceAccountId,
-            isNew: isCreate,
-            memo: txnMemo,
-            tags,
-            postings,
-            baseline: notesBaseline,
-            collapsed,
-            linesRebuilt: mode.kind === 'new' && mode.prefillIsStored === true,
-        });
-
-        if (mode.kind === 'new') {
-            const body: CreateTransactionRequest = {
-                postedAt: `${postedAt}T00:00:00.000Z`,
-                // The tax date as entered: blank is "not entered", sent as null
-                // and stored NULL, never the posted date. One helper on both
-                // paths so create and patch cannot drift. A hidden field sends
-                // none.
-                transactedAt: taxDate ? taxDateToRequest(transactedAt) : null,
-                payee: payee.trim().length === 0 ? null : payee.trim(),
-                checkNumber:
-                    checkNumber.trim().length === 0 ? null : checkNumber.trim(),
-                sourceAccountId: mode.sourceAccountId,
-                postings: items,
-                notes,
-            };
-            return { kind: 'create', body };
-        }
-
-        const body: PatchTransactionRequest = {
-            // Every header field, every save. Since mig 230 an explicit null
-            // CLEARS the column, so an emptied payee / check box now actually
-            // empties it — under the old override layer the server read the
-            // null as "leave alone" and handed the old text back. Memo and tags
-            // are the exception: `notes` carries only what changed.
-            payee: payee.trim().length === 0 ? null : payee.trim(),
-            checkNumber:
-                checkNumber.trim().length === 0 ? null : checkNumber.trim(),
-            postedAt: `${postedAt}T00:00:00.000Z`,
-            // Sent on every save, like payee. The seed carries the entered value
-            // (same-day included) or '', so an untouched save resends what is
-            // stored, and an emptied field sends null, which clears it. A hidden
-            // field leaves the key out, which leaves the stored value alone.
-            ...(taxDate ? { transactedAt: taxDateToRequest(transactedAt) } : {}),
-            postings: {
-                sourceAccountId: mode.sourceAccountId,
-                items,
-            },
-            notes,
-            // Slice 2c.6 follow-up: saving a needs_review row IS
-            // the Accept action — implicit approve flag clears the
-            // flag in the same transaction. Non-flagged rows omit
-            // the field so a no-op edit on an already-approved row
-            // stays semantically idempotent.
-            approve: mode.needsReview ? true : undefined,
-        };
-        return { kind: 'patch', body };
-    }
-
-    function handleSave() {
-        if (isSaving || saveDisabled) return;
-        const built = buildSaveBody();
-        if (built === null) return;
-        if (built.kind === 'create') onSaveCreate?.(built.body);
-        else onSavePatch?.(built.body);
-    }
 
     function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
         // `defaultPrevented` is the whole guard, and it is load-bearing.
@@ -1081,22 +692,6 @@ export function TxnRowEdit({
     // wrapper handles Escape / click-outside cancel + the
     // save-error footer.
     const onlyPosting = postings[0]!;
-    // The one posting's second amount, while it has one (ADR-0114 D14). A split's
-    // lines carry theirs in the splits grid.
-    const onlySide = postings.length === 1 ? sideOf(onlyPosting) : null;
-    // Told to the host by value, so a new side object for the same side tells nothing.
-    const sideAccountId = onlySide?.accountId ?? null;
-    const sideAccountName = onlySide?.accountName ?? '';
-    const sideCurrency = onlySide?.currency ?? '';
-    const sideDirection = onlySide?.direction ?? 'received';
-    useEffect(() => {
-        onSecondAmountSideChange?.(sideAccountId === null ? null : {
-            accountId: sideAccountId,
-            accountName: sideAccountName,
-            currency: sideCurrency,
-            direction: sideDirection,
-        });
-    }, [onSecondAmountSideChange, sideAccountId, sideAccountName, sideCurrency, sideDirection]);
     const patchOnly = useCallback(
         (fields: Partial<PostingDraft>) => patchPosting(onlyPosting.key, fields),
         [patchPosting, onlyPosting.key],
@@ -1159,23 +754,12 @@ export function TxnRowEdit({
     // its panel once for the same reason: it has only one layout to fall out of.
     const mergePanel = (
         <MergeCandidatesPanel
-            candidates={mergeCandidates.data ?? []}
+            candidates={merge.candidates}
             accountPaths={accountPaths}
-            selectedHeaderId={mergeFromHeaderId}
+            selectedHeaderId={merge.armedHeaderId}
             pending={isSaving}
             dialog={dialog}
-            onSelect={(c) => {
-                // Inverted-merge direction: picking a candidate means "fold this
-                // editor row INTO the candidate." The candidate is the surviving
-                // canonical row — its data is preserved as-is. The editor's form
-                // fields are moot once a candidate is selected (the row vanishes
-                // on save). No pre-fill — that would silently overwrite the
-                // candidate's content with a confused copy. Toggle behaviour
-                // mirrors the old direction.
-                setMergeFromHeaderId(
-                    mergeFromHeaderId === c.headerId ? null : c.headerId);
-                setMergeFromVersion(mergeFromHeaderId === c.headerId ? undefined : c.version);
-            }}
+            onSelect={merge.toggle}
         />
     );
 
@@ -1216,13 +800,13 @@ export function TxnRowEdit({
                 disabled={saveDisabled}
                 pending={isSaving}
                 title={
-                    validation.length > 0
-                        ? validation.join('\n')
+                    saveBlockers.length > 0
+                        ? saveBlockers.join('\n')
                         : saveButtonLabel
                 }
                 className={dialog ? NARROW_DIALOG_BUTTON : undefined}
             >
-                <PendingLabel pending={submitting ?? isSaving} label={saveButtonLabel} pendingLabel={savingLabel} />
+                <PendingLabel pending={submittingNow} label={saveButtonLabel} pendingLabel={savingLabel} />
             </Button>
         </div>
     );
@@ -1259,6 +843,7 @@ export function TxnRowEdit({
                             onChange={setPostedAt}
                             pending={isSaving}
                             autoFocus
+                            error={dateIssue}
                         />
                     </div>
                     <label className={cn(slot.check, 'flex min-w-0 flex-col gap-1')}>
@@ -1373,7 +958,7 @@ export function TxnRowEdit({
                         line is on row 3 (DIALOG_SLOT_SECOND_NOTED). */}
                     <div className={cn(slot.hints, 'flex min-w-0 flex-col gap-1 empty:hidden')}>
                         <SimilarPayeesPanel
-                            suggestions={similarPayees.data ?? []}
+                            suggestions={similarPayees}
                             accountPaths={accountPaths}
                             pending={isSaving}
                             dialog={dialog}
@@ -1456,8 +1041,8 @@ export function TxnRowEdit({
                             tags={tags}
                             placeholderTags={inherited?.tags}
                             placeholderFrom={inheritedFrom}
-                            maxCount={tagCountCeiling(tagBaseline)}
-                            allTags={tagsQuery.data ?? []}
+                            maxCount={tagCeiling}
+                            allTags={allTags}
                             onChange={setTags}
                             pending={isSaving}
                             aria-label="Tags"
@@ -1521,6 +1106,7 @@ export function TxnRowEdit({
                         onChange={setPostedAt}
                         pending={isSaving}
                         autoFocus
+                        error={dateIssue}
                     />
                 </div>
                 <label className={cn(slot.check, 'flex min-w-0 flex-col gap-1')}>
@@ -1631,8 +1217,8 @@ export function TxnRowEdit({
                     <TagSelect
                         id={headerTagsId}
                         tags={tags}
-                        maxCount={tagCountCeiling(tagBaseline)}
-                        allTags={tagsQuery.data ?? []}
+                        maxCount={tagCeiling}
+                        allTags={allTags}
                         onChange={setTags}
                         pending={isSaving}
                         aria-label="Tags (whole transaction)"
@@ -1645,7 +1231,7 @@ export function TxnRowEdit({
                 dialog too narrow for them, its scrollport scrolls sideways, so
                 the dialog around it does not. */}
             <SplitsGrid
-                allTags={tagsQuery.data ?? []}
+                allTags={allTags}
                 postings={postings}
                 issues={issues}
                 accounts={accounts}
@@ -1676,12 +1262,12 @@ export function TxnRowEdit({
         </>
         )}
 
-        {saveError ? (
+        {saveErrorText !== null ? (
             <p
                 role="alert"
                 className="mx-3 mb-2 rounded border border-state-danger/40 bg-state-danger-soft px-2 py-1 text-[0.6875rem] text-state-danger"
             >
-                {saveErrorWords(saveError, postings.map(sideOf))}
+                {saveErrorText}
             </p>
         ) : null}
         </div>

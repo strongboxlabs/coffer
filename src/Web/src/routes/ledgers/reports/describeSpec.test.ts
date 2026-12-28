@@ -340,4 +340,36 @@ describe('describeSpec for the kinds of their own', () => {
         // A legacy one-account link is that account's report.
         expect(say({ kind: 'returns', accountId: BROKERAGE, includeAccounts: true })).toBe('Returns · Brokerage · monthly · since inception');
     });
+
+    // The sentence is the server's SavedReportDescriber's, word for word: its accounts, its
+    // securities, its interval, its range and "vs" its benchmark, in that order.
+    it('says a Holdings performance report by its accounts, securities, interval, range and benchmark', () => {
+        expect(say({ kind: 'holdings-performance' })).toBe('Holdings performance · monthly · since inception');
+        expect(say({
+            kind: 'holdings-performance', accountIds: [BROKERAGE, RETIREMENT], securityIds: [STOCK_B, INTERNATIONAL],
+            bucket: 'Quarter', dateMode: 'Sliding', windowCount: 3, windowUnit: 'Year', windowAlign: true, benchmark: 'VT',
+        })).toBe('Holdings performance · Brokerage and Retirement Account · Large-Cap Stock B and International Index'
+            + ' · quarterly · last 3 years · vs VT');
+        expect(say({
+            kind: 'holdings-performance', bucket: 'Year', benchmark: 'VT',
+            dateMode: 'Static', from: '2025-01-01T00:00:00Z', to: '2026-01-01T00:00:00Z',
+        })).toBe('Holdings performance · yearly · 2025 · vs VT');
+        expect(say({ kind: 'holdings-performance', accountIds: [GONE], securityIds: [GONE, GONE_TOO] }))
+            .toBe('Holdings performance · an account that no longer exists'
+                + ' · 2 securities that no longer exist · monthly · since inception');
+        expect(say({ kind: 'holdings-performance', accountIds: [BROKERAGE], securityIds: [STOCK_B] }, {}))
+            .toBe('Holdings performance · filtered on an account · filtered on a security · monthly · since inception');
+    });
+
+    // The server's SavedReportDescriber adds " · inactive securities hidden" last, and only when
+    // the box is unticked: shown is the default and says nothing.
+    it('says inactive securities hidden last, only when they are hidden', () => {
+        expect(say({ kind: 'holdings-performance', showInactive: false }))
+            .toBe('Holdings performance · monthly · since inception · inactive securities hidden');
+        expect(say({
+            kind: 'holdings-performance', bucket: 'Quarter', dateMode: 'Sliding', windowCount: 3, windowUnit: 'Year', windowAlign: true,
+            benchmark: 'VT', showInactive: false,
+        })).toBe('Holdings performance · quarterly · last 3 years · vs VT · inactive securities hidden');
+        expect(say({ kind: 'holdings-performance', showInactive: true })).toBe('Holdings performance · monthly · since inception');
+    });
 });

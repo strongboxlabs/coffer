@@ -10,6 +10,7 @@ import { cn } from '@/lib/cn';
 import type { SimilarPayeeDto } from '@/lib/types';
 
 import { DIALOG_NARROW_HINT_CHIP, DIALOG_NARROW_HINT_STRIP } from './hintChips';
+import { similarChipParts } from './similarChipParts';
 
 // --------------------------------------------------------------------
 // SimilarPayeesPanel (slice 2c.6c)
@@ -65,33 +66,27 @@ export function SimilarPayeesPanel({
         )}>
             <span className="text-text-subtle">Similar:</span>
             {suggestions.map((s) => {
-                const counterpartyLabel =
-                    accountPaths.get(s.counterpartyAccountId) ?? s.counterpartyAccountName;
-                const withCounterparty = showsCounterparty(s);
+                const parts = similarChipParts(s, accountPaths, showsCounterparty(s));
                 return (
                     <button
                         key={`${s.payee}::${s.counterpartyAccountId}`}
                         type="button"
                         {...pendingProps(pending, () => onApply(s))}
-                        title={
-                            withCounterparty
-                                ? `Apply payee "${s.payee}" → "${counterpartyLabel}" (used ${s.useCount}×)`
-                                : `Apply payee "${s.payee}" (used ${s.useCount}×)`
-                        }
+                        title={parts.title}
                         className={cn(
                             'inline-flex items-baseline gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-text hover:border-accent hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
                             dialog && DIALOG_NARROW_HINT_CHIP,
                         )}
                     >
-                        <span className="font-medium">{s.payee}</span>
-                        {withCounterparty ? (
+                        <span className="font-medium">{parts.payee}</span>
+                        {parts.counterparty !== null ? (
                             <>
                                 <span className="text-text-subtle">→</span>
-                                <span>{counterpartyLabel}</span>
+                                <span>{parts.counterparty}</span>
                             </>
                         ) : null}
-                        {s.useCount > 1 ? (
-                            <span className="text-text-subtle">×{s.useCount}</span>
+                        {parts.countLabel !== null ? (
+                            <span className="text-text-subtle">{parts.countLabel}</span>
                         ) : null}
                     </button>
                 );

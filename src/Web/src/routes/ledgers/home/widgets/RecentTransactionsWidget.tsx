@@ -17,14 +17,14 @@ import { EntryAmount, EntryCategory } from '../EntryCells';
 import { useHome, useWidgetFrame } from '../homeContext';
 import { useRailAccounts, useRecentEntries } from '../queries';
 import {
-    ENTRY_ACCOUNT,
-    ENTRY_AMOUNT,
-    ENTRY_BREAK,
-    ENTRY_CATEGORY,
-    ENTRY_INDENT,
     ENTRY_LEAD,
-    ENTRY_PAYEE,
     entryKey,
+    RECENT_ROW_ACCOUNT,
+    RECENT_ROW_AMOUNT,
+    RECENT_ROW_BREAK,
+    RECENT_ROW_CATEGORY,
+    RECENT_ROW_INDENT,
+    RECENT_ROW_PAYEE,
     shownRow,
 } from '../rows';
 import { WidgetError, WidgetPanel } from '../WidgetPanel';
@@ -129,14 +129,14 @@ function EntryRow({ item, accountName, paths, systemIds }: {
                     <span className="font-mono text-xs tabular-nums text-text-subtle">{formatLedgerDateCompact(row.postedAt)}</span>
                 </span>
                 {row.needsReview ? <span className="sr-only">Needs review</span> : null}
-                <span className={ENTRY_PAYEE} title={row.payee ?? undefined}>
+                <span className={RECENT_ROW_PAYEE} title={row.payee ?? undefined}>
                     {row.payee ?? <span className="text-text-subtle">—</span>}
                 </span>
-                <span aria-hidden className={ENTRY_BREAK} />
-                <span aria-hidden className={ENTRY_INDENT} />
-                <span className={ENTRY_ACCOUNT} title={accountName}>{accountName ?? '—'}</span>
-                <span className={ENTRY_CATEGORY}><EntryCategory item={item} paths={paths} systemIds={systemIds} /></span>
-                <span className={ENTRY_AMOUNT}><EntryAmount item={item} /></span>
+                <span aria-hidden className={RECENT_ROW_BREAK} />
+                <span aria-hidden className={RECENT_ROW_INDENT} />
+                <span className={RECENT_ROW_ACCOUNT} title={accountName}>{accountName ?? '—'}</span>
+                <span className={RECENT_ROW_CATEGORY}><EntryCategory item={item} paths={paths} systemIds={systemIds} /></span>
+                <span className={RECENT_ROW_AMOUNT}><EntryAmount item={item} /></span>
             </Link>
         </li>
     );

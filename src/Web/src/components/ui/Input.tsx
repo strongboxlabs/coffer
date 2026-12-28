@@ -2,6 +2,7 @@ import { forwardRef, type InputHTMLAttributes } from 'react';
 
 import { cn } from '@/lib/cn';
 
+import { PHONE_FIELD, useFieldSizeClass } from './fieldSize';
 import { pendingTextProps } from './pending';
 
 export type InputProps = InputHTMLAttributes<HTMLInputElement> & {
@@ -18,15 +19,23 @@ export type InputProps = InputHTMLAttributes<HTMLInputElement> & {
  * (id, name, type, autoComplete, aria-*); this component only owns
  * the visual treatment so accessibility isn't accidentally hidden
  * behind a wrapper.
+ *
+ * Inside the phone's field scope (`PHONE_FIELD`, ADR-0135, the phone field scope) the 40px height and 14px text are
+ * replaced, not appended to (`h-control-*` tokens do not merge), by the scope's 48px and 16px.
+ * Any other field size (a narrow desktop dialog's) leaves the field as it is, and outside a
+ * scope the classes are the desktop's.
  */
 export const Input = forwardRef<HTMLInputElement, InputProps>(
     function Input({ className, type, pending, ...props }, ref) {
+        const phone = useFieldSizeClass() === PHONE_FIELD;
         return (
             <input
                 ref={ref}
                 type={type ?? 'text'}
                 className={cn(
-                    'flex h-control-40px w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text',
+                    phone
+                        ? `flex w-full rounded-md border border-border bg-surface py-2 text-text ${PHONE_FIELD}`
+                        : 'flex h-control-40px w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-text',
                     'placeholder:text-text-subtle',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-accent',
                     // A pending field (aria-disabled, pending.ts) looks as a disabled one does.

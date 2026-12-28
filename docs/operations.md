@@ -41,6 +41,14 @@ is how to configure the third one correctly once you have chosen it.
 expects a reverse proxy in front — Caddy, Traefik, nginx, a Cloudflare Tunnel. Bot
 filtering and volumetric traffic are the proxy's job.
 
+**Installing it as an app.** Behind HTTPS at your domain, Chrome on Android offers **Install
+app** (and desktop Chrome and Edge their own install). Nothing needs configuring: the web
+manifest and its icons are served from the web root without signing in, and your proxy must
+pass `/manifest.webmanifest` and `/icons/` through to Coffer like any other path. A
+plain-`http` LAN address is not offered it (so a phone cannot install a `localhost` or LAN
+install), while `http://localhost` is installable in a browser on the machine it runs on
+([ADR-0133](decisions/0133-installable-app.md)).
+
 ### Where the port listens
 
 Compose publishes `API_PORT` (8080) on **every interface of the host, IPv4 and IPv6**,

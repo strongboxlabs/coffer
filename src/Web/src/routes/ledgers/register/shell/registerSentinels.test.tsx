@@ -54,6 +54,71 @@ describe('buildTimelineSentinels', () => {
         expect(node.textContent).not.toMatch(/·/);
     });
 
+    it('draws the desktop\'s box-drawing rules when no renderer is given', () => {
+        const { Header, Footer } = buildTimelineSentinels({
+            atTimelineHead: true,
+            atTimelineTail: true,
+            oldestLabel: 'Jan 1, 2020',
+        });
+        const HeaderComp = Header!;
+        const FooterComp = Footer!;
+        const { container } = render(<><HeaderComp context={undefined} /><FooterComp context={undefined} /></>);
+
+        const [newest, oldest] = Array.from(container.children);
+        expect(newest!.textContent).toBe('─── Newest transaction ───');
+        expect(oldest!.textContent).toBe('─── Oldest transaction · Jan 1, 2020 ───');
+        expect(newest).toHaveClass('uppercase');
+    });
+
+    it('hands each sentinel\'s words to a renderer a caller gives', () => {
+        const seen: string[] = [];
+        const { Header, Footer } = buildTimelineSentinels({
+            atTimelineHead: true,
+            atTimelineTail: true,
+            oldestLabel: 'Jan 1, 2020',
+            renderSentinel: (text) => {
+                seen.push(text);
+                return <p>{text}</p>;
+            },
+        });
+        const HeaderComp = Header!;
+        const FooterComp = Footer!;
+        render(<><HeaderComp context={undefined} /><FooterComp context={undefined} /></>);
+
+        expect(seen).toEqual(['Newest transaction', 'Oldest transaction · Jan 1, 2020']);
+        expect(screen.getByText('Newest transaction').tagName).toBe('P');
+    });
+
+    it('ends the Footer with a trailing node a caller gives, after the sentinel at the tail', () => {
+        const { Footer } = buildTimelineSentinels({
+            atTimelineHead: false,
+            atTimelineTail: true,
+            oldestLabel: 'Jan 1, 2020',
+            endSpacer: <div data-testid="end-spacer" />,
+        });
+        const FooterComp = Footer!;
+        const { container } = render(<FooterComp context={undefined} />);
+
+        const [sentinel, spacer] = Array.from(container.children);
+        expect(sentinel!.textContent).toMatch(/Oldest transaction/);
+        expect(spacer).toBe(screen.getByTestId('end-spacer'));
+    });
+
+    it('draws the trailing node alone when the tail is not reached, so the end of the loaded window clears it too', () => {
+        const { Footer } = buildTimelineSentinels({
+            atTimelineHead: false,
+            atTimelineTail: false,
+            oldestLabel: null,
+            endSpacer: <div data-testid="end-spacer" />,
+        });
+        const FooterComp = Footer!;
+        const { container } = render(<FooterComp context={undefined} />);
+
+        expect(container.children).toHaveLength(1);
+        expect(screen.getByTestId('end-spacer')).toBeInTheDocument();
+        expect(screen.queryByText(/Oldest transaction/i)).toBeNull();
+    });
+
     it('renders neither sentinel when not at an edge', () => {
         const { Header, Footer } = buildTimelineSentinels({
             atTimelineHead: false,

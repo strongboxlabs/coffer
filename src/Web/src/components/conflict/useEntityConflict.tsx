@@ -1,5 +1,6 @@
 import { useCallback, useState, type ReactNode } from 'react';
 
+import type { ModalPlacement } from '@/components/ui/Modal';
 import { entityConflictOf } from '@/lib/api/entityVersion';
 import type { EntityVersionConflict } from '@/lib/types';
 
@@ -67,7 +68,10 @@ export interface UseEntityConflict {
     dialog: ReactNode;
 }
 
-export function useEntityConflict(): UseEntityConflict {
+export function useEntityConflict(
+    /** Where the dialog sits (Modal's); a phone host asks for a sheet. */
+    placement: ModalPlacement = 'centred',
+): UseEntityConflict {
     const [asking, setAsking] = useState<Asking | null>(null);
 
     const ask = useCallback(
@@ -128,6 +132,7 @@ export function useEntityConflict(): UseEntityConflict {
                 note={asking.note}
                 lines={asking.lines}
                 onChoose={asking.choose}
+                placement={placement}
             />
         ),
     };

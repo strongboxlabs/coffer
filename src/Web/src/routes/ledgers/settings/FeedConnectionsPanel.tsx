@@ -1,29 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
 import { Pencil, RefreshCw, Trash2 } from 'lucide-react';
 
-import {
-    createFeedConnection,
-    deleteFeedConnection,
-    renameFeedConnection,
-    fetchAccount,
-    fetchAccounts,
-    fetchFeedConnectionAccounts,
-    fetchFeedConnections,
-    fetchSchedule,
-    mapAccountToFeed,
-    saveSchedule,
-    syncAllConnections,
-    syncFeedConnection,
-    unbindAccountFromFeed,
-    setAccountSyncFromDate,
-} from '@/lib/api';
-import { useEntityConflict } from '@/components/conflict/useEntityConflict';
+import { fetchSchedule, saveSchedule } from '@/lib/api';
+import { serverDayInputValue, shiftDateInputValue, todayInputValue } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import { formatRelative } from '@/lib/ledgerOperationDisplay';
-import { invalidateHomeReads, invalidateLedgerRegister } from '@/lib/registerInvalidation';
-import { useLedgerRole } from '@/lib/useLedgerRole';
 import type {
     AccountSummary,
     FeedConnectionAccountDto,
@@ -41,6 +21,18 @@ import { Panel, PanelBody, PanelHead } from '@/components/ui/Panel';
 import { pendingChoiceProps } from '@/components/ui/pending';
 import { useFocusHandOff, useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { ScheduleControl } from '@/components/ScheduleControl';
+
+import {
+    feedErrorsHeading,
+    lastSyncedWords,
+    staleWords,
+    statusClass,
+    statusLabel,
+    syncAllSummaryModel,
+    syncFromDay,
+    syncSummaryModel,
+} from './feedModel';
+import { useConnectionAccounts, useConnectionRename, useFeedConnections } from './useFeedConnections';
 
 /**
  * Per-ledger SimpleFIN connection management.
@@ -60,250 +52,23 @@ import { ScheduleControl } from '@/components/ScheduleControl';
  *      to pull that account's transactions.
  */
 export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
-
-    const connectionsQuery = useQuery({
-        queryKey: ['feed-connections', ledgerId],
-        queryFn: () => fetchFeedConnections(ledgerId),
-    });
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId],
-        queryFn: () => fetchAccounts(ledgerId),
-    });
-    // Connecting a bank, renaming or disconnecting it and choosing what it feeds are the
-    // owner's (FU-095): the connection holds credentials to their accounts at the bank. An editor
-    // still syncs, and keeps the sync schedule (PUT /schedules is an owner's or an
-    // editor's); a viewer reads the connections and syncs nothing. The API refuses
-    // the rest, so the controls are not offered.
-    const { isOwner, canEdit } = useLedgerRole(ledgerId);
-
-    const invalidateConnections = () =>
-        queryClient.invalidateQueries({ queryKey: ['feed-connections', ledgerId] });
-
-    const createMutation = useMutation({
-        mutationFn: (setupToken: string) =>
-            createFeedConnection(ledgerId, { setupToken }),
-        onSuccess: invalidateConnections,
-    });
-    const deleteMutation = useMutation({
-        mutationFn: (connectionId: string) =>
-            deleteFeedConnection(ledgerId, connectionId),
-        onSuccess: invalidateConnections,
-    });
-    const syncMutation = useMutation({
-        mutationFn: (connectionId: string) =>
-            syncFeedConnection(ledgerId, connectionId),
-        onSuccess: (result, connectionId) => {
-            invalidateConnections();
-            // A sync landed new / changed transactions — refresh the register
-            // surface (rows via the ADR-0079 canonical key) so a mounted register
-            // on any of this ledger's accounts reflects them.
-            invalidateLedgerRegister(queryClient, ledgerId);
-            // The sync is a new run in Settings → Activity.
-            queryClient.invalidateQueries({
-                queryKey: ['ledger-operations', ledgerId],
-            });
-            // Slice 2c.4: the sync just upserted feed_connection_accounts
-            // server-side. Invalidate the directory so the unified
-            // accounts panel re-fetches and shows the bank's account
-            // list (including any new accounts the bank surfaced).
-            queryClient.invalidateQueries({
-                queryKey: ['feed-connection-accounts', ledgerId, connectionId],
-            });
-            // Park the result on local state keyed by connection
-            // so the row below this connection renders the summary.
-            setLastSync((prior) => {
-                const next = new Map(prior);
-                next.set(connectionId, result);
-                return next;
-            });
-        },
-    });
-    // Slice 2c.3: ledger-wide "Sync all" — walks every connection
-    // server-side, sequentially. The server respects per-connection
-    // serialization (DB UNIQUE + in-process semaphore), so even if
-    // an individual connection has a sync mid-flight from another
-    // tab, sync-all skips it cleanly via the failureCode path.
-    const syncAllMutation = useMutation({
-        mutationFn: () => syncAllConnections(ledgerId),
-        onSuccess: (aggregate) => {
-            invalidateConnections();
-            invalidateLedgerRegister(queryClient, ledgerId);
-            // Fan the aggregate result back into per-connection
-            // lastSync state so each connection's inline summary
-            // updates the same way it does for a per-connection
-            // sync. Connections that hit a pre-flight failure
-            // (failureCode set) are skipped — their status pill
-            // already reflects the post-sync state.
-            setLastSync((prior) => {
-                const next = new Map(prior);
-                for (const entry of aggregate.connections) {
-                    if (entry.result) next.set(entry.connectionId, entry.result);
-                    queryClient.invalidateQueries({
-                        queryKey: ['ledger-operations', ledgerId],
-                    });
-                    // Slice 2c.4: same directory invalidation as the
-                    // per-connection sync — every connection in the
-                    // aggregate just upserted its feed_connection_accounts
-                    // rows, so the unified accounts panel must re-fetch.
-                    queryClient.invalidateQueries({
-                        queryKey: ['feed-connection-accounts', ledgerId, entry.connectionId],
-                    });
-                }
-                return next;
-            });
-        },
-    });
-
-    // Per-row in-flight tracking (slice 2c.2). The mutation is
-    // shared across rows but `mappingInFlight` records which
-    // simpleFinAccountId is currently being PATCHed, so only that
-    // row's Map button + dropdown disable. Map clicks on other rows
-    // queue independently. The mutation no longer auto-syncs on
-    // success — concurrent syncs against the same connection were
-    // the race source. Server-side enforcement layered on top via
-    // the UNIQUE partial index from migration 040; the SPA changes
-    // here are UX clarity only (project memory:
-    // feedback_server_side_concurrency).
-    const [mappingInFlight, setMappingInFlight] = useState<Set<string>>(
-        () => new Set(),
-    );
-
-    // Binding, unbinding and the sync-from date write the account, so each names the
-    // version the accounts list holds when the action is taken (FU-100, ADR-0126); a
-    // row that has moved on opens the shared conflict dialog. Use current refreshes the
-    // lists, which carry the account as it is now, and sends nothing more.
-    const conflict = useEntityConflict();
-    // An inactive account is not in the list (it is read without them), so one the list
-    // does not hold is read on its own: its version is then the current one.
-    const listedVersion = (accountId: string): number | null =>
-        queryClient.getQueryData<AccountSummary[]>(['accounts', ledgerId])
-            ?.find((a) => a.id === accountId)?.version ?? null;
-    const versionOf = async (accountId: string): Promise<number> =>
-        listedVersion(accountId) ?? (await fetchAccount(ledgerId, accountId)).version;
-
-    // `seeded` is the version an open editor was seeded with (the sync-from editor holds
-    // the account as it opened on it), so a refetch while it is open is not adopted; a
-    // one-press action on a listed row names the row as the list shows it now.
-    const guardedWrite = async (
-        accountId: string, send: (version: number) => Promise<void>, seeded: number | null = null,
-    ) => conflict.guard<void>({
-        noun: 'account', action: 'change', version: seeded ?? await versionOf(accountId), send,
-    });
-
-    const mapMutation = useMutation({
-        mutationFn: (args: {
-            accountId: string;
-            connectionId: string;
-            simpleFinAccountId: string;
-        }) =>
-            guardedWrite(args.accountId, (version) => mapAccountToFeed(ledgerId, args.accountId, {
-                feedConnectionId: args.connectionId,
-                simpleFinAccountId: args.simpleFinAccountId,
-                version,
-            })),
-        onMutate: (args) => {
-            setMappingInFlight((s) => new Set(s).add(args.simpleFinAccountId));
-        },
-        onSettled: (_data, _err, args) => {
-            setMappingInFlight((s) => {
-                const next = new Set(s);
-                next.delete(args.simpleFinAccountId);
-                return next;
-            });
-        },
-        onSuccess: (_, args) => {
-            // Slice 2c.4: the unified accounts list is the source of
-            // truth; invalidate it + the accounts list so both
-            // re-fetch and the per-row binding flips in place. The home
-            // screen reads the same accounts.
-            queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
-            invalidateHomeReads(queryClient, ledgerId);
-            queryClient.invalidateQueries({
-                queryKey: ['feed-connection-accounts', ledgerId, args.connectionId],
-            });
-        },
-    });
-
-    // Slice 2c.4: unmap (DELETE feed-mapping) shares the same
-    // per-row in-flight tracking as map. The simpleFinAccountId is
-    // the row identity in the UI; we look up the bound Coffer
-    // account by it and DELETE its mapping. Optimistic via the
-    // same invalidations as map.
-    const unmapMutation = useMutation({
-        mutationFn: (args: {
-            connectionId: string;
-            ledgerAccountId: string;
-            simpleFinAccountId: string;
-        }) =>
-            guardedWrite(args.ledgerAccountId, (version) =>
-                unbindAccountFromFeed(ledgerId, args.ledgerAccountId, version)),
-        onMutate: (args) => {
-            setMappingInFlight((s) => new Set(s).add(args.simpleFinAccountId));
-        },
-        onSettled: (_data, _err, args) => {
-            setMappingInFlight((s) => {
-                const next = new Set(s);
-                next.delete(args.simpleFinAccountId);
-                return next;
-            });
-        },
-        onSuccess: (_, args) => {
-            queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
-            invalidateHomeReads(queryClient, ledgerId);
-            queryClient.invalidateQueries({
-                queryKey: ['feed-connection-accounts', ledgerId, args.connectionId],
-            });
-        },
-    });
-
-    // Slice 2c.5: user-resettable per-account sync watermark. The
-    // PATCH writes accounts.last_simplefin_sync_at; the next sync
-    // against this account's connection asks SimpleFIN for
-    // transactions from (this − 7d) forward. Null clears the
-    // watermark — next sync requests the full 90-day window.
-    const setSyncFromMutation = useMutation({
-        mutationFn: (args: {
-            connectionId: string;
-            ledgerAccountId: string;
-            syncFromDate: string | null;
-            /** The account's version when the editor opened; null when the list did not hold it. */
-            openedVersion: number | null;
-        }) =>
-            guardedWrite(args.ledgerAccountId, (version) =>
-                setAccountSyncFromDate(ledgerId, args.ledgerAccountId, {
-                    syncFromDate: args.syncFromDate,
-                    version,
-                }), args.openedVersion),
-        onSuccess: (_, args) => {
-            // The write moved the account's version on: the list is read again, so the
-            // next action names the new one.
-            queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
-            invalidateHomeReads(queryClient, ledgerId);
-            queryClient.invalidateQueries({
-                queryKey: ['feed-connection-accounts', ledgerId, args.connectionId],
-            });
-        },
-    });
+    const {
+        connectionsQuery, connections, mappableAccounts, isOwner, canEdit, createMutation, syncAllMutation,
+        lastSync, syncNow, isSyncing, isDeleting, syncErrorOf, syncAll, pendingDelete, askDisconnect,
+        cancelDisconnect, confirmDisconnect, disconnecting, mappingInFlight, mapAccount, unmapAccount, setSyncFrom,
+        conflictDialog,
+    } = useFeedConnections(ledgerId);
 
     const [setupToken, setSetupToken] = useState('');
     // A connection made clears the setup token, which leaves Connect disabled
     // with focus on it; focus goes to the field it waits on (ADR-0023 §L).
     const setupTokenRef = useRef<HTMLInputElement>(null);
-    const [pendingDelete, setPendingDelete] =
-        useState<FeedConnectionSummary | null>(null);
     // A disconnected connection takes its row's Disconnect with it: focus goes to
     // the next row's Disconnect, the previous row's, or the setup token field
     // that adds one, as Connect is disabled until a token is pasted (ADR-0023 §L).
     const disconnectControl = useRowRemovalFocus(
-        (connectionsQuery.data ?? []).map((c) => c.id),
+        connections.map((c) => c.id),
         setupTokenRef,
-    );
-    // Slice 2c.3: keyed by connectionId so the per-connection sync,
-    // per-account sync, AND sync-all flows all populate the same
-    // inline-summary surface independently.
-    const [lastSync, setLastSync] = useState<ReadonlyMap<string, SyncResultDto>>(
-        () => new Map(),
     );
 
     // Enter in the setup-token field presses Connect, so the press holds it as
@@ -319,24 +84,6 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
             onSuccess: () => setSetupToken(''),
         });
     }
-
-    const connections = connectionsQuery.data ?? [];
-    // Accounts that are real (not categories, not system, active)
-    // and not yet bound to ANY feed connection — the candidates the
-    // mapping wizard's dropdown offers. Mig 106 collapsed the old
-    // is_hidden flag into is_active; inactive accounts shouldn't
-    // surface as map candidates.
-    const mappableAccounts = useMemo(
-        () => (accountsQuery.data ?? [])
-            .filter((a) =>
-                a.isActive
-                && !a.isSystem
-                && a.accountType !== 'category'
-                // Slice 2c.2: hide accounts already bound to a
-                // SimpleFIN connection so the user can't double-map.
-                && a.feedConnectionId === null),
-        [accountsQuery.data],
-    );
 
     return (
         <>
@@ -367,7 +114,7 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
                         type="button"
                         variant="secondary"
                         className="shrink-0"
-                        onClick={() => syncAllMutation.mutate()}
+                        onClick={syncAll}
                         pending={syncAllMutation.isPending}
                         pendingLabel="Syncing all…"
                     >
@@ -433,6 +180,8 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
                                 ref={setupTokenRef}
                                 id="simplefin-setup-token"
                                 autoComplete="off"
+                                autoCapitalize="off"
+                                autoCorrect="off"
                                 spellCheck={false}
                                 pending={createMutation.isPending}
                                 value={setupToken}
@@ -508,52 +257,21 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
                                     key={c.id}
                                     connection={c}
                                     mappableAccounts={mappableAccounts}
-                                    isSyncing={
-                                        syncMutation.isPending &&
-                                        syncMutation.variables === c.id
-                                    }
-                                    isDeleting={
-                                        deleteMutation.isPending &&
-                                        deleteMutation.variables === c.id
-                                    }
+                                    isSyncing={isSyncing(c.id)}
+                                    isDeleting={isDeleting(c.id)}
                                     lastSync={lastSync.get(c.id) ?? null}
-                                    syncError={
-                                        syncMutation.isError &&
-                                        syncMutation.variables === c.id
-                                            ? errorMessage(syncMutation.error, 'Something went wrong.')
-                                            : null
-                                    }
-                                    onSync={() => {
-                                        setLastSync((prior) => {
-                                            const next = new Map(prior);
-                                            next.delete(c.id);
-                                            return next;
-                                        });
-                                        syncMutation.mutate(c.id);
-                                    }}
-                                    onDelete={() => setPendingDelete(c)}
+                                    syncError={syncErrorOf(c.id)}
+                                    onSync={() => syncNow(c.id)}
+                                    onDelete={() => askDisconnect(c)}
                                     disconnectRef={disconnectControl(c.id)}
                                     onMap={(accountId, simpleFinAccountId) =>
-                                        mapMutation.mutate({
-                                            accountId,
-                                            connectionId: c.id,
-                                            simpleFinAccountId,
-                                        })
+                                        mapAccount(c.id, accountId, simpleFinAccountId)
                                     }
                                     onUnmap={(ledgerAccountId, simpleFinAccountId) =>
-                                        unmapMutation.mutate({
-                                            connectionId: c.id,
-                                            ledgerAccountId,
-                                            simpleFinAccountId,
-                                        })
+                                        unmapAccount(c.id, ledgerAccountId, simpleFinAccountId)
                                     }
                                     onSetSyncFrom={(ledgerAccountId, syncFromDate, openedVersion) =>
-                                        setSyncFromMutation.mutate({
-                                            connectionId: c.id,
-                                            ledgerAccountId,
-                                            syncFromDate,
-                                            openedVersion,
-                                        })
+                                        setSyncFrom(c.id, ledgerAccountId, syncFromDate, openedVersion)
                                     }
                                     mappingInFlight={mappingInFlight}
                                     canConfigure={isOwner}
@@ -571,16 +289,11 @@ export function FeedConnectionsPanel({ ledgerId }: { ledgerId: string }) {
                 title={`Disconnect ${pendingDelete?.institutionName ?? 'SimpleFIN'}?`}
                 body="The connection will be removed and no further syncs will run. Already-imported transactions stay; you can reconnect later."
                 confirmLabel="Disconnect"
-                onCancel={() => setPendingDelete(null)}
-                onConfirm={() => {
-                    if (pendingDelete === null) return;
-                    deleteMutation.mutate(pendingDelete.id, {
-                        onSettled: () => setPendingDelete(null),
-                    });
-                }}
-                isConfirming={deleteMutation.isPending}
+                onCancel={cancelDisconnect}
+                onConfirm={confirmDisconnect}
+                isConfirming={disconnecting}
             />
-            {conflict.dialog}
+            {conflictDialog}
         </>
     );
 }
@@ -678,9 +391,7 @@ function ConnectionRow({
                         </div>
                     )}
                     <p className="text-[0.6875rem] text-text-subtle">
-                        {connection.lastSyncedAt
-                            ? `Last synced ${formatRelative(connection.lastSyncedAt)}`
-                            : 'Not synced yet'}
+                        {lastSyncedWords(connection)}
                     </p>
                 </div>
                 <span
@@ -689,7 +400,7 @@ function ConnectionRow({
                         statusClass(connection.status)
                     }
                 >
-                    {connection.status.replace(/_/g, ' ')}
+                    {statusLabel(connection.status)}
                 </span>
                 {canSync ? (
                     <IconButton
@@ -753,70 +464,15 @@ function ConnectionRow({
     );
 }
 
-/**
- * Renaming one connection: the name its row shows, a save, and the save's state.
- *
- * The new name goes into the list under ['feed-connections', ledgerId] at once. That
- * list is what this row, the Disconnect dialog, the sidebar and the Overview's Feeds &
- * checks read, so each shows the new name while the save is in flight. A refusal puts
- * the old name back there and is said under the row; the save's answer replaces the
- * connection, and the list is read again either way. There is no success notice: the
- * name is the confirmation.
- *
- * The list's own render reaches the row a moment after the press, so until it does the
- * row shows the name that was saved, and the old one never flashes back between the
- * field and the new name. That name is held against the connection it was saved from,
- * so the first newer connection the list passes in takes over from it.
- */
-function useConnectionRename(connection: FeedConnectionSummary) {
-    const queryClient = useQueryClient();
-    const key = ['feed-connections', connection.ledgerId];
-    const [sent, setSent] = useState<{ name: string; from: FeedConnectionSummary } | null>(null);
-    const renameIn = (list: FeedConnectionSummary[] | undefined, name: string | null, only?: string) =>
-        list?.map((c) => (c.id === connection.id && (only === undefined || c.institutionName === only)
-            ? { ...c, institutionName: name }
-            : c));
-    const mutation = useMutation({
-        mutationFn: (name: string) =>
-            renameFeedConnection(connection.ledgerId, connection.id, { name }),
-        onMutate: async (name) => {
-            await queryClient.cancelQueries({ queryKey: key });
-            const previous = queryClient.getQueryData<FeedConnectionSummary[]>(key)
-                ?.find((c) => c.id === connection.id)?.institutionName ?? null;
-            queryClient.setQueryData<FeedConnectionSummary[]>(key, (list) => renameIn(list, name));
-            return { previous };
-        },
-        // Only while the list still holds this save's name: a newer read stands.
-        onError: (_error, name, sentFrom) => {
-            queryClient.setQueryData<FeedConnectionSummary[]>(key, (list) =>
-                renameIn(list, sentFrom?.previous ?? null, name));
-        },
-        onSuccess: (updated) => {
-            queryClient.setQueryData<FeedConnectionSummary[]>(key, (list) =>
-                list?.map((c) => (c.id === updated.id ? updated : c)));
-        },
-        onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
-    });
-    const held = sent !== null && sent.from === connection;
-    return {
-        name: held ? sent.name : (connection.institutionName ?? 'SimpleFIN'),
-        pending: mutation.isPending || held,
-        error: mutation.isError ? errorMessage(mutation.error, 'Something went wrong.') : null,
-        save: (name: string) => {
-            setSent({ name, from: connection });
-            mutation.mutate(name);
-        },
-    };
-}
-
 function SyncSummary({
     result,
 }: {
     result: SyncResultDto;
 }) {
+    const summary = syncSummaryModel(result);
     return (
         <div className="mt-2 space-y-2 rounded border border-border/60 bg-surface-muted/30 p-2">
-            {result.connectionStatus === 'needs_reauth' ? (
+            {summary.needsReauth ? (
                 <div
                     role="alert"
                     className="rounded border border-state-warning/40 bg-state-warning-soft p-2 text-[0.6875rem] text-state-warning"
@@ -839,23 +495,22 @@ function SyncSummary({
                 </div>
             ) : (
                 <p className="text-[0.6875rem] text-text-muted">
-                    Synced <strong>{result.accountsDiscovered}</strong>{' '}
-                    {result.accountsDiscovered === 1 ? 'account' : 'accounts'} —{' '}
-                    <strong>{result.transactionsForReview}</strong> new
-                    transaction
-                    {result.transactionsForReview === 1 ? '' : 's'} for review
-                    {result.transactionsStillPending > 0 ? (
+                    Synced <strong>{summary.accounts}</strong>{' '}
+                    {summary.accountsWord} —{' '}
+                    <strong>{summary.forReview}</strong> new
+                    {' '}{summary.forReviewWord} for review
+                    {summary.stillPending > 0 ? (
                         <>
                             {', '}
-                            <strong>{result.transactionsStillPending}</strong>{' '}
+                            <strong>{summary.stillPending}</strong>{' '}
                             still pending at the bank
                         </>
                     ) : null}
-                    , <strong>{result.alreadyKnown}</strong> already known.
+                    , <strong>{summary.alreadyKnown}</strong> already known.
                 </p>
             )}
-            {result.errors.length > 0 ? (
-                <FeedErrorList errors={result.errors} />
+            {summary.errors.length > 0 ? (
+                <FeedErrorList errors={summary.errors} />
             ) : null}
         </div>
     );
@@ -866,28 +521,20 @@ function SyncAllSummary({ aggregate }: { aggregate: SyncAllResultDto }) {
     // across all connections + flags whether any connection had
     // a partial/needs_reauth/pre-flight failure so the SPA can
     // direct the user to the affected row's inline detail.
-    const completed = aggregate.connections.filter((c) => c.result !== null).length;
-    const skipped = aggregate.connections.length - completed;
-    const totalForReview = aggregate.connections.reduce(
-        (sum, c) => sum + (c.result?.transactionsForReview ?? 0),
-        0,
-    );
-    const totalStillPending = aggregate.connections.reduce(
-        (sum, c) => sum + (c.result?.transactionsStillPending ?? 0),
-        0,
-    );
+    const { completed, skipped, connectionsWord, totalForReview, totalStillPending, hadAnyFailure } =
+        syncAllSummaryModel(aggregate);
     return (
         <div
             className={
                 'mb-4 rounded border p-3 text-sm ' +
-                (aggregate.hadAnyFailure
+                (hadAnyFailure
                     ? 'border-state-warning/40 bg-state-warning-soft text-state-warning'
                     : 'border-state-success/40 bg-state-success-soft text-state-success')
             }
         >
             <p className="font-medium">
                 Synced <strong>{completed}</strong>{' '}
-                {completed === 1 ? 'connection' : 'connections'}
+                {connectionsWord}
                 {skipped > 0 ? ` (${skipped} skipped)` : ''} —{' '}
                 <strong>{totalForReview}</strong> new for review
                 {totalStillPending > 0 ? (
@@ -898,7 +545,7 @@ function SyncAllSummary({ aggregate }: { aggregate: SyncAllResultDto }) {
                 ) : null}
                 .
             </p>
-            {aggregate.hadAnyFailure ? (
+            {hadAnyFailure ? (
                 <p className="mt-1 text-xs">
                     One or more connections need attention. Expand the
                     affected institutions below for details.
@@ -912,8 +559,7 @@ function FeedErrorList({ errors }: { errors: readonly SyncErrorDto[] }) {
     return (
         <div className="rounded border border-state-danger/40 bg-state-danger-soft p-2">
             <p className="mb-1 text-[0.6875rem] font-medium text-state-danger">
-                SimpleFIN reported {errors.length}{' '}
-                {errors.length === 1 ? 'problem' : 'problems'}:
+                {feedErrorsHeading(errors.length)}
             </p>
             <ul className="space-y-0.5 text-[0.6875rem] text-state-danger">
                 {errors.map((e, idx) => (
@@ -955,15 +601,8 @@ function ConnectionAccountsList({
     onSetSyncFrom: (ledgerAccountId: string, syncFromDate: string | null, openedVersion: number | null) => void;
     canConfigure: boolean;
 }) {
-    const queryClient = useQueryClient();
     // The version the ledger's accounts list holds for an account now, null when it holds none.
-    const listedVersion = (accountId: string): number | null =>
-        queryClient.getQueryData<AccountSummary[]>(['accounts', ledgerId])
-            ?.find((a) => a.id === accountId)?.version ?? null;
-    const accountsQuery = useQuery({
-        queryKey: ['feed-connection-accounts', ledgerId, connectionId],
-        queryFn: () => fetchFeedConnectionAccounts(ledgerId, connectionId),
-    });
+    const { query: accountsQuery, accounts, listedVersion } = useConnectionAccounts(ledgerId, connectionId);
 
     if (accountsQuery.isPending) {
         return (
@@ -982,7 +621,6 @@ function ConnectionAccountsList({
             </p>
         );
     }
-    const accounts = accountsQuery.data ?? [];
     if (accounts.length === 0) {
         return (
             <p className="mt-2 text-[0.6875rem] text-text-subtle">
@@ -1009,49 +647,15 @@ function ConnectionAccountsList({
     );
 }
 
-/**
- * How long an account may go unseen in a provider pull before the row says so.
- *
- * Seven days rather than one or two: a pull happens daily at most, providers have bad
- * days, and a badge that cries wolf every time a bank has an outage gets ignored — at
- * which point it is worse than absent. A week is comfortably longer than any transient
- * failure and comfortably shorter than a person noticing missing transactions on their
- * own.
- */
-const STALE_ACCOUNT_DAYS = 7;
-
-/**
- * Says when the provider last returned this account.
- *
- * Unrendered, the failure the column exists to expose — a bank quietly dropping an
- * account from its listing — presents as transactions that simply stop arriving, which
- * is the hardest shape to notice in a register that never claims to be complete.
- *
- * DELIBERATELY NOT "this account was removed". A total connection failure returns no
- * accounts at all, so every row on that connection goes stale together and a per-row
- * message cannot tell the two apart. The connection's own status and last-synced time
- * (rendered one level up) are what disambiguate, so this says only what it knows: when
- * the provider last mentioned it.
- */
-function isStale(lastSeenAt: string): boolean {
-    // Outside the component on purpose. react-hooks/purity forbids reading the clock
-    // in a render body, and rightly: the result changes without a state change, so
-    // React cannot know when to re-render it. Same shape as formatRelative below, and
-    // the same accepted limitation — a row that goes stale while the panel is open
-    // updates on the next fetch or remount, not on a timer. For a seven-day threshold
-    // that is not worth an interval.
-    const ageMs = Date.now() - new Date(lastSeenAt).getTime();
-    return Number.isFinite(ageMs) && ageMs >= STALE_ACCOUNT_DAYS * 24 * 60 * 60 * 1000;
-}
-
 function StaleAccountNote({ lastSeenAt }: { lastSeenAt: string }) {
-    if (!isStale(lastSeenAt)) return null;
+    const words = staleWords(lastSeenAt);
+    if (words === null) return null;
     return (
         <span
             role="status"
             className="ml-2 rounded bg-state-warning-soft px-1.5 py-0.5 text-[0.6875rem] text-state-warning"
         >
-            Not seen since {formatRelative(lastSeenAt)}
+            {words}
         </span>
     );
 }
@@ -1233,15 +837,15 @@ function SyncFromEditor({
 }) {
     // Default to 90 days ago — the widest window SimpleFIN exposes.
     // If we have a current watermark, prefer that as the starting
-    // value so the user sees what's currently in effect.
+    // value so the user sees what's currently in effect. The default is 90 days before
+    // the day it is where the person is (the day a date input shows); the field stops at
+    // the server's day, the latest start the server accepts.
     const defaultDate = useMemo(() => {
         if (currentSyncFrom) return currentSyncFrom.slice(0, 10);
-        const d = new Date();
-        d.setUTCDate(d.getUTCDate() - 90);
-        return d.toISOString().slice(0, 10);
+        return shiftDateInputValue(todayInputValue(), -90);
     }, [currentSyncFrom]);
     const [draft, setDraft] = useState(defaultDate);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const latestDay = serverDayInputValue();
 
     function handleApply() {
         if (draft.length === 0) return;
@@ -1257,9 +861,9 @@ function SyncFromEditor({
                 Next sync will request transactions from this date forward.
                 SimpleFIN caps history at 90 days — earlier dates will be
                 capped server-side.
-                {currentSyncFrom ? (
+                {syncFromDay(currentSyncFrom) !== null ? (
                     <>
-                        {' '}Current: <strong>{currentSyncFrom.slice(0, 10)}</strong>.
+                        {' '}Current: <strong>{syncFromDay(currentSyncFrom)}</strong>.
                     </>
                 ) : (
                     <> Currently: full 90-day window.</>
@@ -1269,7 +873,7 @@ function SyncFromEditor({
                 <input
                     type="date"
                     value={draft}
-                    max={todayIso}
+                    max={latestDay}
                     onChange={(e) => setDraft(e.target.value)}
                     className="h-control-28px rounded border border-border bg-surface px-2 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 />
@@ -1298,18 +902,3 @@ function SyncFromEditor({
         </div>
     );
 }
-
-function statusClass(status: string): string {
-    switch (status) {
-        case 'active':
-            return 'bg-state-success-soft text-state-success';
-        case 'needs_reauth':
-            return 'bg-state-warning-soft text-state-warning';
-        case 'error':
-            return 'bg-state-danger-soft text-state-danger';
-        case 'disconnected':
-        default:
-            return 'bg-surface-muted text-text-subtle';
-    }
-}
-

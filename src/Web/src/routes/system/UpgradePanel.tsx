@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRef, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useMutation } from '@/lib/mutation';
 
 import {
     UPGRADE_CONFIRM_PHRASE,
     UPGRADE_QUERY_KEY,
-    checkForUpgrade,
     clearUpgradeToken,
     fetchUpgradeStatus,
     preflightUpgrade,
@@ -25,13 +24,12 @@ import { Panel, PanelBody } from '@/components/ui/Panel';
 import { PendingScope } from '@/components/ui/pending';
 import { useFocusHandOff } from '@/components/ui/rowRemovalFocus';
 import { cn } from '@/lib/cn';
-import { SYSTEM_ATTENTION_KEY } from '@/lib/useSystemAttention';
 
-/** How often the status is read while an upgrade is under way. The API goes down for part of every upgrade. */
-const POLL_MS = 3000;
-
-const isActive = (attempt: UpgradeAttempt | null | undefined): boolean =>
-    attempt?.phase === 'backing-up' || attempt?.phase === 'requested' || attempt?.phase === 'started';
+import { isActive, steps } from './upgradeAttemptModel';
+import { Pill, StepMark } from './UpgradeParts';
+import { useCheckForUpgrade } from './useCheckForUpgrade';
+import { useUpgradeAttempt } from './useUpgradeAttempt';
+import { useUpgradeStatus } from './useUpgradeStatus';
 
 /** A path or word safe to paste into a shell as typed, quoted only when it has to be. */
 function shellWord(value: string): string {
@@ -56,29 +54,7 @@ function hostCommand(installDir: string, script: string, arg?: string): string {
  * on the right state too.
  */
 export function UpgradePanel({ onOpenBackups }: { onOpenBackups: () => void }) {
-    const queryClient = useQueryClient();
-    const query = useQuery({
-        queryKey: UPGRADE_QUERY_KEY,
-        queryFn: fetchUpgradeStatus,
-        retry: false,
-        // `data` survives a failed refetch, so an attempt seen as active keeps being polled through the restart.
-        refetchInterval: (q) => (isActive(q.state.data?.attempt) ? POLL_MS : false),
-    });
-    const status = query.data;
-    // Every answer this page gets (a check, a setting, a start) can change what the gear and the
-    // tabs say, so they are asked again: a release found by Check now must light the dot at once,
-    // exactly as one found by the automatic check does.
-    const accept = (next: UpgradeStatus) => {
-        queryClient.setQueryData(UPGRADE_QUERY_KEY, next);
-        void queryClient.invalidateQueries({ queryKey: SYSTEM_ATTENTION_KEY });
-    };
-    // A finish is seen by polling, not by an answer to a click, so `accept` never runs for it. The
-    // install is a different version now, so the gear and the tabs are asked again, or "Update
-    // available" would stay lit beside a result that says it is done.
-    const seen = `${status?.installed ?? ''}|${status?.attempt?.phase ?? ''}`;
-    useEffect(() => {
-        if (seen.endsWith('|done')) void queryClient.invalidateQueries({ queryKey: SYSTEM_ATTENTION_KEY });
-    }, [seen, queryClient]);
+    const { query, status, accept } = useUpgradeStatus();
 
     return (
         <section className="space-y-3">
@@ -125,31 +101,12 @@ function UpgradeCard({
     onStatus: (next: UpgradeStatus) => void;
     onOpenBackups: () => void;
 }) {
-    // A failed attempt that changed nothing can be put away to try again. Keyed on its start so a new
-    // attempt is never hidden by an earlier dismissal.
-    const [dismissed, setDismissed] = useState<string | null>(null);
-    const attempt = status.attempt;
-    const shown = attempt !== null && attempt.startedAtUtc !== dismissed ? attempt : null;
-    // Whether this page has seen an upgrade under way. Set while rendering, as it only ever
-    // goes from false to true, so the frame that finishes the upgrade already knows.
-    const [watched, setWatched] = useState(false);
-    if (!watched && isActive(attempt)) setWatched(true);
-    // Whether this page has seen the host blocked. The page that watched a failure keeps its card
-    // only until the host stops saying blocked after having said it, which is `ack` having been run.
-    const [sawBlocked, setSawBlocked] = useState(false);
-    if (!sawBlocked && status.host.state === 'blocked') setSawBlocked(true);
+    // What this page has seen of the attempt, and the cards that follow (useUpgradeAttempt).
+    const { shown, progress, needsAttention, didNotStart, done, dismiss } = useUpgradeAttempt(status);
 
-    if (shown !== null && isActive(shown)) {
+    if (shown !== null && progress) {
         return <ProgressCard attempt={shown} reconnecting={reconnecting} lastAnswerAt={lastAnswerAt} installDir={status.installDir} />;
     }
-    // A failure past the first change is shown to everyone while the host still refuses new
-    // upgrades (it says so in its heartbeat, and clears that on `ack`), and otherwise to the page that
-    // watched it. It never hides the release card: Check now stays, and the upgrade button says why it is off.
-    const needsAttention = shown?.phase === 'failed' && shown.changed
-        && (status.host.state === 'blocked' || (watched && !sawBlocked));
-    // A failure that changed nothing is news for the page that watched it. Another visit sees the
-    // release card and nothing about a run that did no harm.
-    const didNotStart = shown?.phase === 'failed' && !shown.changed && watched;
 
     return (
         <>
@@ -193,7 +150,7 @@ function UpgradeCard({
                             The backup went back to normal retention. To see why:{' '}
                             <Command inline>{hostCommand(status.installDir, 'app-upgrades.sh', 'status')}</Command>
                         </p>
-                        <Button type="button" variant="secondary" size="sm" onClick={() => setDismissed(shown.startedAtUtc)}>Dismiss</Button>
+                        <Button type="button" variant="secondary" size="sm" onClick={dismiss}>Dismiss</Button>
                     </PanelBody>
                 </Panel>
             ) : null}
@@ -201,7 +158,7 @@ function UpgradeCard({
                 was just showing, so it appears only for a page that watched it run. The release
                 card says the same afterwards, with the installed version, and always shows, so
                 Check now is never hidden behind an old result. */}
-            {shown?.phase === 'done' && watched ? (
+            {done && shown !== null ? (
                 <Panel className="border-state-success/40 bg-state-success-soft">
                     <PanelBody className="space-y-2">
                         <div className="flex items-baseline justify-between gap-3">
@@ -219,7 +176,7 @@ function UpgradeCard({
                             words name them. */}
                         {__APP_VERSION__ !== shown.to ? (
                             <p className="text-xs text-text">
-                                This page is still the old version, and so is any other Coffer tab left open. Reload this page and each of those tabs to use {shown.to}.
+                                Coffer is still the old version here, and so is each other Coffer tab or window left open. Reload Coffer in this one and in each of those to use {shown.to}.
                             </p>
                         ) : null}
                         <div className="flex flex-wrap gap-2">
@@ -240,13 +197,7 @@ function ReleaseCard({
     status, onStatus, failureAbove,
 }: { status: UpgradeStatus; onStatus: (next: UpgradeStatus) => void; failureAbove: boolean }) {
     const [phrase, setPhrase] = useState('');
-    const [error, setError] = useState<string | null>(null);
-
-    const check = useMutation({
-        mutationFn: checkForUpgrade,
-        onSuccess: (next) => { setError(null); onStatus(next); },
-        onError: (err) => setError(errorMessage(err, 'Could not check for a release.')),
-    });
+    const { check, error, setError } = useCheckForUpgrade(onStatus);
     const start = useMutation({
         // Everything the server can refuse without a passkey is asked first, so a stale screen, a
         // blocked host or a missing backup passphrase never costs a tap. Start asks again, as time passes.
@@ -433,33 +384,6 @@ function CannotStart({ status, failureAbove }: { status: UpgradeStatus; failureA
     );
 }
 
-type StepState = 'done' | 'now' | 'pending';
-
-/** The steps of an attempt in progress. Each is read off the phase the server reports. */
-function steps(phase: UpgradeAttempt['phase']): Array<{ state: StepState; text: ReactNode }> {
-    const backingUp = phase === 'backing-up';
-    const requested = phase === 'requested';
-    return [
-        { state: 'done', text: 'Passkey confirmed' },
-        {
-            state: backingUp ? 'now' : 'done',
-            text: backingUp ? 'Taking a backup and checking it' : 'Backup taken and checked',
-        },
-        {
-            state: backingUp ? 'pending' : requested ? 'now' : 'done',
-            text: requested ? 'Handed to the host, waiting for it to pick the request up' : 'Request handed to the host',
-        },
-        {
-            state: backingUp || requested ? 'pending' : 'now',
-            text: (
-                <>
-                    <strong>The host is upgrading.</strong> Coffer restarts on the new version, then runs its migrations.
-                </>
-            ),
-        },
-    ];
-}
-
 function ProgressCard({
     attempt, reconnecting, lastAnswerAt, installDir,
 }: { attempt: UpgradeAttempt; reconnecting: boolean; lastAnswerAt: number; installDir: string }) {
@@ -482,7 +406,10 @@ function ProgressCard({
                         {steps(attempt.phase).map((step, i) => (
                             <li key={i} className={cn('flex items-start gap-2.5 text-sm', step.state === 'pending' && 'text-text-subtle')}>
                                 <StepMark state={step.state} />
-                                <span>{step.text}</span>
+                                <span>
+                                    {step.lead !== undefined ? <><strong>{step.lead}</strong>{' '}</> : null}
+                                    {step.text}
+                                </span>
                             </li>
                         ))}
                     </ul>
@@ -505,25 +432,6 @@ function ProgressCard({
                 </Panel>
             ) : null}
         </>
-    );
-}
-
-function StepMark({ state }: { state: StepState }) {
-    if (state === 'done') {
-        return (
-            <span className="mt-0.5 inline-flex size-icon-md flex-none items-center justify-center rounded-full bg-state-success text-[0.625rem] leading-none text-surface">
-                <span className="sr-only">Done: </span>✓
-            </span>
-        );
-    }
-    return state === 'now' ? (
-        <span className="mt-0.5 size-icon-md flex-none animate-spin rounded-full border-[1.5px] border-accent border-t-transparent motion-reduce:animate-none motion-reduce:border-t-accent">
-            <span className="sr-only">In progress: </span>
-        </span>
-    ) : (
-        <span className="mt-0.5 size-icon-md flex-none rounded-full border-[1.5px] border-text-subtle">
-            <span className="sr-only">Waiting: </span>
-        </span>
     );
 }
 
@@ -585,7 +493,7 @@ function UpgradeSettingsCard({ status, onStatus }: { status: UpgradeStatus; onSt
                         until its save has landed, and a second change never puts
                         the first back. */}
                     <PendingScope>
-                    <SettingRow
+                    <UpgradeSettingRow
                         id="upgrade-in-app"
                         checked={status.inAppEnabled}
                         pending={busy}
@@ -593,7 +501,7 @@ function UpgradeSettingsCard({ status, onStatus }: { status: UpgradeStatus; onSt
                         title="Allow upgrades from this app"
                         hint="When off, this tab only reports. Upgrading is then by hand on the host."
                     />
-                    <SettingRow
+                    <UpgradeSettingRow
                         id="upgrade-auto-check"
                         checked={status.autoCheck}
                         pending={busy}
@@ -601,7 +509,7 @@ function UpgradeSettingsCard({ status, onStatus }: { status: UpgradeStatus; onSt
                         title="Check for new releases automatically"
                         hint="Every few hours, while an admin is using the app, from any page, so that an available release can show on the System gear. This sends a request to GitHub's API. Nothing is sent while it is off, except when you press Check now."
                     />
-                    <SettingRow
+                    <UpgradeSettingRow
                         id="upgrade-private-repo"
                         checked={status.privateRepo}
                         pending={busy}
@@ -640,6 +548,8 @@ function UpgradeSettingsCard({ status, onStatus }: { status: UpgradeStatus; onSt
                                     value={token}
                                     onChange={(e) => setToken(e.target.value)}
                                     autoComplete="off"
+                                    autoCapitalize="off"
+                                    autoCorrect="off"
                                     spellCheck={false}
                                     className="h-control-36px w-fixed-256px font-mono"
                                 />
@@ -671,7 +581,7 @@ function UpgradeSettingsCard({ status, onStatus }: { status: UpgradeStatus; onSt
     );
 }
 
-function SettingRow({
+function UpgradeSettingRow({
     id, checked, pending, onChange, title, hint,
 }: {
     id: string; checked: boolean;
@@ -711,24 +621,6 @@ function HostPill({ host }: { host: UpgradeStatus['host'] }) {
         default:
             return <Pill tone="neutral">Never answered</Pill>;
     }
-}
-
-type PillTone = 'neutral' | 'success' | 'warn' | 'danger' | 'accent';
-
-const PILL_TONES: Record<PillTone, string> = {
-    neutral: 'bg-chip-neutral text-chip-neutral-text',
-    success: 'bg-state-success-soft text-state-success',
-    warn: 'bg-state-warning-soft text-state-warning',
-    danger: 'bg-state-danger-soft text-state-danger',
-    accent: 'bg-accent-soft text-accent-soft-text',
-};
-
-function Pill({ tone, children }: { tone: PillTone; children: ReactNode }) {
-    return (
-        <span className={cn('inline-flex items-center self-start rounded-full px-2 py-0.5 text-xs font-semibold', PILL_TONES[tone])}>
-            {children}
-        </span>
-    );
 }
 
 /** A command to copy, selectable as one piece. Block by default, inline inside a sentence. */

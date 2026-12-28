@@ -370,6 +370,128 @@ public sealed class ReportKindSpecReaderTests
                 Query(("loanAccountId", [AccountA.ToString(), AccountB.ToString()])), out _));
     }
 
+    // ---- Holdings performance -------------------------------------------------------
+
+    [Fact]
+    public void Holdings_performance_defaults_to_since_inception_by_month_over_every_holding()
+    {
+        foreach (var spec in new[]
+                 {
+                     Stored<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance, """{"kind":"holdings-performance"}"""),
+                     Queried<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance),
+                 })
+        {
+            Assert.Equal(ReportTimeBucket.Month, spec.Interval);
+            Assert.Equal(ReportTimeBucket.Month, spec.Window.TimeBucket);
+            Assert.Equal(ReportDateMode.Static, spec.Window.DateMode);
+            Assert.Null(spec.Window.FromUtc);
+            Assert.Null(spec.Window.ToUtc);
+            Assert.Null(spec.AccountIds);
+            Assert.Null(spec.SecurityIds);
+            Assert.Null(spec.Benchmark);
+        }
+    }
+
+    [Fact]
+    public void Holdings_performance_reads_every_key_from_a_stored_spec_and_a_request_alike()
+    {
+        var stored = Stored<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance, $$"""
+            {"kind":"holdings-performance","bucket":"Quarter","dateMode":"Static",
+             "from":"2026-01-01T00:00:00Z","to":"2027-01-01T00:00:00Z",
+             "accountIds":["{{AccountA}}"],"securityIds":["{{SecurityA}}","{{SecurityB}}"],"benchmark":"VT"}
+            """);
+        var queried = Queried<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance,
+            ("interval", ["Quarter"]), ("dateMode", ["Static"]),
+            ("from", ["2026-01-01T00:00:00Z"]), ("to", ["2027-01-01T00:00:00Z"]),
+            ("accountIds", [AccountA.ToString()]), ("securityIds", [SecurityA.ToString(), SecurityB.ToString()]),
+            ("benchmark", ["VT"]));
+
+        foreach (var spec in new[] { stored, queried })
+        {
+            Assert.Equal(ReportTimeBucket.Quarter, spec.Interval);
+            Assert.Equal(ReportTimeBucket.Quarter, spec.Window.TimeBucket);
+            Assert.Equal(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), spec.Window.FromUtc);
+            Assert.Equal(new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc), spec.Window.ToUtc);
+            Assert.Equal([AccountA], spec.AccountIds);
+            Assert.Equal([SecurityA, SecurityB], spec.SecurityIds);
+            Assert.Equal("VT", spec.Benchmark);
+        }
+    }
+
+    [Theory]
+    [InlineData("Month", ReportTimeBucket.Month)]
+    [InlineData("quarter", ReportTimeBucket.Quarter)]
+    [InlineData("YEAR", ReportTimeBucket.Year)]
+    public void Holdings_performance_reads_a_named_interval_and_a_stored_bucket_of_the_same_names(
+        string raw, ReportTimeBucket expected)
+    {
+        Assert.Equal(expected, Queried<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, ("interval", [raw])).Interval);
+        Assert.Equal(expected, Stored<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, JsonSerializer.Serialize(new { interval = raw })).Interval);
+        Assert.Equal(expected, Stored<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, JsonSerializer.Serialize(new { bucket = raw })).Interval);
+    }
+
+    [Fact]
+    public void Holdings_performance_refuses_a_day_or_unknown_interval_and_a_key_given_twice()
+    {
+        Assert.Equal("interval must be Month, Quarter or Year.",
+            FromQuery<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance, Query(("interval", ["Day"])), out _));
+        Assert.Equal("interval must be Month, Quarter or Year.",
+            FromStored<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance, """{"interval":"weekly"}""", out _));
+        foreach (var key in new[] { "interval", "benchmark" })
+            Assert.Equal($"{key} must be given once.",
+                FromQuery<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance,
+                    Query((key, ["Month", "Year"])), out _));
+        Assert.Equal("securityIds must be GUIDs.",
+            FromQuery<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance,
+                Query(("securityIds", ["not a guid"])), out _));
+    }
+
+    /// <summary>ADR-0127: absent shows inactive securities; only false hides them; a stored
+    /// boolean, a stored word and a query value read alike.</summary>
+    [Fact]
+    public void Holdings_performance_shows_inactive_securities_unless_show_inactive_is_false()
+    {
+        Assert.True(Queried<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance).ShowInactive);
+        Assert.True(Stored<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, """{"kind":"holdings-performance"}""").ShowInactive);
+        Assert.True(Stored<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, """{"showInactive":null}""").ShowInactive);
+        Assert.True(Queried<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, ("showInactive", ["true"])).ShowInactive);
+        Assert.False(Queried<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, ("showInactive", ["false"])).ShowInactive);
+        // An empty value reads as absent (shown), as the benchmark key reads empty.
+        Assert.True(Queried<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, ("showInactive", [""])).ShowInactive);
+        Assert.False(Stored<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, """{"showInactive":"false"}""").ShowInactive);
+        Assert.False(Stored<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, """{"showInactive":false}""").ShowInactive);
+        Assert.True(Stored<HoldingsPerformanceSpec>(
+            ReportKindSpecReader.ReadHoldingsPerformance, """{"showInactive":true}""").ShowInactive);
+    }
+
+    [Fact]
+    public void Holdings_performance_refuses_show_inactive_given_twice_or_not_a_boolean()
+    {
+        Assert.Equal("showInactive must be given once.",
+            FromQuery<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance,
+                Query(("showInactive", ["false", "true"])), out _));
+        Assert.Equal("showInactive must be given once.",
+            FromStored<HoldingsPerformanceSpec>(
+                ReportKindSpecReader.ReadHoldingsPerformance, """{"showInactive":[false,true]}""", out _));
+        foreach (var raw in new[] { "maybe", "0", "1", "no", "False", "FALSE", "True", " false " })
+            Assert.Equal("showInactive must be true or false.",
+                FromQuery<HoldingsPerformanceSpec>(ReportKindSpecReader.ReadHoldingsPerformance,
+                    Query(("showInactive", [raw])), out _));
+        Assert.Equal("showInactive must be true or false.",
+            FromStored<HoldingsPerformanceSpec>(
+                ReportKindSpecReader.ReadHoldingsPerformance, """{"showInactive":3}""", out _));
+    }
+
     // ---- Returns --------------------------------------------------------------------
 
     private sealed record ReturnsAccounts(IReadOnlyList<Guid>? AccountIds, bool ShowEachAccount);

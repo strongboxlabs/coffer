@@ -252,7 +252,7 @@ const NO_SYSTEM_IDS: ReadonlySet<string> = new Set();
 export function ReportChart({
     rows, periods, bucketed, stack = 'stacked', currency, groupBy,
     rest = null, systemCategoryIds = NO_SYSTEM_IDS, fit = false,
-    periodTotals, total, onDrill, drilled = null, groupDrill,
+    periodTotals, total, onDrill, drilled = null, groupDrill, selectedKey, onSelect, afterPlot, legendRuled = false,
 }: {
     rows: readonly PivotRow[];
     periods: readonly string[];
@@ -286,17 +286,73 @@ export function ReportChart({
      * ADR-0118). Absent, the group-by's own rule (drillGroupOf).
      */
     groupDrill?: (row: PivotRow) => DrillGroup | null;
+    /**
+     * Selection by touch (ADR-0135): the segment selected, by its key (an over-time bar's
+     * `${period}_${series.key}`, a ranked row's series key). Both this and `onSelect` absent,
+     * the chart is exactly the pointer's: hover lights and hints, a press opens.
+     */
+    selectedKey?: string | null;
+    /**
+     * Present, a press SELECTS the segment (`onSelect(key, target)`) and a press on the one
+     * already selected opens it (`onDrill`). Hover no longer lights, hints or dims: a touch
+     * has no hover to take its place, the selection is what reads as lit.
+     */
+    onSelect?: (key: string | null, target: DrillTarget | null) => void;
+    /**
+     * Phone: what is drawn between the plot with its axis labels and the legend (the selection line, ADR-0135);
+     * a ranked list has no legend, so it is drawn after the list. Absent, the chart is the desktop's.
+     */
+    afterPlot?: ReactNode;
+    /**
+     * Phone, with `onSelect`: the key as ruled rows, the Total the first of them and a rule under each row.
+     * Absent, the key is the plain column of rows under a Total line. Ignored without `onSelect`.
+     */
+    legendRuled?: boolean;
 }) {
     if (rows.length === 0) return null;
     const series = seriesOf(rows, groupBy, rest, systemCategoryIds, groupDrill);
+    const touch: TouchSelection | undefined = onSelect === undefined
+        ? undefined
+        : { selectedKey: selectedKey ?? null, onSelect, legendRuled };
     return bucketed && periods.length > 0
         ? (
             <OverTime
                 series={series} periods={periods} stack={stack} currency={currency} fit={fit}
-                periodTotals={periodTotals} total={total} onDrill={onDrill} drilled={drilled}
+                periodTotals={periodTotals} total={total} onDrill={onDrill} drilled={drilled} touch={touch}
+                afterPlot={afterPlot}
             />
         )
-        : <Ranked series={series} currency={currency} onDrill={onDrill} drilled={drilled} />;
+        : (
+            <>
+                <Ranked series={series} currency={currency} onDrill={onDrill} drilled={drilled} touch={touch} />
+                {afterPlot}
+            </>
+        );
+}
+
+/** The chart's selection by touch: what is selected, and the way to select. */
+interface TouchSelection {
+    selectedKey: string | null;
+    onSelect: (key: string | null, target: DrillTarget | null) => void;
+    /** The key is drawn as ruled rows. */
+    legendRuled: boolean;
+}
+
+/**
+ * What a press on a segment does: with a touch selection, select it, or open it when it is
+ * the one selected; without, open it.
+ */
+function pressOf(
+    touch: TouchSelection | undefined,
+    onDrill: ((target: DrillTarget) => void) | undefined,
+    key: string,
+    target: DrillTarget,
+): () => void {
+    return () => {
+        if (touch === undefined) onDrill!(target);
+        else if (touch.selectedKey === key && onDrill !== undefined) onDrill(target);
+        else touch.onSelect(key, target);
+    };
 }
 
 /**
@@ -321,20 +377,22 @@ export function ReportChart({
  * range: one stop for the keyboard, Up and Down between rows, Enter to open.
  */
 function Ranked({
-    series: ranked, currency, onDrill, drilled,
+    series: ranked, currency, onDrill, drilled, touch,
 }: {
     series: readonly Series[];
     currency: string;
     onDrill?: (target: DrillTarget) => void;
     drilled: DrillTarget | null;
+    touch?: TouchSelection;
 }) {
     const hintId = useId();
     const listRef = useRef<HTMLDivElement>(null);
     const [active, setActive] = useState<number | null>(null);
     const [hovered, setHovered] = useState<number | null>(null);
     const [focused, setFocused] = useState<number | null>(null);
-    const hinted = hovered ?? focused;
-    const opens = (r: Series): r is FiguredSeries => onDrill !== undefined && hasFigure(r) && r.drill !== null;
+    const hinted = touch === undefined ? hovered ?? focused : null;
+    const opens = (r: Series): r is FiguredSeries =>
+        (onDrill !== undefined || touch !== undefined) && hasFigure(r) && r.drill !== null;
     const openable = ranked.flatMap((r, i) => (opens(r) ? [i] : []));
     const stop = active !== null && openable.includes(active) ? active : openable[0] ?? null;
     const onRowKey = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
@@ -376,28 +434,51 @@ function Ranked({
             aria-label={summarize(figured, currency)}
         >
             {ranked.map((r, i) => {
-                const row = (
+                const track = hasFigure(r) ? (
+                    <span
+                        className={cn(
+                            'relative h-control-20px min-w-fixed-48px rounded bg-surface-muted',
+                            touch !== undefined ? 'w-full' : 'flex-1',
+                        )}
+                        data-ranked-track
+                    >
+                        {anyNegative ? (
+                            <span
+                                aria-hidden
+                                className="absolute inset-y-0 left-1/2 w-px bg-border-strong"
+                            />
+                        ) : null}
+                        <span
+                            aria-hidden
+                            className={cn('absolute inset-y-0.5 rounded-sm', RANKED_BG)}
+                            style={r.total < 0
+                                ? { right: '50%', width: `${widthPct(r.total)}%` }
+                                : { left: anyNegative ? '50%' : '0', width: `${widthPct(r.total)}%` }}
+                        />
+                    </span>
+                ) : null;
+                // A touch row is two lines: the name and its figure, then the bar the row's whole
+                // width, so neither a long name nor a long figure squeezes the other.
+                const row = touch !== undefined ? (
+                    <span className="flex min-w-0 flex-1 flex-col justify-center gap-1 py-1.5">
+                        <span className="flex min-w-0 items-baseline justify-between gap-3">
+                            <span className="flex min-w-0 text-text" data-ranked-name>
+                                <GroupName parts={r.parts} />
+                            </span>
+                            <span className="shrink-0 whitespace-nowrap text-right font-mono tabular-nums text-text-muted" data-ranked-figure>
+                                {hasFigure(r)
+                                    ? formatCurrency(r.total, currency)
+                                    : <NoRate missing={r.rateUnavailable ?? []} />}
+                            </span>
+                        </span>
+                        {track}
+                    </span>
+                ) : (
                     <>
                         <span className="flex min-w-0 shrink basis-fixed-160px text-text" data-ranked-name>
                             <GroupName parts={r.parts} />
                         </span>
-                        {hasFigure(r) ? (
-                            <span className="relative h-control-20px min-w-fixed-48px flex-1 rounded bg-surface-muted" data-ranked-track>
-                                {anyNegative ? (
-                                    <span
-                                        aria-hidden
-                                        className="absolute inset-y-0 left-1/2 w-px bg-border-strong"
-                                    />
-                                ) : null}
-                                <span
-                                    aria-hidden
-                                    className={cn('absolute inset-y-0.5 rounded-sm', RANKED_BG)}
-                                    style={r.total < 0
-                                        ? { right: '50%', width: `${widthPct(r.total)}%` }
-                                        : { left: anyNegative ? '50%' : '0', width: `${widthPct(r.total)}%` }}
-                                />
-                            </span>
-                        ) : (
+                        {track !== null ? track : (
                             // No track either: an empty one reads as a bar of zero.
                             <span aria-hidden className="h-control-20px min-w-fixed-48px flex-1" />
                         )}
@@ -412,12 +493,14 @@ function Ranked({
                         </span>
                     </>
                 );
+                const text = touch !== undefined ? 'text-base' : 'text-xs';
                 if (!opens(r)) {
-                    return <div key={r.key} role="listitem" className="flex min-w-0 items-center gap-3 text-xs">{row}</div>;
+                    return <div key={r.key} role="listitem" className={cn('flex min-w-0 items-center gap-3', text)}>{row}</div>;
                 }
                 const t = targetOf(r, null, r.total, currency);
+                const picked = touch !== undefined && touch.selectedKey === r.key;
                 return (
-                    <div key={r.key} role="listitem" className="relative flex min-w-0 text-xs">
+                    <div key={r.key} role="listitem" className={cn('relative flex min-w-0', text)}>
                         <button
                             type="button"
                             data-ranked-index={i}
@@ -428,14 +511,16 @@ function Ranked({
                                 'flex min-w-0 flex-1 items-center gap-3 rounded-sm text-left',
                                 'hover:outline-2 hover:-outline-offset-2 hover:outline-accent',
                                 'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
-                                sameFigure(drilled, t) && 'outline-2 -outline-offset-2 outline-accent',
+                                (sameFigure(drilled, t) || picked) && 'outline-2 -outline-offset-2 outline-accent',
+                                touch !== undefined && 'min-h-control-44px px-2',
                             )}
-                            onClick={() => onDrill!(t)}
+                            aria-pressed={touch !== undefined ? picked : undefined}
+                            onClick={pressOf(touch, onDrill, r.key, t)}
                             onKeyDown={(e) => onRowKey(e, i)}
                             onFocus={() => { setActive(i); setFocused(i); }}
                             onBlur={() => setFocused((f) => (f === i ? null : f))}
-                            onMouseEnter={() => setHovered(i)}
-                            onMouseLeave={() => setHovered((h) => (h === i ? null : h))}
+                            onMouseEnter={touch === undefined ? () => setHovered(i) : undefined}
+                            onMouseLeave={touch === undefined ? () => setHovered((h) => (h === i ? null : h)) : undefined}
                         >
                             {row}
                         </button>
@@ -505,7 +590,7 @@ interface Segment {
 function OverTime({
     // Largest first, Other last: on top of each stack, and the first a grouped
     // cluster drops when it runs out of width.
-    series: ranked, periods, stack, currency, fit, periodTotals, total, onDrill, drilled,
+    series: ranked, periods, stack, currency, fit, periodTotals, total, onDrill, drilled, touch, afterPlot,
 }: {
     series: readonly Series[];
     periods: readonly string[];
@@ -516,6 +601,8 @@ function OverTime({
     total?: number | null;
     onDrill?: (target: DrillTarget) => void;
     drilled: DrillTarget | null;
+    touch?: TouchSelection;
+    afterPlot?: ReactNode;
 }) {
     const valueAt = (r: Series, p: string) => r.byPeriod.get(p) ?? 0;
 
@@ -523,7 +610,13 @@ function OverTime({
     // whose legend entry has focus. The rest dim, so a colour another series
     // shares stops being ambiguous.
     const [lit, setLit] = useState<string | null>(null);
-    const fillOf = (r: Series) => cn(r.fill, lit !== null && lit !== r.key && 'opacity-25');
+    // With a touch selection the SELECTED segment is outlined (its control's `selected`) and the
+    // others keep their full colour: a series' hue is what the key beside the chart names, and a
+    // fade would hide it on every segment but one.
+    const picked = touch?.selectedKey ?? null;
+    const fillOf = (r: Series) => (touch === undefined
+        ? cn(r.fill, lit !== null && lit !== r.key && 'opacity-25')
+        : r.fill);
     const titleOf = (r: Series, p: string) => `${r.label} · ${p} · ${formatCurrency(valueAt(r, p), currency)}`;
     // The segment under the pointer and the one with focus, which the hint names;
     // and the one the keyboard reaches the chart on.
@@ -597,7 +690,8 @@ function OverTime({
 
     // The segments that open their transactions, and the one Tab reaches. A
     // grouped hairline where a series has no figure in a period has none to open.
-    const opens = (s: Segment) => onDrill !== undefined && s.series.drill !== null && s.series.byPeriod.has(s.period);
+    const opens = (s: Segment) =>
+        (onDrill !== undefined || touch !== undefined) && s.series.drill !== null && s.series.byPeriod.has(s.period);
     const openable = segments.filter(opens);
     const stop = openable.find((s) => s.id === active)?.id ?? openable[0]?.id ?? null;
     const onSegmentKey = (from: Segment, e: KeyboardEvent<SVGRectElement>) => {
@@ -629,7 +723,7 @@ function OverTime({
     const totalOf = new Map((periodTotals ?? []).map((t) => [t.period, t.amount]));
 
     // The hint, beside the segment pointed at or focused, on the side with room.
-    const hinted = onDrill ? segments.find((s) => s.id === (pointed ?? focused)) : undefined;
+    const hinted = onDrill && touch === undefined ? segments.find((s) => s.id === (pointed ?? focused)) : undefined;
     const hintId = useId();
     const hint = hinted ? (() => {
         const right = ((hinted.x + hinted.width) / VB_W) * 100;
@@ -718,18 +812,20 @@ function OverTime({
                         valueY={s.y1}
                         className={fillOf(s.series)}
                         title={titleOf(s.series, s.period)}
-                        onHover={(over) => {
+                        onHover={touch === undefined ? (over) => {
                             setLit(over ? s.series.key : null);
                             setPointed(over ? s.id : null);
-                        }}
+                        } : undefined}
                         control={opens(s) ? {
                             label: titleOf(s.series, s.period),
-                            onSelect: () => onDrill!(targetAt(s)),
+                            onSelect: pressOf(touch, onDrill, `${s.period}_${s.series.key}`, targetAt(s)),
                             tabIndex: s.id === stop ? 0 : -1,
-                            selected: sameFigure(drilled, targetAt(s)),
+                            selected: sameFigure(drilled, targetAt(s)) || picked === `${s.period}_${s.series.key}`,
                             onFocusChange: (on) => {
-                                setLit(on ? s.series.key : null);
-                                setFocused(on ? s.id : null);
+                                if (touch === undefined) {
+                                    setLit(on ? s.series.key : null);
+                                    setFocused(on ? s.id : null);
+                                }
                                 if (on) setActive(s.id);
                             },
                             onKeyDown: (e) => onSegmentKey(s, e),
@@ -739,6 +835,7 @@ function OverTime({
                 ))}
             </ChartFrame>
             <AxisLabels labels={periods} gutter />
+            {afterPlot}
             <Legend
                 rows={visible}
                 unfigured={unfigured}
@@ -746,8 +843,10 @@ function OverTime({
                 currency={currency}
                 fit={fit}
                 lit={lit}
-                onLit={setLit}
+                onLit={touch === undefined ? setLit : undefined}
                 total={total}
+                touch={touch !== undefined}
+                ruled={touch?.legendRuled === true}
             />
         </figure>
     );
@@ -766,7 +865,7 @@ function OverTime({
  * do they scroll, inside their own box.
  */
 function Legend({
-    rows, unfigured, dropped, currency, fit, lit, onLit, total,
+    rows, unfigured, dropped, currency, fit, lit, onLit, total, touch = false, ruled = false,
 }: {
     rows: readonly FiguredSeries[];
     unfigured: readonly Series[];
@@ -775,12 +874,21 @@ function Legend({
     fit: boolean;
     /** The series lit by the pointer or by focus, if any, and the way to light one. */
     lit: string | null;
-    onLit: (key: string | null) => void;
+    onLit?: (key: string | null) => void;
     /** The server's total for the range, on a line of its own above the series. */
     total?: number | null;
+    /** A touch chart: its key is read, not pointed at, so it lights nothing and is set at 13px. */
+    touch?: boolean;
+    /** A touch key drawn as ruled rows: the Total the first, a rule under each row (`legendRuled`). */
+    ruled?: boolean;
 }) {
     const entry = (r: FiguredSeries) => (
-        <LegendEntry key={r.key} dim={lit !== null && lit !== r.key} onLit={(on) => onLit(on ? r.key : null)}>
+        <LegendEntry
+            key={r.key}
+            dim={lit !== null && lit !== r.key}
+            onLit={onLit ? (on) => onLit(on ? r.key : null) : undefined}
+            className={touch ? cn('w-full flex-nowrap justify-between', ruled && RULED_ROW) : undefined}
+        >
             <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                 <LegendChip fill={r.fill} />
                 <GroupName parts={r.parts} />
@@ -797,8 +905,11 @@ function Legend({
         <div
             data-legend-series
             className={cn(
-                'flex flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto',
-                fit ? LEGEND_FIT_HEIGHT : LEGEND_CAPPED_HEIGHT,
+                touch
+                    // A touch key is a column of whole-width rows, the name at the left and its figure at the right:
+                    // 32px apart, or ruled rows that are each their own height.
+                    ? cn('flex flex-col', ruled ? '[&>*:last-child]:border-b-0' : 'gap-y-4')
+                    : cn('flex flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto', fit ? LEGEND_FIT_HEIGHT : LEGEND_CAPPED_HEIGHT),
             )}
         >
             {drawn.map(entry)}
@@ -806,15 +917,26 @@ function Legend({
     ) : null;
     return (
         <figcaption className={cn(
-            'mt-2 flex flex-col gap-y-1 text-[0.6875rem] text-text-muted',
+            'mt-2 flex flex-col gap-y-1 text-text-muted',
+            touch ? 'text-[0.8125rem]' : 'text-[0.6875rem]',
+            // A touch key's Total stands apart from the rows under it; a ruled one is rows all the way down.
+            touch && (ruled ? 'gap-y-0 border-t border-border/50' : 'gap-y-6'),
             LEGEND_LINE,
             fit && 'min-h-0',
         )}>
             {total !== undefined && total !== null ? (
-                <div data-legend-total className="flex shrink-0 items-baseline gap-1.5 px-1">
-                    <span className="font-semibold text-text">Total</span>
-                    <span className="font-mono tabular-nums text-text">{formatCurrency(total, currency)}</span>
-                </div>
+                ruled ? (
+                    // The first ruled row: the name's column (past the swatch) and the figure at the right, both bold.
+                    <div data-legend-total className={cn('flex shrink-0 items-center justify-between gap-3 pl-3 font-semibold text-text', RULED_ROW)}>
+                        <span>Total</span>
+                        <span className="font-mono tabular-nums">{formatCurrency(total, currency)}</span>
+                    </div>
+                ) : (
+                    <div data-legend-total className="flex shrink-0 items-baseline gap-1.5 px-1">
+                        <span className="font-semibold text-text">Total</span>
+                        <span className="font-mono tabular-nums text-text">{formatCurrency(total, currency)}</span>
+                    </div>
+                )
             ) : null}
             {/* In a tile the series are laid out in the room the figure leaves them
                 (min-h-0), and drawn in the whole lines that room holds. */}
@@ -850,6 +972,8 @@ function Legend({
  * space, which it does.
  */
 const LEGEND_LINE = 'leading-[1rem]';
+/** A ruled touch key's row: 36px with a rule under it, the Total's and each entry's alike. */
+const RULED_ROW = 'min-h-fixed-36px border-b border-border/50';
 /*
  * A box of whole lines: the tallest whole number of lines a space holds, as
  * `round(down, space + gap, line + gap) - gap`. The half pixel keeps a space that
@@ -891,9 +1015,11 @@ export function LegendChip({ fill }: { fill: string }) {
  * and would clip one drawn outside an entry on its edge.
  */
 export function LegendEntry({
-    children, dim = false, onLit,
+    children, dim = false, onLit, className,
 }: {
     children: ReactNode;
+    /** Classes of the layout the entry sits in (a touch key's whole-width rows). */
+    className?: string;
     /** Another series is lit, so this one steps back. */
     dim?: boolean;
     onLit?: (on: boolean) => void;
@@ -906,6 +1032,7 @@ export function LegendEntry({
                 // The padding keeps the inset ring off the swatch and the last digit.
                 onLit && 'rounded-sm px-1 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
                 dim && 'opacity-40',
+                className,
             )}
             {...(onLit ? {
                 tabIndex: 0,

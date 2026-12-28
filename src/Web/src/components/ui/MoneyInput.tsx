@@ -5,6 +5,7 @@ import {
     amountInputMode, amountPlaceholder, amountStep, amountText, currencyAffix, roundToMinorUnits,
 } from '@/lib/money';
 
+import { useFieldText } from './fieldSize';
 import { pendingTextProps } from './pending';
 
 type NativeInputProps = Omit<
@@ -70,6 +71,7 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function
     // Set by a keystroke, cleared by the blur that rounds it: only a figure the user
     // changed is rounded, never a seeded one.
     const edited = useRef(false);
+    const text = useFieldText();
     const affix = currencyAffix(currency, locale);
     const before = affix?.position === 'before';
     const symbolPad = affix ? `0.75rem + ${[...affix.symbol].length}ch` : null;
@@ -87,6 +89,7 @@ export const MoneyInput = forwardRef<HTMLInputElement, MoneyInputProps>(function
             className={cn(
                 'pointer-events-none absolute inset-y-0 flex items-center font-mono text-xs text-text-subtle',
                 before ? 'left-2' : 'right-2',
+                text.symbol,
             )}
         >
             {affix.symbol}

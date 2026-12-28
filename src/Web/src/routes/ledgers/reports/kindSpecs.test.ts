@@ -72,6 +72,12 @@ describe('kindSpecFromSearch: one default set per kind', () => {
         });
     });
 
+    it('fills Holdings performance since inception, monthly, every brokerage and holding, no benchmark and no chart choice', () => {
+        expect(normalizeSpec({ kind: 'holdings-performance' })).toEqual({
+            kind: 'holdings-performance', measure: 'Net', groupBy: 'Account', bucket: 'Month', dateMode: 'Static',
+        });
+    });
+
     it('fills a Loan schedule with nothing: the server picks the first loan', () => {
         expect(normalizeSpec({ kind: 'loan-schedule' })).toEqual({
             kind: 'loan-schedule', ...PLACEHOLDERS, bucket: 'Month', dateMode: 'Sliding',
@@ -99,6 +105,7 @@ describe('kindSpecFromSearch: one default set per kind', () => {
             gains: ['None', 'Month', 'Quarter', 'Year'],
             'investment-income': ['None', 'Month', 'Quarter', 'Year'],
             returns: ['Month', 'Quarter', 'Year'],
+            'holdings-performance': ['Month', 'Quarter', 'Year'],
         });
     });
 
@@ -125,6 +132,7 @@ describe('kindSpecFromSearch: one default set per kind', () => {
         expect(kept('gains')).toEqual(['accountIds', 'securityIds', 'taxTreatments']);
         expect(kept('investment-income')).toEqual(['accountIds', 'securityIds']);
         expect(kept('returns')).toEqual(['accountIds']);
+        expect(kept('holdings-performance')).toEqual(['accountIds', 'securityIds']);
         expect(kept('loan-schedule')).toEqual(['loanAccountId']);
     });
 });
@@ -171,7 +179,7 @@ describe('normalizeSpec on the new kinds', () => {
     });
 
     it('reads a sparse stored spec and the full one on screen as the same report', () => {
-        for (const kind of ['net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'loan-schedule'] as const) {
+        for (const kind of ['net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'holdings-performance', 'loan-schedule'] as const) {
             expect(sameSpec({ kind }, kindSpecFromSearch({ kind }))).toBe(true);
         }
     });
@@ -190,7 +198,7 @@ describe('normalizeSpec on the new kinds', () => {
 
 describe('the report view route reads the new kinds and keys', () => {
     it('accepts every kind, and still drops one it does not know', () => {
-        for (const kind of ['returns', 'transactions', 'net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'loan-schedule']) {
+        for (const kind of ['returns', 'transactions', 'net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'holdings-performance', 'loan-schedule']) {
             expect(validate({ kind }).kind).toBe(kind);
         }
         expect(validate({ kind: 'netWorth' }).kind).toBeUndefined();
@@ -211,6 +219,20 @@ describe('the report view route reads the new kinds and keys', () => {
         expect(validate({ kind: 'gains', grouping: 'Colour', taxTreatments: ['Exempt'] })).toMatchObject({ grouping: undefined, taxTreatments: undefined });
         expect(validate({ kind: 'loan-schedule', loanAccountId: 'loan-a' }).loanAccountId).toBe('loan-a');
         expect(validate({ kind: 'returns', showEachAccount: 'true' }).showEachAccount).toBe(true);
+    });
+
+    it('keeps showInactive=false, and reads shown as the absence of the key', () => {
+        expect(validate({ kind: 'holdings-performance', showInactive: 'false' }).showInactive).toBe(false);
+        expect(validate({ kind: 'holdings-performance', showInactive: false }).showInactive).toBe(false);
+        expect(validate({ kind: 'holdings-performance', showInactive: 'true' }).showInactive).toBeUndefined();
+        expect(validate({ kind: 'holdings-performance', showInactive: 'maybe' }).showInactive).toBeUndefined();
+        expect(kindSpecFromSearch({ kind: 'holdings-performance', showInactive: true })).not.toHaveProperty('showInactive', true);
+        expect(kindSpecFromSearch({ kind: 'holdings-performance', showInactive: false }).showInactive).toBe(false);
+        // Shown, spelled out or absent, is one report; hidden is another.
+        expect(sameSpec({ kind: 'holdings-performance' }, { kind: 'holdings-performance', showInactive: true })).toBe(true);
+        expect(sameSpec({ kind: 'holdings-performance' }, { kind: 'holdings-performance', showInactive: false })).toBe(false);
+        // Only Holdings performance reads it.
+        expect(sameSpec({ kind: 'portfolio' }, { kind: 'portfolio', showInactive: false })).toBe(true);
     });
 
     it('reads an old Returns link\'s one account and "each account" into the new keys', () => {
@@ -242,6 +264,12 @@ describe('a spec gives itself back through the query its endpoint is sent', () =
         kindSpecFromSearch({ kind: 'investment-income', grouping: 'Security', bucket: 'Quarter', securityIds: ['sec-a'], windowComplete: true, windowCount: 1, windowUnit: 'Quarter' }),
         // Returns sends its period as `interval`, which a link does not carry back: the default here.
         kindSpecFromSearch({ kind: 'returns', accountIds: ['acct-a', 'acct-b'], showEachAccount: true, benchmark: 'VT', dateMode: 'Static', from: '2024-01-01T00:00:00Z' }),
+        // Holdings performance reads the same window and sends its period as `interval` too.
+        kindSpecFromSearch({
+            kind: 'holdings-performance', accountIds: ['acct-a'], securityIds: ['sec-a', 'sec-b'], benchmark: 'VT',
+            dateMode: 'Static', from: '2024-01-01T00:00:00Z',
+        }),
+        kindSpecFromSearch({ kind: 'holdings-performance', showInactive: false, dateMode: 'Static' }),
         kindSpecFromSearch({ kind: 'loan-schedule', loanAccountId: 'loan-a' }),
     ];
 

@@ -8,6 +8,7 @@ import type { RateUnavailable } from '@/lib/types';
 import type { ReportResult, ReportRow, SavedReport } from '@/types/report';
 
 import { ALL_GROUPS, hueFill } from '../../reports/chartSeries';
+import { holdingsResult, withBenchmark } from '../../reports/holdings-performance/holdingsPerformanceTestFixtures';
 import { line, page } from '../../reports/reportLinesTestFixtures';
 import { groupTotalsOf } from '../../reports/reportTestFixtures';
 import { REPORT_TILES_MAX } from '../dashboardCatalog';
@@ -167,7 +168,7 @@ describe('adding a report tile', () => {
         const menu = await screen.findByRole('menu', { name: 'Add a report' });
         expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
             'Report A', 'Income and Expenses', 'Transactions', 'Net worth', 'Account balances', 'Portfolio', 'Asset allocation',
-            'Capital gains', 'Investment income', 'Returns', 'Loan schedule',
+            'Capital gains', 'Investment income', 'Returns', 'Holdings performance', 'Loan schedule',
         ]);
         await user.click(within(menu).getByRole('menuitem', { name: 'Report A' }));
 
@@ -639,6 +640,69 @@ describe('the Returns report on a tile', () => {
         const panel = await tile(/^Returns/);
         expect(await within(panel).findByText(/^No CAD to USD rate for Jan 31, 2026\./)).toBeInTheDocument();
         expect(within(panel).queryByText('No invested balance in this window.')).toBeNull();
+    });
+});
+
+describe('the Holdings performance report on a tile', () => {
+    const HP_TILE = 'report:catalog:holdings-performance';
+    const HP_URL = /\/reports\/holdings-performance$/;
+
+    it('asks its endpoint for the report\'s own range and interval, draws the combined line and the benchmark, and sends no tick', async () => {
+        const s = stub({ prefs: layoutWithTiles([{ id: HP_TILE }]) });
+        s.on('GET', HP_URL, withBenchmark());
+        renderHome();
+
+        const panel = await tile(/^Holdings performance/);
+        await waitFor(() => expect(panel.querySelector('[data-line="combined"]')).not.toBeNull());
+        expect(panel.querySelector('[data-line="benchmark"]')).not.toBeNull();
+        // The holdings' own lines are the report's browser-only choice: none is drawn on a tile.
+        expect(panel.querySelector('[data-line^="sec:"]')).toBeNull();
+        const asked = s.callsTo('GET', HP_URL).at(-1)!.search;
+        expect(asked.get('interval')).toBe('month');
+        expect(asked.has('dateMode')).toBe(false);
+        expect(asked.has('windowComplete')).toBe(false);
+        expect(Array.from(asked.keys()).sort()).toEqual(['interval', 'today']);
+        expect(within(panel).getByRole('link', { name: 'Open report →' }).getAttribute('href')).toContain('holdings-performance');
+        expect(panel.querySelector('[data-holdings-legend]')).toHaveClass('min-h-0', 'overflow-y-auto');
+    });
+
+    it('says so when the range has no period end', async () => {
+        const s = stub({ prefs: layoutWithTiles([{ id: HP_TILE }]) });
+        s.on('GET', HP_URL, holdingsResult({ series: { ...holdingsResult().series, dates: [] } }));
+        renderHome();
+
+        const panel = await tile(/^Holdings performance/);
+        expect(await within(panel).findByText('Nothing in this range.')).toBeInTheDocument();
+        expect(panel.querySelector('[data-line]')).toBeNull();
+    });
+
+    it('says so when no holding was held in the window', async () => {
+        const s = stub({ prefs: layoutWithTiles([{ id: HP_TILE }]) });
+        s.on('GET', HP_URL, holdingsResult({ holdings: [], series: { ...holdingsResult().series, holdings: [] } }));
+        renderHome();
+
+        const panel = await tile(/^Holdings performance/);
+        expect(await within(panel).findByText('No holdings in this window.')).toBeInTheDocument();
+    });
+
+    it('names the missing rate, not an empty window, when the combined line needs one', async () => {
+        const s = stub({ prefs: layoutWithTiles([{ id: HP_TILE }]) });
+        const base = holdingsResult();
+        const missing: RateUnavailable = { fromCurrency: 'CAD', toCurrency: 'USD', date: '2026-01-31', reason: 'rate_unavailable' };
+        s.on('GET', HP_URL, {
+            ...base,
+            combined: { ...base.combined, rateUnavailable: [missing] },
+            series: {
+                ...base.series,
+                combined: { values: base.series.dates.map(() => null), reasons: base.series.dates.map(() => 'rate_unavailable') },
+                holdings: base.series.holdings.map((h) => ({ ...h, values: h.values.map(() => null) })),
+            },
+        });
+        renderHome();
+
+        const panel = await tile(/^Holdings performance/);
+        expect(await within(panel).findByText(/^No CAD to USD rate for Jan 31, 2026\./)).toBeInTheDocument();
+        expect(within(panel).queryByText('No holding has a value at a period end in this window.')).toBeNull();
     });
 });
 

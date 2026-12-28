@@ -21,9 +21,15 @@
 /** Breathing room so a corrected row is not flush against the header band. */
 const GAP_PX = 6;
 
+/**
+ * `bottomInset` is the height at the scroller's bottom edge that something else
+ * covers (a floating button, a docked bar), in pixels: the row is brought clear of it
+ * as it is of the edge itself. Default 0, the scroller's own edge.
+ */
 export function ensureRowFullyVisible(
     scroller: HTMLElement | null,
     headerId: string | null,
+    bottomInset = 0,
 ): void {
     if (scroller === null || headerId === null) return;
 
@@ -36,17 +42,20 @@ export function ensureRowFullyVisible(
 
     const view = scroller.getBoundingClientRect();
     const rect = row.getBoundingClientRect();
+    // What the viewer can see: the scroller less whatever covers its bottom.
+    const viewBottom = view.bottom - bottomInset;
+    const viewHeight = view.height - bottomInset;
 
     // A row taller than the viewport cannot be "fully visible". Align its top
     // and let the rest run off the bottom, which is the only readable choice.
-    if (rect.height >= view.height) {
+    if (rect.height >= viewHeight) {
         scroller.scrollTop += rect.top - view.top - GAP_PX;
         return;
     }
 
     if (rect.top < view.top + GAP_PX) {
         scroller.scrollTop -= view.top + GAP_PX - rect.top;
-    } else if (rect.bottom > view.bottom - GAP_PX) {
-        scroller.scrollTop += rect.bottom - view.bottom + GAP_PX;
+    } else if (rect.bottom > viewBottom - GAP_PX) {
+        scroller.scrollTop += rect.bottom - viewBottom + GAP_PX;
     }
 }

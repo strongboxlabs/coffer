@@ -1,16 +1,17 @@
-import { useId, useState, type FormEvent } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
-import { useNavigate, useSearch } from '@tanstack/react-router';
-import { LineChart } from 'lucide-react';
+import { useId } from 'react';
 
-import { performLogin } from '@/lib/auth';
-import { errorMessage } from '@/lib/errorMessage';
-import { safeReturnUrl } from '@/lib/safeReturnUrl';
 import { Button } from '@/components/ui/Button';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { Input } from '@/components/ui/Input';
-import { Panel, PanelBody } from '@/components/ui/Panel';
+import { useFieldText } from '@/components/ui/fieldSize';
+import { cn } from '@/lib/cn';
+
+import { PhoneTextButton } from '../ledgers/home/phone/phoneParts';
+import { usePublicPhone } from '../ledgers/phone/usePublicPhone';
+import { PublicDesktopShell } from '../PublicDesktopShell';
+import { PUBLIC_CARD_BODY } from '../publicCardBodies';
+import { PUBLIC_PHONE_LINK } from '../publicPhoneLink';
+import { useLoginForm } from './useLoginForm';
 
 /**
  * Login page. Wires the WebAuthn ceremony from `lib/auth.ts` to a
@@ -34,116 +35,93 @@ import { Panel, PanelBody } from '@/components/ui/Panel';
  *   - Submit button stays disabled while the mutation is pending —
  *     prevents double-submit which would consume the challenge
  *     prematurely.
+ *
+ * The page is the desktop's shell around `LoginCard`, the card body both layouts draw (the
+ * phone mounts it in `PublicPhoneFrame`); the state and the ceremony are `useLoginForm`'s. Inside
+ * that frame the card draws its touch form: a 48px Sign in and the recovery link as a 44px target
+ * at 13px.
  */
 export function LoginPage() {
-    const navigate = useNavigate();
-    const queryClient = useQueryClient();
-    const search = useSearch({ strict: false }) as { next?: string; returnUrl?: string };
+    return (
+        <PublicDesktopShell bodyClassName={PUBLIC_CARD_BODY.signIn}>
+            <LoginCard />
+        </PublicDesktopShell>
+    );
+}
+
+/** The sign-in card's body, without its shell. */
+export function LoginCard() {
     const usernameId = useId();
-
-    const [username, setUsername] = useState('');
-
-    const loginMutation = useMutation({
-        mutationFn: (input: string) => performLogin(input),
-        onSuccess: async () => {
-            await queryClient.invalidateQueries({ queryKey: ['me'] });
-            // returnUrl (set by the server's /oauth/authorize redirect) points at a
-            // server endpoint, not an SPA route, so it needs a full navigation.
-            // Guard against open redirects: only /oauth/authorize on this origin.
-            const returnTo =
-                typeof search.returnUrl === 'string' ? safeReturnUrl(search.returnUrl) : null;
-            if (returnTo) {
-                window.location.assign(returnTo);
-                return;
-            }
-            const target = typeof search.next === 'string' ? search.next : '/';
-            navigate({ to: target });
-        },
-    });
-
-    function handleSubmit(event: FormEvent<HTMLFormElement>) {
-        event.preventDefault();
-        const trimmed = username.trim();
-        if (trimmed.length === 0) return;
-        loginMutation.mutate(trimmed);
-    }
-
-    const loginError = loginMutation.error
-        ? errorMessage(loginMutation.error, 'Authentication failed.')
-        : null;
+    const login = useLoginForm();
+    const phone = usePublicPhone();
+    const { note } = useFieldText();
 
     return (
-        <main className="mx-auto flex min-h-dvh max-w-md flex-col justify-center px-6 py-12">
-            <div className="mb-6 flex items-center gap-2">
-                <LineChart
-                    className="size-icon-lg text-accent"
-                    strokeWidth={2.25}
-                    aria-hidden
-                />
-                <span className="text-base font-bold tracking-tight">Coffer</span>
-            </div>
+        <>
+            <header className="space-y-1">
+                <h1 className="text-lg font-semibold tracking-tight">
+                    Sign in
+                </h1>
+                <p className={cn('text-sm text-text-muted', note)}>
+                    Authenticate with your registered passkey.
+                </p>
+            </header>
 
-            <Panel>
-                <PanelBody className="space-y-5">
-                    <header className="space-y-1">
-                        <h1 className="text-lg font-semibold tracking-tight">
-                            Sign in
-                        </h1>
-                        <p className="text-sm text-text-muted">
-                            Authenticate with your registered passkey.
-                        </p>
-                    </header>
+            <form
+                onSubmit={login.submit}
+                className="space-y-4"
+                noValidate
+            >
+                <div className="space-y-2">
+                    <FieldLabel htmlFor={usernameId}>Username</FieldLabel>
+                    <Input
+                        id={usernameId}
+                        type="text"
+                        autoComplete="username"
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        required
+                        pending={login.isPending}
+                        value={login.username}
+                        onChange={(event) => login.setUsername(event.target.value)}
+                    />
+                </div>
 
-                    <form
-                        onSubmit={handleSubmit}
-                        className="space-y-4"
-                        noValidate
+                {login.error ? (
+                    <p
+                        role="alert"
+                        className="rounded border border-state-danger/40 bg-state-danger-soft px-3 py-2 text-sm text-state-danger"
                     >
-                        <div className="space-y-2">
-                            <FieldLabel htmlFor={usernameId}>Username</FieldLabel>
-                            <Input
-                                id={usernameId}
-                                type="text"
-                                autoComplete="username"
-                                autoCapitalize="off"
-                                autoCorrect="off"
-                                spellCheck={false}
-                                required
-                                pending={loginMutation.isPending}
-                                value={username}
-                                onChange={(event) => setUsername(event.target.value)}
-                            />
-                        </div>
+                        {login.error}
+                    </p>
+                ) : null}
 
-                        {loginError ? (
-                            <p
-                                role="alert"
-                                className="rounded border border-state-danger/40 bg-state-danger-soft px-3 py-2 text-sm text-state-danger"
-                            >
-                                {loginError}
-                            </p>
-                        ) : null}
+                <Button
+                    type="submit"
+                    disabled={login.submitDisabled}
+                    pending={login.isPending}
+                    pendingLabel="Signing in…"
+                    size={phone ? 'touch' : undefined}
+                    className="w-full"
+                >
+                    Sign in
+                </Button>
+            </form>
 
-                        <Button
-                            type="submit"
-                            disabled={username.trim().length === 0}
-                            pending={loginMutation.isPending}
-                            pendingLabel="Signing in…"
-                            className="w-full"
-                        >
-                            Sign in
-                        </Button>
-                    </form>
-
-                    <button
-                        type="button"
-                        onClick={() => navigate({ to: '/login/recovery' })}
-                        className="text-[0.6875rem] text-text-muted hover:text-text"
-                    >
-                        Can't use your passkey? Use a recovery code
-                    </button>
-                </PanelBody>
-            </Panel>
-        </main>
+            {phone ? (
+                <PhoneTextButton textSize="note" className={PUBLIC_PHONE_LINK} onClick={login.openRecovery}>
+                    Can't use your passkey? Use a recovery code
+                </PhoneTextButton>
+            ) : (
+                <button
+                    type="button"
+                    onClick={login.openRecovery}
+                    className="text-[0.6875rem] text-text-muted hover:text-text"
+                >
+                    Can't use your passkey? Use a recovery code
+                </button>
+            )}
+        </>
     );
 }

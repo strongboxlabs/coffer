@@ -1,6 +1,5 @@
 import { roundToMinorUnits } from '@/lib/money';
 import {
-    bankDirection,
     parsedMagnitude,
     signedSecondAmount,
     type SecondAmountSide,
@@ -8,6 +7,7 @@ import {
 import type { AccountSummary } from '@/lib/types';
 
 import type { PostingDraft } from './postingDraft';
+import { amountDirection } from './signedAmount';
 
 /**
  * Which postings carry a second amount in the bank editor (ADR-0114 D13, D14), and what a
@@ -42,7 +42,7 @@ export function secondAmountSide(p: PostingDraft, ctx: SecondAmountContext): Sec
         accountId: other.id,
         accountName: ctx.accountName(other.id),
         currency: other.currencyCode,
-        direction: bankDirection(p.amount),
+        direction: amountDirection(p),
     };
 }
 

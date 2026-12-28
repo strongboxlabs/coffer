@@ -65,6 +65,17 @@ export function defaultDirFor(column: RegisterSortColumn): RegisterSortDir {
 }
 
 /**
+ * The sort a pick of `column` leads to: the already-active column flips its
+ * direction, any other starts in its natural default direction. One rule for every
+ * surface that offers the Sort choice, so none can drift from it.
+ */
+export function nextSort(sort: RegisterSortState, column: RegisterSortColumn): RegisterSortState {
+    return column === sort.column
+        ? { column, dir: sort.dir === 'asc' ? 'desc' : 'asc' }
+        : { column, dir: defaultDirFor(column) };
+}
+
+/**
  * A column's label ON THIS REGISTER — for the dropdown trigger and every option.
  *
  * The counterparty column is the one whose name depends on the register: it

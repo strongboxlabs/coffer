@@ -1,9 +1,17 @@
 # `bank-edit/` — the bank transaction editor
 
 The pieces of `TxnRowEdit.tsx`, mirroring `investment-edit/` next door: **pure
-`.ts` at the root, `fields/` for widgets, `hooks/` for the draft hook.** The
+`.ts` at the root, `fields/` for widgets, `hooks/` for the hooks.** The
 extension is the boundary marker — a reviewer can tell what may import React by
 looking at the filename, and the pure tier is what stays unit-testable.
+
+`hooks/useBankTxnEditor.ts` is the editor's model: the draft, the queries that feed the
+fields, validation, the Save-blocked reasons, the merge arm, the second amount, the save
+body and the labels. `TxnRowEdit.tsx` is the desktop's layout over it, and the phone's
+`BankTxnEditorSheet` (`register/bank/phone/editor/`) is the other, so both send one body
+([ADR-0134](../../../../../../docs/decisions/0134-phone-layout-for-bank-registers-the-overview-and-reminders.md)).
+The sheet serves four hosts: the register, Review, Post and the reminder series editor. The
+saves stay host-owned (`onSavePatch`, `onSaveCreate`), so the hook holds no mutation.
 
 `TxnRowEdit.test.tsx` **and** `TxnRowEdit.characterisation.test.tsx` pin the
 editor's behaviour. A refactor here passes them with **no assertion edits**; a
@@ -112,6 +120,15 @@ and a marker icon, none of which is a figure's text colour. The single-posting
 branch uses the same pairing, so a plain transaction does not change colour
 merely by being opened.
 
+**8a · The phone sheet keeps the pairing, and its sign key starts negative.**
+*2026-12-24.* A blank bank Amount on the phone starts on the minus (money out), in the one-posting
+Amount and in every split line, and the key shows it before anything is typed; the desktop is
+unchanged, where a figure typed without a minus is positive. A key the person has flipped is kept
+until a figure is typed (`PostingDraft.blankPositive`; the body, the flip and the second amount's
+caption read one direction), and a new split line takes line 1's sign. `signedAmount.ts` holds the
+string rules, and a typed minus is ignored.
+**Why:** a numeric keypad has no minus, so the sign must be a control, and "unposted" is not a sign.
+
 **9 · The second amount is a rule about one posting, decided by one predicate.**
 *2026-11-16.* A posting between real accounts in different currencies carries the
 other account's own figure (ADR-0114 D13, D14): `otherAmount` on the draft, shown as
@@ -136,6 +153,30 @@ seeded `otherFixed` and never refilled from a rate; any other field follows Amou
 the date through the derived rate (`lib/useSecondAmount.ts`) until it is typed in.
 Changing the counterparty drops the figure (`withCounterparty`), so one that comes back
 is prefilled afresh.
+
+**10 · A blank Date is refused by one sentence, for both editors.**
+*2026-12-23.* Every transaction is stamped with its date, so a save without one is
+refused, not sent: `postedDateIssue` in `validation.ts` returns `DATE_REQUIRED`
+("Date is required."), the editor shows it under the Date field and lists it first among
+the reasons Save is blocked, and the investment editor's own validation uses the same
+sentence.
+**Why it is not in `validatePostings`:** the date belongs to the header, not to a
+posting, so it has no posting number and no place among the posting sentences; the
+editor puts it in front of them.
+
+**11 · The phone's split is a list of line cards, and the model gives them their problems.**
+*2026-12-24.* `issueGroups.ts` groups the defects of a split by the sentence that describes them,
+`reasonItems.ts` is the Save-blocked list as structured items (a sentence, and the posting it
+points at when it has one), `bankSummary.ts` is the footer's headline, detail and figure, and
+`bankMergeCandidateParts.ts` is what a merge card says (the amount comes from the seed's stored
+posting sum on an account register, and is left out on a category register). The desktop's strip
+and the phone's issue summary both read `issueGroups`, and a footer reason that points at a line
+opens that line's sheet. A split line's memo is a `<textarea>` here too, and on the phone a Return
+in it types a line break, as the desktop's leg memo does; only the header memo's Return presses Save.
+
+`fields/similarChipParts.ts` is what a Similar chip says (the payee, the account it
+applies, how often it was used, the tooltip). The bank panel and the investment editor
+draw it their own ways, including the phone's chips, so the words are one module.
 
 ## Out of scope
 
@@ -178,7 +219,8 @@ is prefilled afresh.
    would catch it. The row menu is `position: fixed` but NOT portalled, so it
    stays inside that ref and a click on a menu item does not cancel the edit.
 
-2. **The similar-payees query stays in the shell**, because `editSingleHeaderId`
+2. **The similar-payees query stays at the editor's top level**, because `editSingleHeaderId`
    derives from the *seed* posting count while the panel renders off the *live*
    count. A panel-owned query would tear down and refetch the moment the user
-   clicks "Split this transaction →".
+   clicks "Split this transaction →". It is now held by `useBankTxnEditor`, which both layouts
+   call at the top of their editor, so it lives as long as the editor.

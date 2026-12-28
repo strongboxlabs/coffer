@@ -296,6 +296,7 @@ export {
     fetchReportLines,
     fetchReportLinesCsv,
     fetchReturnsSeries,
+    fetchHoldingsPerformance,
     DEFAULT_GROUPING,
     fetchNetWorthReport,
     fetchBalances,

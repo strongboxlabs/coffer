@@ -1,7 +1,7 @@
 import { useMemo, useState, type ReactNode, type Ref } from 'react';
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
 
-import { buildTimelineSentinels } from './registerSentinels';
+import { buildTimelineSentinels, type SentinelRenderer } from './registerSentinels';
 import { toWindowIndex } from './registerWindowIndex';
 
 /**
@@ -93,6 +93,12 @@ export interface RegisterVirtualListProps<Row> {
     atTimelineHead: boolean;
     atTimelineTail: boolean;
     oldestLabel: string | null;
+    /** How the edge sentinels are drawn; the desktop's style when omitted. Keep it
+     *  a stable function (a module constant), or the list re-mounts its edges. */
+    renderSentinel?: SentinelRenderer;
+    /** A node that ends the list's content (see `TimelineSentinelArgs.endSpacer`); none when
+     *  omitted. Keep it a stable element. */
+    endSpacer?: ReactNode;
 }
 
 export function RegisterVirtualList<Row>({
@@ -109,10 +115,12 @@ export function RegisterVirtualList<Row>({
     atTimelineHead,
     atTimelineTail,
     oldestLabel,
+    renderSentinel,
+    endSpacer,
 }: RegisterVirtualListProps<Row>) {
     const components = useMemo(
-        () => buildTimelineSentinels<Row>({ atTimelineHead, atTimelineTail, oldestLabel }),
-        [atTimelineHead, atTimelineTail, oldestLabel],
+        () => buildTimelineSentinels<Row>({ atTimelineHead, atTimelineTail, oldestLabel, renderSentinel, endSpacer }),
+        [atTimelineHead, atTimelineTail, oldestLabel, renderSentinel, endSpacer],
     );
 
     // ----------------------------------------------------------------

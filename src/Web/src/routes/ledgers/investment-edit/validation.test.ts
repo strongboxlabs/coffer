@@ -6,6 +6,7 @@ import {
     exceedsSharePlaces,
     sharePlacesRefusalTail,
     seedTransactedAt,
+    shownFieldsOnly,
     validate,
     type InvestmentTxnDraft,
 } from './validation';
@@ -421,6 +422,54 @@ describe('validate — fee field paired-presence rule', () => {
     });
 });
 
+// An action switch keeps every field in the draft, so switching back restores them, but
+// a value the action does not show is neither judged nor sent: a fee typed on a Buy and
+// left behind by a switch to Xfr would be refused by the server, with no field left to
+// clear it from. Fee figures at a 0-, 2- and 3-place currency's places.
+describe('fields the action hides after a switch', () => {
+    const FEES = [['JPY', 5], ['USD', 4.95], ['KWD', 4.955]] as const;
+    const buyLeftOnXfr = (fee: number): InvestmentTxnDraft => ({
+        ...emptyDraft(),
+        action: 'transfer',
+        securityId: SECURITY,
+        shares: 12.5,
+        sharesDerived: true,
+        price: 40,
+        amount: 500,
+        categoryAccountId: CATEGORY,
+        transferAccountId: TRANSFER,
+        feeAccountId: FEE_CAT,
+        feeAmount: fee,
+    });
+
+    it.each(FEES)('are emptied by shownFieldsOnly on an Xfr (fee in %s)', (_currency, fee) => {
+        expect(shownFieldsOnly(buyLeftOnXfr(fee))).toMatchObject({
+            securityId: null, shares: null, sharesDerived: undefined, price: null,
+            categoryAccountId: null, feeAccountId: null, feeAmount: null,
+            amount: 500, transferAccountId: TRANSFER,
+        });
+    });
+
+    it.each(FEES)('are kept by shownFieldsOnly on a Buy, which shows them (fee in %s)', (_currency, fee) => {
+        const buy = { ...buyLeftOnXfr(fee), action: 'buy' as const };
+        expect(shownFieldsOnly(buy)).toMatchObject({
+            securityId: SECURITY, shares: 12.5, price: 40, amount: 500,
+            feeAccountId: FEE_CAT, feeAmount: fee,
+        });
+    });
+
+    it.each(FEES)('are not judged: a hidden half fee pair blocks nothing (fee in %s)', (_currency, fee) => {
+        expect(validate({ ...buyLeftOnXfr(fee), feeAccountId: null })).toEqual({});
+        expect(validate({ ...buyLeftOnXfr(fee), action: 'buy', feeAccountId: null }).feeAmount)
+            .toBe('Pick a fee category, or clear the amount.');
+    });
+
+    it('leaves a draft with no action as it is', () => {
+        const draft = { ...emptyDraft(), feeAmount: 4.95 };
+        expect(shownFieldsOnly(draft)).toBe(draft);
+    });
+});
+
 describe('exceedsSharePlaces: a typed count against the security\'s share decimals (ADR-0120)', () => {
     // The boundary matrix (standards 5.2.1): whole, at the limit, one past it, and the
     // production shapes, an inexact float sum and a six-place count.
@@ -470,5 +519,29 @@ describe('payload builders: sharesDerived', () => {
             expect(build({ ...buy(), sharesDerived: false })).not.toHaveProperty('sharesDerived');
             expect(build({ ...buy(), sharesDerived: true })).toHaveProperty('sharesDerived', true);
         }
+    });
+});
+
+describe('validate — the posted date', () => {
+    const buy = (postedAt: string): InvestmentTxnDraft => ({
+        ...emptyDraft(), action: 'buy', securityId: SECURITY, shares: 10, price: 180, amount: 1800, postedAt,
+    });
+
+    it('accepts a date', () => {
+        expect(validate(buy('2026-05-21'))).toEqual({});
+    });
+
+    it.each(['', '   '])('refuses a blank date (%j) with a required-date message', (blank) => {
+        expect(validate(buy(blank))).toEqual({ postedAt: 'Date is required.' });
+    });
+
+    it('reports the date beside a missing action, the action first', () => {
+        const errors = validate({ ...emptyDraft(), postedAt: '' });
+        expect(Object.keys(errors)).toEqual(['action', 'postedAt']);
+        expect(errors.postedAt).toBe('Date is required.');
+    });
+
+    it.each(['transfer', 'misc', 'transfer_shares'] as const)('refuses it on %s too', (action) => {
+        expect(validate({ ...emptyDraft(), action, postedAt: '' }).postedAt).toBe('Date is required.');
     });
 });

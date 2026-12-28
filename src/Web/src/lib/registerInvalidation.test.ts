@@ -129,6 +129,7 @@ describe('invalidateConvertedReads', () => {
         ['gain-sales', 'led-1', 'q'],
         ['investment-income-report', 'led-1', 'q'],
         ['investment-income-lines', 'led-1', 'q'],
+        ['holdings-performance', 'led-1', 'q'],
     ])('refreshes %s', (...key) => {
         const queryClient = new QueryClient();
         queryClient.setQueryData(key, {});

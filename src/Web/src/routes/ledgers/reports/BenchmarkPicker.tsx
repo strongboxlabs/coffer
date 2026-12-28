@@ -3,9 +3,6 @@ import { Link } from '@tanstack/react-router';
 
 import { cn } from '@/lib/cn';
 import { RATES_LINK_CLASS } from '@/lib/conversion';
-import { errorMessage } from '@/lib/errorMessage';
-import { useBenchmarks } from '@/lib/marketSeriesQueries';
-import type { Benchmark } from '@/lib/types';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import {
     dismissOnEscape,
@@ -14,39 +11,19 @@ import {
     useReturnFocusOnClose,
 } from '@/components/ui/popoverDismissal';
 
-import { benchmarkLabel } from './returnsModel';
+import {
+    LOADING_BENCHMARKS_TEXT, NO_BENCHMARKS_TEXT, REMOVED_BENCHMARK_TEXT, benchmarkAddersText, useBenchmarkChoices,
+} from './benchmarkModel';
 
 /**
  * The Returns report's Benchmark control (ADR-0114 D1): a popover in the Range
  * picker's shape, listing None and the ledger's benchmarks in their order.
  *
- * The pick is the spec's `benchmark`, so it saves with the report and rides the
- * URL. The list is the ledger's, managed in Settings → Quotes, which an empty list
- * points to. A pick that cannot be drawn is listed disabled with its reason, and
- * stays focusable (aria-disabled) so the reason is heard: a saved pick of a symbol
- * the ledger no longer holds stays the pick, and the list says why it draws
- * nothing. The server says what it knows stands in a benchmark's way (ADR-0114 D1): no
- * history stored yet, or no rate from its currency into the series' at all, so no
- * point of its line could be drawn. A benchmark with only some days missing stays
- * pickable; the chart says which points it has no value for.
+ * The choices, the reason a benchmark cannot be drawn and the words are
+ * benchmarkModel's, which the phone's Benchmark sheet reads too. A pick that cannot
+ * be drawn is listed disabled with its reason, and stays focusable (aria-disabled)
+ * so the reason is heard.
  */
-
-/** Why `b` cannot be drawn against a series in `seriesCurrency`, in words; null when it
- *  can, or when the list has not said. */
-function benchmarkUnavailableText(b: Benchmark, seriesCurrency: string | undefined): string | null {
-    const a = b.availability;
-    if (!a) return null;
-    if (a.unavailableReason === 'yahoo-off') {
-        return 'No history is stored for it yet, and Yahoo Finance is off for you on this ledger, so nothing fetches it. Turn Yahoo on in Settings → Quotes.';
-    }
-    if (a.unavailableReason === 'no-history') {
-        return 'No history is stored for it yet. It is fetched with the next refresh.';
-    }
-    if (seriesCurrency !== undefined && b.currencyCode !== seriesCurrency && a.noRatesInto.includes(seriesCurrency)) {
-        return `Priced in ${b.currencyCode}, and these lines are in ${seriesCurrency}. No ${b.currencyCode} → ${seriesCurrency} rate is stored, so it cannot be converted.`;
-    }
-    return null;
-}
 
 const OPTION = 'flex w-full items-center px-2.5 py-1 text-left text-xs hover:bg-surface-hover';
 const PICKED = 'bg-accent-soft text-accent-soft-text';
@@ -65,7 +42,7 @@ export function BenchmarkPicker({ ledgerId, value, onChange, canEdit, seriesCurr
     const rootRef = useRef<HTMLDivElement>(null);
     const toggleRef = useRef<HTMLButtonElement>(null);
     const ids = useId();
-    const benchmarks = useBenchmarks(ledgerId);
+    const { shown, noneActive, choices, removed, list } = useBenchmarkChoices(ledgerId, value, seriesCurrency);
 
     useEffect(() => {
         if (!open) return;
@@ -77,12 +54,6 @@ export function BenchmarkPicker({ ledgerId, value, onChange, canEdit, seriesCurr
     }, [open]);
     useDismissOnPageEscape(open, () => setOpen(false));
     useReturnFocusOnClose(open, toggleRef);
-
-    const list = benchmarks.data ?? [];
-    const picked = value === undefined ? undefined : list.find((b) => b.symbol === value);
-    const shown = value === undefined ? 'None' : picked ? benchmarkLabel(picked.name, picked.symbol) : value;
-    // Known only once the list has answered: a symbol the list does not hold.
-    const removed = value !== undefined && benchmarks.isSuccess && picked === undefined;
 
     const choose = (symbol: string | undefined) => {
         onChange(symbol);
@@ -121,38 +92,36 @@ export function BenchmarkPicker({ ledgerId, value, onChange, canEdit, seriesCurr
                             <button
                                 type="button"
                                 role="option"
-                                aria-selected={value === undefined}
+                                aria-selected={noneActive}
                                 onClick={() => choose(undefined)}
-                                className={cn(OPTION, value === undefined ? PICKED : 'text-text')}
+                                className={cn(OPTION, noneActive ? PICKED : 'text-text')}
                             >
                                 None
                             </button>
                         </li>
-                        {list.map((b) => {
-                            const active = b.symbol === value;
-                            const why = benchmarkUnavailableText(b, seriesCurrency);
-                            if (why !== null) {
+                        {choices.map((b) => {
+                            if (b.unavailable !== null) {
                                 return (
                                     <li key={b.id}>
                                         <button
                                             type="button"
                                             role="option"
-                                            aria-selected={active}
+                                            aria-selected={b.active}
                                             aria-disabled
                                             aria-describedby={`${ids}-why-${b.id}`}
                                             // Disabled: kept focusable (aria-disabled) so the reason is heard.
                                             onClick={() => undefined}
                                             className={cn(
                                                 'flex w-full cursor-not-allowed flex-col items-start gap-0.5 px-2.5 py-1 text-left text-xs text-text-subtle',
-                                                active && PICKED,
+                                                b.active && PICKED,
                                             )}
                                         >
                                             <span className="flex w-full items-center justify-between gap-2">
-                                                <span className="truncate">{benchmarkLabel(b.name, b.symbol)}</span>
+                                                <span className="truncate">{b.label}</span>
                                                 <span className="shrink-0 font-mono text-[0.625rem]">{b.currencyCode}</span>
                                             </span>
                                             <span id={`${ids}-why-${b.id}`} className="text-[0.6875rem] leading-[1.4] text-text-muted">
-                                                {why}
+                                                {b.unavailable}
                                             </span>
                                         </button>
                                     </li>
@@ -163,12 +132,12 @@ export function BenchmarkPicker({ ledgerId, value, onChange, canEdit, seriesCurr
                                     <button
                                         type="button"
                                         role="option"
-                                        aria-selected={active}
+                                        aria-selected={b.active}
                                         onClick={() => choose(b.symbol)}
-                                        className={cn(OPTION, 'justify-between gap-2', active ? PICKED : 'text-text')}
+                                        className={cn(OPTION, 'justify-between gap-2', b.active ? PICKED : 'text-text')}
                                     >
-                                        <span className="truncate">{benchmarkLabel(b.name, b.symbol)}</span>
-                                        <span className={cn('shrink-0 font-mono text-[0.625rem]', !active && 'text-text-subtle')}>
+                                        <span className="truncate">{b.label}</span>
+                                        <span className={cn('shrink-0 font-mono text-[0.625rem]', !b.active && 'text-text-subtle')}>
                                             {b.currencyCode}
                                         </span>
                                     </button>
@@ -189,22 +158,22 @@ export function BenchmarkPicker({ ledgerId, value, onChange, canEdit, seriesCurr
                                 >
                                     <span className="truncate">{value}</span>
                                     <span id={`${ids}-removed`} className="text-[0.6875rem] leading-[1.4] text-text-muted">
-                                        No longer one of this ledger’s benchmarks, so it draws nothing.
+                                        {REMOVED_BENCHMARK_TEXT}
                                     </span>
                                 </button>
                             </li>
                         ) : null}
                     </ul>
-                    {benchmarks.isPending ? (
-                        <p className="border-t border-border px-2.5 py-2 text-xs text-text-muted">Loading benchmarks…</p>
-                    ) : benchmarks.isError ? (
+                    {list.state === 'loading' ? (
+                        <p className="border-t border-border px-2.5 py-2 text-xs text-text-muted">{LOADING_BENCHMARKS_TEXT}</p>
+                    ) : list.state === 'error' ? (
                         <p role="alert" className="border-t border-border px-2.5 py-2 text-xs text-state-danger">
-                            {errorMessage(benchmarks.error, 'The benchmarks could not be loaded.')}
+                            {list.message}
                         </p>
-                    ) : list.length === 0 ? (
+                    ) : list.state === 'empty' ? (
                         <p className="border-t border-border px-2.5 py-2 text-[0.6875rem] leading-[1.4] text-text-muted">
-                            This ledger has no benchmarks yet.{' '}
-                            {canEdit ? 'Add one in ' : 'An owner or editor adds them in '}
+                            {NO_BENCHMARKS_TEXT}{' '}
+                            {benchmarkAddersText(canEdit)}
                             <Link
                                 to="/ledgers/$ledgerId/settings"
                                 params={{ ledgerId }}

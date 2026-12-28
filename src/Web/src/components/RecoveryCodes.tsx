@@ -1,6 +1,9 @@
 import { useState } from 'react';
 
 import { Button } from '@/components/ui/Button';
+import { Checkbox } from '@/components/ui/Checkbox';
+import { PHONE_FIELD_TEXT, useFieldText } from '@/components/ui/fieldSize';
+import { cn } from '@/lib/cn';
 
 interface RecoveryCodesProps {
     /** Plaintext codes returned by the API. Shown to the user once and never again. */
@@ -11,6 +14,20 @@ interface RecoveryCodesProps {
      * next — typically a navigation.
      */
     onAcknowledge: () => void;
+    /**
+     * The phone's drawing: one column on 44px rows, Copy and Download stacked at 48px, no Print
+     * (it stays on the desktop layout, ADR-0135 D6), the acknowledgement as the large checkbox on a
+     * 44px row, Continue at 48px. Off by default: the desktop's drawing is unchanged.
+     */
+    touch?: boolean;
+    /**
+     * Where Continue is drawn. `inline` (default) is the button under the acknowledgement. `none`
+     * draws no button: the caller docks its own (a once-shown sheet's footer), enables it from
+     * `onAcknowledgedChange`, and runs its own handler. `onAcknowledge` is then never called here.
+     */
+    continueSlot?: 'inline' | 'none';
+    /** Called with the acknowledgement's new value on every toggle (true, then false if it is cleared). */
+    onAcknowledgedChange?: (acknowledged: boolean) => void;
 }
 
 /**
@@ -42,9 +59,18 @@ interface RecoveryCodesProps {
  * doesn't carry the codes — once the parent unmounts this component
  * the codes are gone from memory.
  */
-export function RecoveryCodes({ codes, onAcknowledge }: RecoveryCodesProps) {
+export function RecoveryCodes({
+    codes,
+    onAcknowledge,
+    touch = false,
+    continueSlot = 'inline',
+    onAcknowledgedChange,
+}: RecoveryCodesProps) {
     const [acknowledged, setAcknowledged] = useState(false);
     const [copyState, setCopyState] = useState<'idle' | 'copied' | 'unsupported'>('idle');
+    // The warning is a note under the heading, so it takes the surrounding layout's note size; a touch
+    // drawing outside a sizing layout (the invite page) takes the phone's own.
+    const { note } = useFieldText();
 
     async function handleCopy() {
         // navigator.clipboard.writeText is the standard API; it
@@ -63,6 +89,11 @@ export function RecoveryCodes({ codes, onAcknowledge }: RecoveryCodesProps) {
             // user can still copy manually from the visible list.
             setCopyState('unsupported');
         }
+    }
+
+    function acknowledge(next: boolean) {
+        setAcknowledged(next);
+        onAcknowledgedChange?.(next);
     }
 
     function handleDownload() {
@@ -105,7 +136,7 @@ export function RecoveryCodes({ codes, onAcknowledge }: RecoveryCodesProps) {
             <h2 id="recovery-codes-heading" className="text-lg font-semibold">
                 Save your recovery codes
             </h2>
-            <p className="text-sm text-text-muted" data-print="hide">
+            <p className={cn('text-sm text-text-muted', touch ? PHONE_FIELD_TEXT.note : note)} data-print="hide">
                 These codes let you sign in if you lose access to your passkey.
                 They will <strong>not</strong> be shown again. Save them in a
                 password manager, print them, or write them down — somewhere
@@ -114,25 +145,29 @@ export function RecoveryCodes({ codes, onAcknowledge }: RecoveryCodesProps) {
 
             <ul
                 aria-label="Recovery codes"
-                className="grid grid-cols-1 gap-2 rounded border border-border bg-surface-muted p-4 font-mono text-sm tabular-nums sm:grid-cols-2"
+                className={touch
+                    ? 'divide-y divide-border rounded border border-border bg-surface-muted font-mono text-base tabular-nums'
+                    : 'grid grid-cols-1 gap-2 rounded border border-border bg-surface-muted p-4 font-mono text-sm tabular-nums sm:grid-cols-2'}
             >
                 {codes.map((code) => (
-                    <li key={code} className="select-all text-text">
+                    <li key={code} className={touch ? 'flex min-h-control-44px select-all items-center px-4 text-text' : 'select-all text-text'}>
                         {code}
                     </li>
                 ))}
             </ul>
 
-            <div className="flex flex-wrap items-center gap-3" data-print="hide">
-                <Button type="button" variant="secondary" onClick={handleCopy}>
+            <div className={touch ? 'flex flex-col gap-3' : 'flex flex-wrap items-center gap-3'} data-print="hide">
+                <Button type="button" variant="secondary" size={touch ? 'touch' : undefined} className={touch ? 'w-full' : undefined} onClick={handleCopy}>
                     {copyState === 'copied' ? 'Copied' : 'Copy to clipboard'}
                 </Button>
-                <Button type="button" variant="secondary" onClick={handleDownload}>
+                <Button type="button" variant="secondary" size={touch ? 'touch' : undefined} className={touch ? 'w-full' : undefined} onClick={handleDownload}>
                     Download .txt
                 </Button>
-                <Button type="button" variant="secondary" onClick={handlePrint}>
-                    Print
-                </Button>
+                {touch ? null : (
+                    <Button type="button" variant="secondary" onClick={handlePrint}>
+                        Print
+                    </Button>
+                )}
                 {copyState === 'unsupported' ? (
                     <span role="status" className="text-sm text-text-muted">
                         Clipboard unavailable — copy them manually above.
@@ -140,30 +175,43 @@ export function RecoveryCodes({ codes, onAcknowledge }: RecoveryCodesProps) {
                 ) : null}
             </div>
 
-            <label
-                className="flex items-start gap-2 text-sm text-text"
-                data-print="hide"
-            >
-                <input
-                    type="checkbox"
-                    className="mt-1 size-icon-md rounded border-border accent-accent"
+            {touch ? (
+                <Checkbox
+                    boxSize="lg"
                     checked={acknowledged}
-                    onChange={(event) => setAcknowledged(event.target.checked)}
+                    onChange={(event) => acknowledge(event.target.checked)}
+                    label="I have saved my recovery codes in a safe place."
+                    wrapperClassName="min-h-control-44px gap-3 text-text"
                 />
-                <span>
-                    I have saved my recovery codes in a safe place.
-                </span>
-            </label>
+            ) : (
+                <label
+                    className="flex items-start gap-2 text-sm text-text"
+                    data-print="hide"
+                >
+                    <input
+                        type="checkbox"
+                        className="mt-1 size-icon-md rounded border-border accent-accent"
+                        checked={acknowledged}
+                        onChange={(event) => acknowledge(event.target.checked)}
+                    />
+                    <span>
+                        I have saved my recovery codes in a safe place.
+                    </span>
+                </label>
+            )}
 
-            <Button
-                type="button"
-                disabled={!acknowledged}
-                onClick={onAcknowledge}
-                className="w-full"
-                data-print="hide"
-            >
-                Continue
-            </Button>
+            {continueSlot === 'inline' ? (
+                <Button
+                    type="button"
+                    size={touch ? 'touch' : undefined}
+                    disabled={!acknowledged}
+                    onClick={onAcknowledge}
+                    className="w-full"
+                    data-print="hide"
+                >
+                    Continue
+                </Button>
+            ) : null}
         </section>
     );
 }

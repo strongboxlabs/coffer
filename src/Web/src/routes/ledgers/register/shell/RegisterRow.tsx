@@ -3,7 +3,7 @@ import type { ReconStatus, RegisterRow as RegisterRowUnion } from '@/lib/types';
 
 import { StatusBadge } from '@/components/ui/StatusBadge';
 
-import { registerRowChrome } from './registerRowChrome';
+import { registerRowChrome, registerRowStateClass } from './registerRowChrome';
 import { RegisterRowLead } from './RegisterRowLead';
 import type { RowStatus } from './registerStatus';
 
@@ -329,11 +329,9 @@ export function RegisterRow<R extends RegisterRowUnion>(
     const isParentOrTxn = variant === 'txn' || variant === 'split-parent';
     const stateClassName = isLeg
         ? 'text-text-muted'
-        : row.isHidden && isParentOrTxn
-            ? 'text-text-subtle opacity-60'
-            : scheduled && isParentOrTxn
-                ? 'italic text-text-subtle'
-                : undefined;
+        : isParentOrTxn
+            ? registerRowStateClass({ hidden: row.isHidden, scheduled })
+            : undefined;
     const stateDataAttrs = {
         'data-scheduled': variant === 'txn' && scheduled ? true : undefined,
         'data-needs-review': variant === 'txn' ? needsReview || undefined : undefined,

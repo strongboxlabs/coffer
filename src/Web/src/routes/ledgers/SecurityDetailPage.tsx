@@ -1,45 +1,31 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
 import {
     useQuery,
     useQueryClient,
     useInfiniteQuery,
 } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 
 import {
-    ApiError,
-    addSecurityPrice,
-    deleteSecurityPrice,
     fetchSecurity,
     fetchSecurityPrices,
     fetchSecurityTransactions,
-    fetchSecurityComponents,
-    replaceSecurityComponents,
     fetchVisibleLedgers,
-    patchSecurity,
-    patchSecurityPrice,
 } from '@/lib/api';
 import type {
-    CreateSecurityPriceRequest,
-    PatchSecurityPriceRequest,
-    PatchSecurityRequest,
     SecurityComponent,
     SecurityDetail,
     SecurityPriceRow,
 } from '@/lib/types';
-import type { SecurityVersionAnswer } from '@/lib/types/security';
-import { securityConflictLines } from './securityConflictLines';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { useEntityConflict, type EntityGuarded } from '@/components/conflict/useEntityConflict';
 import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Modal } from '@/components/ui/Modal';
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
-import { SecurityFormFields, useSecurityForm } from './components/SecurityForm';
+import { SecurityFormFields } from './components/SecurityForm';
 import { ViewTab } from '@/components/ui/ViewTab';
 import { useLoadAllPages } from '@/lib/useLoadAllPages';
 import { Panel, PanelBody } from '@/components/ui/Panel';
@@ -48,16 +34,19 @@ import {
     MainPane,
     TopBar,
 } from '@/components/ui/SidebarLayout';
-import { formatLedgerDate as formatDate, todayInputValue } from '@/lib/dates';
+import { formatLedgerDate as formatDate } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import { invalidateHomeReads } from '@/lib/registerInvalidation';
-import {
-    atDisplayPrecision, formatCurrency, formatPrice, formatQuantity, pricePlacesCap, quotientAtPlaces,
-} from '@/lib/money';
-import { NoRate } from './home/Money';
+import { FigureText } from './security/FigureText';
 import { SecurityHoldingsTab } from './security/SecurityHoldingsTab';
 import { SecurityPricesTab } from './security/SecurityPricesTab';
 import { SecurityTransactionsTab } from './security/SecurityTransactionsTab';
+import {
+    EQUITY_SIZES, EQUITY_STYLES, FI_CREDITS, FI_DURATIONS, REGIONS, SLEEVE_CLASSES, TAX_CHARACTERS, VEHICLE_TYPES,
+    newSleeve, sleevesTotal, sleevesTotalIsWhole, sleevesTotalText,
+} from './security/securityClassification';
+import { securityHeroFigures, type SecurityHeroFigures } from './security/securityFigures';
+import { useEditSecurity } from './security/useEditSecurity';
+import { usePriceEditor } from './security/usePriceEditor';
 
 /**
  * `/ledgers/:lid/securities/:sid` — Securities Detail.
@@ -340,22 +329,7 @@ function Hero({
     /** Absent for a viewer, who edits nothing. */
     onEdit?: () => void;
 }) {
-    // The totals are the server's, in the reporting currency; each is null when a rate
-    // it needs is missing, naming it (ADR-0114 D7, D9).
-    const basis = detail.totalCostBasis;
-    const marketValue = detail.marketValue;
-    const unrealized = detail.unrealizedGain;
-    const price = detail.priceCurrencyCode;
-    const cost = detail.costBasisCurrencyCode;
-    // Worked out exactly and rounded once, at the most places a price prints at, so the
-    // figure is the quotient of the decimals and not of two doubles.
-    const costPerShare =
-        detail.totalQuantity !== 0 && basis !== null
-            ? quotientAtPlaces(basis, detail.totalQuantity, pricePlacesCap(cost))
-            : null;
-    const valueCurrency = detail.marketValueCurrencyCode;
-    const gainCurrency = detail.unrealizedGainCurrencyCode;
-    const shownGain = unrealized === null ? null : atDisplayPrecision(unrealized, gainCurrency);
+    const figures: SecurityHeroFigures = securityHeroFigures(detail);
 
     return (
         <Panel>
@@ -363,14 +337,13 @@ function Hero({
                 <div className="flex items-start justify-between gap-4">
                     <div>
                         <h1 className="flex items-baseline gap-2 text-xl font-semibold tracking-tight">
-                            {detail.ticker ? (
-                                <span className="font-mono">{detail.ticker}</span>
+                            {figures.ticker ? (
+                                <span className="font-mono">{figures.ticker}</span>
                             ) : null}
-                            <span>{detail.name}</span>
+                            <span>{figures.name}</span>
                         </h1>
                         <p className="mt-0.5 text-[0.6875rem] font-medium uppercase tracking-wider text-text-subtle">
-                            {detail.assetClass?.replace(/_/g, ' ') ?? 'unclassified'}
-                            {!detail.isActive ? ' · deactivated' : ''}
+                            {figures.classLine}
                         </p>
                     </div>
                     {onEdit ? (
@@ -380,53 +353,15 @@ function Hero({
                     ) : null}
                 </div>
                 <div className="mt-4 grid grid-cols-2 gap-4 md:grid-cols-3">
-                    <Stat
-                        label="Latest price"
-                        value={
-                            detail.latestPrice !== null
-                                ? formatPrice(detail.latestPrice, price)
-                                : '—'
-                        }
-                        sublabel={
-                            detail.latestPriceAsOf
-                                ? `as of ${formatDate(detail.latestPriceAsOf)}`
-                                : undefined
-                        }
-                    />
-                    <Stat
-                        label="Total quantity"
-                        value={
-                            detail.totalQuantity !== 0
-                                ? formatQuantity(detail.totalQuantity)
-                                : '0'
-                        }
-                    />
-                    <Stat
-                        label="Cost basis"
-                        value={basis === null ? <NoRate missing={detail.costBasisRateUnavailable} /> : formatCurrency(basis, cost)}
-                        sublabel={
-                            costPerShare !== null
-                                ? `avg ${formatPrice(costPerShare, cost)}/sh`
-                                : undefined
-                        }
-                    />
-                    <Stat
-                        label="Market value"
-                        value={
-                            marketValue !== null ? formatCurrency(marketValue, valueCurrency)
-                                : detail.marketValueRateUnavailable.length > 0 ? <NoRate missing={detail.marketValueRateUnavailable} />
-                                : '—'
-                        }
-                    />
-                    <Stat
-                        label="Unrealized"
-                        value={
-                            shownGain !== null ? formatCurrency(shownGain, gainCurrency)
-                                : detail.unrealizedGainRateUnavailable.length > 0 ? <NoRate missing={detail.unrealizedGainRateUnavailable} />
-                                : '—'
-                        }
-                        tone={shownGain !== null && shownGain < 0 ? 'negative' : undefined}
-                    />
+                    {figures.stats.map((stat) => (
+                        <Stat
+                            key={stat.label}
+                            label={stat.label}
+                            value={<FigureText figure={stat.figure} />}
+                            sublabel={stat.sublabel}
+                            tone={stat.tone === 'danger' ? 'negative' : undefined}
+                        />
+                    ))}
                 </div>
             </PanelBody>
         </Panel>
@@ -469,9 +404,6 @@ function Stat({
 let sleeveKeys = 0;
 const newSleeveKey = () => ++sleeveKeys;
 
-const LT_CLASSES = ['equity', 'fixed_income', 'cash', 'real_assets', 'alternative'];
-const LT_REGIONS = ['us', 'developed_ex_us', 'emerging', 'global', 'na'];
-
 /**
  * Controlled multi-asset look-through sleeve editor (ADR-0067): edit the
  * asset-class × optional-region weights the allocation tool decomposes a
@@ -486,7 +418,7 @@ function SleeveEditor({
     rows: SecurityComponent[];
     setRows: (next: SecurityComponent[]) => void;
 }) {
-    const total = rows.reduce((s, r) => s + (Number.isFinite(r.weight) ? r.weight : 0), 0);
+    const total = sleevesTotal(rows);
     const sel = 'rounded border border-border bg-surface px-2 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
     const update = (i: number, patch: Partial<SecurityComponent>) =>
         setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
@@ -506,7 +438,7 @@ function SleeveEditor({
     };
     const add = () => {
         setKeys([...keys, newSleeveKey()]);
-        setRows([...rows, { assetClass: 'equity', region: null, weight: 0 }]);
+        setRows([...rows, newSleeve()]);
     };
 
     return (
@@ -516,8 +448,8 @@ function SleeveEditor({
                     Look-through sleeves
                 </span>
                 {/* The warning is the state; a total of 100% is default text, never green (ADR-0023 §H). */}
-                <span className={'font-mono text-xs tabular-nums ' + (Math.abs(total - 100) < 0.05 ? 'text-text' : 'text-state-warning')}>
-                    {total.toFixed(1)}%
+                <span className={'font-mono text-xs tabular-nums ' + (sleevesTotalIsWhole(total) ? 'text-text' : 'text-state-warning')}>
+                    {sleevesTotalText(total)}
                 </span>
             </div>
             <p className="text-xs text-text-subtle">
@@ -526,11 +458,11 @@ function SleeveEditor({
             {rows.map((r, i) => (
                 <div key={keys[i]} className="flex items-center gap-2">
                     <select className={sel} value={r.assetClass} onChange={(e) => update(i, { assetClass: e.target.value })}>
-                        {LT_CLASSES.map((c) => <option key={c} value={c}>{c.replace(/_/g, ' ')}</option>)}
+                        {SLEEVE_CLASSES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                     </select>
                     <select className={sel} value={r.region ?? ''} onChange={(e) => update(i, { region: e.target.value || null })}>
                         <option value="">(any region)</option>
-                        {LT_REGIONS.map((c) => <option key={c} value={c}>{c.replace(/_/g, ' ')}</option>)}
+                        {REGIONS.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                     </select>
                     <input type="number" min="0" step="0.1" className={sel + ' w-fixed-80px text-right'} value={r.weight}
                         onChange={(e) => update(i, { weight: Number(e.target.value) })} />
@@ -549,9 +481,6 @@ function SleeveEditor({
     );
 }
 
-/** What the editor's Save came to: sent, or the reader chose the security as it is now. */
-type SaveOutcome = { discarded: false } | { discarded: true; current: SecurityDetail | null };
-
 function EditSecurityDialog({
     ledgerId,
     securityId,
@@ -566,128 +495,20 @@ function EditSecurityDialog({
     /** Use current was chosen: seat the page and this editor from `current` (null: it is gone). */
     onDiscarded: (current: SecurityDetail | null) => void;
 }) {
-    const queryClient = useQueryClient();
     const navigate = useNavigate();
-
-    const form = useSecurityForm(initial);
-    const [isActive, setIsActive] = useState(initial.isActive);
-    // Rich classification (ADR-0067).
-    const [vehicleType, setVehicleType] = useState(initial.vehicleType ?? '');
-    const [region, setRegion] = useState(initial.region ?? '');
-    const [equitySize, setEquitySize] = useState(initial.equitySize ?? '');
-    const [equityStyle, setEquityStyle] = useState(initial.equityStyle ?? '');
-    const [fiDuration, setFiDuration] = useState(initial.fiDuration ?? '');
-    const [fiCredit, setFiCredit] = useState(initial.fiCredit ?? '');
-    const [taxCharacter, setTaxCharacter] = useState(initial.taxCharacter ?? '');
-    // Look-through sleeves (ADR-0067) — loaded + persisted only for multi_asset.
-    const [sleeves, setSleeves] = useState<SecurityComponent[]>([]);
-    const componentsQuery = useQuery({
-        queryKey: ['security-components', ledgerId, securityId],
-        queryFn: () => fetchSecurityComponents(ledgerId, securityId),
-        enabled: initial.assetClass === 'multi_asset',
-    });
-    // Seeded once, when the sleeves first load: a refetch while the editor is open (window
-    // focus, another save) must not replace sleeves the person has been editing.
-    const sleevesSeeded = useRef(false);
-    useEffect(() => {
-        if (!componentsQuery.data || sleevesSeeded.current) return;
-        sleevesSeeded.current = true;
-        setSleeves(componentsQuery.data.map((r) => ({ ...r })));
-    }, [componentsQuery.data]);
-
-    // The version the editor's form was read at, and then each request's answer (FU-100):
-    // the PATCH and the component replace are sequenced, the second sends what the first
-    // answered. Read inside the mutation, so a re-seat (Use current) is picked up.
-    const conflict = useEntityConflict();
-    const versionRef = useRef(initial.version);
-    // The save is two requests. Once the first has committed, what it changed is saved
-    // whatever the second comes to, and the page behind the editor must show it.
-    const patchCommitted = useRef(false);
-    const refreshAfterCommit = () => {
-        queryClient.invalidateQueries({ queryKey: ['security', ledgerId, securityId] });
-        queryClient.invalidateQueries({ queryKey: ['securities', ledgerId] });
-        queryClient.invalidateQueries({ queryKey: ['security-components', ledgerId, securityId] });
-        // An edited security can value its holdings differently, and the
-        // sidebar's figures include their market value (FU-052), and so do
-        // the home screen's.
-        queryClient.invalidateQueries({ queryKey: ['accounts', ledgerId] });
-        invalidateHomeReads(queryClient, ledgerId);
-    };
-    const patchMutation = useMutation({
-        mutationFn: async (body: Omit<PatchSecurityRequest, 'version'>): Promise<SaveOutcome> => {
-            patchCommitted.current = false;
-            const patched = await conflict.guard<SecurityVersionAnswer, SecurityDetail>({
-                noun: 'security',
-                action: 'save',
-                version: versionRef.current,
-                send: (v) => patchSecurity(ledgerId, securityId, { ...body, version: v }),
-                lines: (current) => securityConflictLines(body, current),
-            });
-            if (patched.discarded) return { discarded: true, current: patched.current };
-            versionRef.current = patched.value.version;
-            patchCommitted.current = true;
-            // At once, not when the whole save ends: the second request may wait on the
-            // reader's answer to a conflict, and the page behind the editor already differs.
-            refreshAfterCommit();
-            // Persist sleeves when this is — or was — a multi-asset security:
-            // replace with the edited set when multi_asset, clear when switched away.
-            const components = form.assetClass === 'multi_asset'
-                ? sleeves
-                : initial.assetClass === 'multi_asset' ? [] : null;
-            if (components !== null) {
-                const replaced = await conflict.guard<SecurityVersionAnswer, SecurityDetail>({
-                    noun: 'security',
-                    action: 'save',
-                    version: versionRef.current,
-                    send: (v) => replaceSecurityComponents(ledgerId, securityId, components, v),
-                    // Keep mine sends only the sleeves again; the fields were saved by the
-                    // first request and are not part of this one.
-                    note: 'Your changes to the security\u2019s fields are saved. Only the sleeves are not: '
-                        + 'Keep mine saves them now, Use current drops them.',
-                });
-                if (replaced.discarded) return { discarded: true, current: replaced.current };
-                versionRef.current = replaced.value.version;
-            }
-            return { discarded: false };
-        },
-        onSuccess: (result) => {
-            if (patchCommitted.current) refreshAfterCommit();
-            if (result.discarded) {
-                // Use current: the editor shows the security as it is now, nothing more is sent.
-                onDiscarded(result.current);
-                return;
-            }
-            onClose();
-        },
-
-    });
-
-    const errorCode = patchMutation.error instanceof ApiError
-        ? patchMutation.error.code
-        : undefined;
+    const editor = useEditSecurity({ ledgerId, securityId, initial, onClose, onDiscarded });
+    const { form } = editor;
 
     function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
-        patchMutation.mutate({
-            ...form.buildPatchShared(),
-            isActive,
-            // Classification (ADR-0067): '' clears each. Style axes are sent only
-            // for their asset class so the other pair is cleared when switching.
-            vehicleType,
-            region,
-            equitySize: form.assetClass === 'equity' ? equitySize : '',
-            equityStyle: form.assetClass === 'equity' ? equityStyle : '',
-            fiDuration: form.assetClass === 'fixed_income' ? fiDuration : '',
-            fiCredit: form.assetClass === 'fixed_income' ? fiCredit : '',
-            taxCharacter,
-        });
+        editor.submit();
     }
 
     const clsSelect = 'w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
 
     return (
         <>
-        {conflict.dialog}
+        {editor.conflictDialog}
         <Modal open onClose={onClose} titleId="edit-security-title" className="max-w-md">
             <form onSubmit={handleSubmit}>
                 <header className="border-b border-border px-4 py-3">
@@ -698,39 +519,37 @@ function EditSecurityDialog({
                 <div className="space-y-3 p-4">
                     <SecurityFormFields
                         form={form}
-                        errorCode={errorCode}
+                        errorCode={editor.errorCode}
                         extras={
                             <>
                                 <label className="flex flex-col gap-1">
                                     <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Vehicle</span>
-                                    <select value={vehicleType} onChange={(e) => setVehicleType(e.target.value)} className={clsSelect}>
+                                    <select value={editor.vehicleType} onChange={(e) => editor.setVehicleType(e.target.value)} className={clsSelect}>
                                         <option value="">— None —</option>
-                                        {['mutual_fund', 'etf', 'stock', 'money_market', 'cit', 'separate_account', 'plan_529', 'option', 'cd', 'bond', 'other']
-                                            .map((v) => <option key={v} value={v}>{v.replace(/_/g, ' ')}</option>)}
+                                        {VEHICLE_TYPES.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
                                     </select>
                                 </label>
                                 <label className="flex flex-col gap-1">
                                     <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Region</span>
-                                    <select value={region} onChange={(e) => setRegion(e.target.value)} className={clsSelect}>
+                                    <select value={editor.region} onChange={(e) => editor.setRegion(e.target.value)} className={clsSelect}>
                                         <option value="">— None —</option>
-                                        {['us', 'developed_ex_us', 'emerging', 'global', 'na']
-                                            .map((v) => <option key={v} value={v}>{v.replace(/_/g, ' ')}</option>)}
+                                        {REGIONS.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
                                     </select>
                                 </label>
                                 {form.assetClass === 'equity' ? (
                                     <div className="flex gap-2">
                                         <label className="flex flex-1 flex-col gap-1">
                                             <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Size</span>
-                                            <select value={equitySize} onChange={(e) => setEquitySize(e.target.value)} className={clsSelect}>
+                                            <select value={editor.equitySize} onChange={(e) => editor.setEquitySize(e.target.value)} className={clsSelect}>
                                                 <option value="">—</option>
-                                                {['large', 'mid', 'small'].map((v) => <option key={v} value={v}>{v}</option>)}
+                                                {EQUITY_SIZES.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
                                             </select>
                                         </label>
                                         <label className="flex flex-1 flex-col gap-1">
                                             <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Style</span>
-                                            <select value={equityStyle} onChange={(e) => setEquityStyle(e.target.value)} className={clsSelect}>
+                                            <select value={editor.equityStyle} onChange={(e) => editor.setEquityStyle(e.target.value)} className={clsSelect}>
                                                 <option value="">—</option>
-                                                {['value', 'blend', 'growth'].map((v) => <option key={v} value={v}>{v}</option>)}
+                                                {EQUITY_STYLES.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
                                             </select>
                                         </label>
                                     </div>
@@ -739,43 +558,51 @@ function EditSecurityDialog({
                                     <div className="flex gap-2">
                                         <label className="flex flex-1 flex-col gap-1">
                                             <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Duration</span>
-                                            <select value={fiDuration} onChange={(e) => setFiDuration(e.target.value)} className={clsSelect}>
+                                            <select value={editor.fiDuration} onChange={(e) => editor.setFiDuration(e.target.value)} className={clsSelect}>
                                                 <option value="">—</option>
-                                                {['short', 'intermediate', 'long'].map((v) => <option key={v} value={v}>{v}</option>)}
+                                                {FI_DURATIONS.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
                                             </select>
                                         </label>
                                         <label className="flex flex-1 flex-col gap-1">
                                             <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Credit</span>
-                                            <select value={fiCredit} onChange={(e) => setFiCredit(e.target.value)} className={clsSelect}>
+                                            <select value={editor.fiCredit} onChange={(e) => editor.setFiCredit(e.target.value)} className={clsSelect}>
                                                 <option value="">—</option>
-                                                {['government', 'investment_grade', 'high_yield'].map((v) => <option key={v} value={v}>{v.replace(/_/g, ' ')}</option>)}
+                                                {FI_CREDITS.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
                                             </select>
                                         </label>
                                     </div>
                                 ) : null}
                                 <label className="flex flex-col gap-1">
                                     <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Tax character</span>
-                                    <select value={taxCharacter} onChange={(e) => setTaxCharacter(e.target.value)} className={clsSelect}>
+                                    <select value={editor.taxCharacter} onChange={(e) => editor.setTaxCharacter(e.target.value)} className={clsSelect}>
                                         <option value="">— None —</option>
-                                        <option value="taxable">taxable</option>
-                                        <option value="tax_managed">tax-managed</option>
-                                        <option value="tax_exempt">tax-exempt</option>
+                                        {TAX_CHARACTERS.map((v) => <option key={v.value} value={v.value}>{v.label}</option>)}
                                     </select>
                                 </label>
                                 {form.assetClass === 'multi_asset' ? (
-                                    <SleeveEditor rows={sleeves} setRows={setSleeves} />
+                                    <SleeveEditor rows={editor.sleeves} setRows={editor.setSleeves} />
                                 ) : null}
                                 <label className="flex items-center gap-2 text-sm">
                                     <input
                                         type="checkbox"
-                                        checked={isActive}
-                                        onChange={(e) => setIsActive(e.target.checked)}
+                                        checked={editor.isActive}
+                                        onChange={(e) => editor.setIsActive(e.target.checked)}
                                     />
                                     <span>Active</span>
                                 </label>
                             </>
                         }
                     />
+                    {editor.sleevesReadError !== null ? (
+                        <p role="alert" className="text-xs text-state-danger">
+                            {editor.sleevesReadError}
+                        </p>
+                    ) : null}
+                    {editor.saveError !== null ? (
+                        <p role="alert" className="text-xs text-state-danger">
+                            {editor.saveError}
+                        </p>
+                    ) : null}
                 </div>
                 <footer className="flex items-center justify-between gap-2 border-t border-border bg-surface-muted/30 px-4 py-2">
                     <Button
@@ -798,7 +625,7 @@ function EditSecurityDialog({
                             variant="secondary"
                             size="sm"
                             onClick={onClose}
-                            pending={patchMutation.isPending}
+                            pending={editor.isPending}
                         >
                             Cancel
                         </Button>
@@ -806,8 +633,8 @@ function EditSecurityDialog({
                             type="submit"
                             variant="primary"
                             size="sm"
-                            disabled={!form.isValid}
-                            pending={patchMutation.isPending}
+                            disabled={editor.saveDisabled}
+                            pending={editor.isPending}
                             pendingLabel="Saving…"
                         >
                             Save
@@ -846,182 +673,12 @@ function PriceDialog({
     defaultCurrencyCode: string | null | undefined;
     onClose: () => void;
 }) {
-    const queryClient = useQueryClient();
-    const initial = mode.kind === 'edit' ? mode.row : null;
-
-    const [priceDate, setPriceDate] = useState(() =>
-        initial !== null
-            ? initial.asOf.slice(0, 10)
-            // The reader's own day: the UTC one is tomorrow in an evening west of UTC.
-            : todayInputValue(),
-    );
-    const [priceStr, setPriceStr] = useState(() =>
-        initial !== null ? String(initial.price) : '',
-    );
-    const [highStr, setHighStr] = useState(() =>
-        initial?.high !== null && initial?.high !== undefined
-            ? String(initial.high)
-            : '',
-    );
-    const [lowStr, setLowStr] = useState(() =>
-        initial?.low !== null && initial?.low !== undefined
-            ? String(initial.low)
-            : '',
-    );
-    const [volumeStr, setVolumeStr] = useState(() =>
-        initial?.volume !== null && initial?.volume !== undefined
-            ? String(initial.volume)
-            : '',
-    );
-    const currencyId = useId();
-    const currencyHintId = useId();
-    const priceId = useId();
-    const highId = useId();
-    const lowId = useId();
-    // What the reader typed, or null while they have typed nothing: until then the field
-    // shows the prefill, which can arrive after the dialog opens (the prices page may
-    // still be loading when + Add price is pressed).
-    const [typedCurrency, setCurrencyStr] = useState<string | null>(() =>
-        initial !== null ? initial.currencyCode : null,
-    );
-    const currencyStr = typedCurrency ?? defaultCurrencyCode ?? '';
-
-    const invalidate = () => {
-        queryClient.invalidateQueries({
-            queryKey: ['security', ledgerId, securityId],
-        });
-        queryClient.invalidateQueries({
-            queryKey: ['security-prices', ledgerId, securityId],
-        });
-        queryClient.invalidateQueries({
-            queryKey: ['securities', ledgerId],
-        });
-        // A price moves the market value of every account holding the
-        // security, which the sidebar's figures include (FU-052), and the
-        // home screen's balances (ADR-0079).
-        queryClient.invalidateQueries({
-            queryKey: ['accounts', ledgerId],
-        });
-        invalidateHomeReads(queryClient, ledgerId);
-    };
-
-    // A price write checks and bumps the SECURITY's version (FU-100, ADR-0126). The version
-    // is the one the dialog opened on, with the price it shows: a refetch of the page's
-    // security while the dialog is open (another price written meanwhile) is not adopted,
-    // so the write conflicts instead of overwriting it.
-    const conflict = useEntityConflict();
-    const [openedVersion] = useState(
-        () => queryClient.getQueryData<SecurityDetail>(['security', ledgerId, securityId])?.version,
-    );
-    const securityVersion = (): number => {
-        if (openedVersion === undefined) throw new Error('The security has not loaded yet.');
-        return openedVersion;
-    };
-    // Use current: the page shows the security as it is now and nothing more is sent.
-    const settle = (result: EntityGuarded<unknown, SecurityDetail>) => {
-        if (result.discarded) {
-            if (result.current !== null)
-                queryClient.setQueryData(['security', ledgerId, securityId], result.current);
-        }
-        invalidate();
-        onClose();
-    };
-
-    const addMutation = useMutation({
-        mutationFn: (body: Omit<CreateSecurityPriceRequest, 'version'>) =>
-            conflict.guard<{ priceId: string }, SecurityDetail>({
-                noun: 'security',
-                action: 'save',
-                version: securityVersion(),
-                send: (v) => addSecurityPrice(ledgerId, securityId, { ...body, version: v }),
-            }),
-        onSuccess: settle,
-    });
-    const patchMutation = useMutation({
-        mutationFn: (body: Omit<PatchSecurityPriceRequest, 'version'>) =>
-            conflict.guard<void, SecurityDetail>({
-                noun: 'security',
-                action: 'save',
-                version: securityVersion(),
-                send: (v) => patchSecurityPrice(ledgerId, securityId, initial!.id, { ...body, version: v }),
-            }),
-        onSuccess: settle,
-    });
-    const deleteMutation = useMutation({
-        mutationFn: () =>
-            conflict.guard<void, SecurityDetail>({
-                noun: 'security',
-                action: 'delete',
-                version: securityVersion(),
-                send: (v) => deleteSecurityPrice(ledgerId, securityId, initial!.id, v),
-            }),
-        onSuccess: settle,
-    });
-
-    const [confirmDelete, setConfirmDelete] = useState(false);
-
-    const busy =
-        addMutation.isPending || patchMutation.isPending || deleteMutation.isPending;
-    const errorCode = (() => {
-        const e =
-            addMutation.error ??
-            patchMutation.error ??
-            deleteMutation.error;
-        return e instanceof ApiError ? e.code : undefined;
-    })();
-    const errorMessage = errorMessageForCode(errorCode);
-
-    const priceNum = Number(priceStr);
-    const currency = currencyStr.trim().toUpperCase();
-    // The symbol Price, High and Low show: the Currency field's, live as it is typed.
-    // While the code is partial or not three characters, which the server refuses, the
-    // formatter cannot take it and the fields show none (lib/money currencyAffix;
-    // ADR-0114 D5, D14). A price is not money, so nothing here is rounded (ADR-0114 D15).
-    const priceCurrency = currency.length > 0 ? currency : null;
-    const saveDisabled =
-        priceStr.trim().length === 0 ||
-        Number.isNaN(priceNum) ||
-        priceNum <= 0 ||
-        priceDate.length === 0 ||
-        currency.length === 0;
+    const editor = usePriceEditor({ ledgerId, securityId, mode, defaultCurrencyCode, onClose });
+    const { initial, ids } = editor;
 
     function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
-        if (busy || saveDisabled) return;
-        const high = highStr.trim().length === 0 ? null : Number(highStr);
-        const low = lowStr.trim().length === 0 ? null : Number(lowStr);
-        const volume = volumeStr.trim().length === 0 ? null : Number(volumeStr);
-
-        // price_date is a calendar DATE (ADR-0070); send the bare YYYY-MM-DD the
-        // date input already holds — the API binds it straight to a DateOnly.
-        if (mode.kind === 'add') {
-            addMutation.mutate({
-                price: priceNum,
-                priceDate,
-                currencyCode: currency,
-                high: high === null || Number.isNaN(high) ? null : high,
-                low: low === null || Number.isNaN(low) ? null : low,
-                volume: volume === null || Number.isNaN(volume) ? null : volume,
-            });
-        } else {
-            patchMutation.mutate({
-                price: priceNum,
-                priceDate,
-                // Sent only when changed: a PATCH leaves an absent field as it is.
-                ...(currency !== initial?.currencyCode ? { currencyCode: currency } : {}),
-                high: high === null || Number.isNaN(high) ? null : high,
-                low: low === null || Number.isNaN(low) ? null : low,
-                volume: volume === null || Number.isNaN(volume) ? null : volume,
-            });
-        }
-    }
-
-    function handleDelete() {
-        if (mode.kind !== 'edit') return;
-        // Confirm-before-fire: the price is a single historical data point
-        // and the delete is reversible only via re-entry, so a deliberate
-        // confirmation is the right gate.
-        setConfirmDelete(true);
+        editor.submit();
     }
 
     return (
@@ -1046,8 +703,8 @@ function PriceDialog({
                         <span className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Date *</span>
                         <input
                             type="date"
-                            value={priceDate}
-                            onChange={(e) => setPriceDate(e.target.value)}
+                            value={editor.priceDate}
+                            onChange={(e) => editor.setPriceDate(e.target.value)}
                             required
                             className="w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         />
@@ -1056,60 +713,58 @@ function PriceDialog({
                         wrapping it: the symbol inside the field is not part of its
                         label. */}
                     <div className="flex flex-col gap-1">
-                        <label htmlFor={priceId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Price *</label>
+                        <label htmlFor={ids.priceId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Price *</label>
                         <MoneyInput
-                            id={priceId}
+                            id={ids.priceId}
                             price
-                            currency={priceCurrency}
-                            value={priceStr}
-                            onValueChange={setPriceStr}
+                            currency={editor.priceCurrency}
+                            value={editor.priceStr}
+                            onValueChange={editor.setPriceStr}
                             required
                             autoFocus={mode.kind === 'add'}
                             className="w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         />
                     </div>
                     <div className="flex flex-col gap-1">
-                        <label htmlFor={currencyId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Currency *</label>
+                        <label htmlFor={ids.currencyId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Currency *</label>
                         <input
-                            id={currencyId}
-                            aria-describedby={currencyHintId}
+                            id={ids.currencyId}
+                            aria-describedby={ids.currencyHintId}
                             type="text"
-                            value={currencyStr}
-                            onChange={(e) => setCurrencyStr(e.target.value)}
+                            value={editor.currencyStr}
+                            onChange={(e) => editor.setCurrencyStr(e.target.value)}
                             required
                             maxLength={3}
                             autoComplete="off"
                             spellCheck={false}
                             placeholder="e.g. USD"
-                            aria-invalid={errorCode === 'security-price-currency-invalid' || errorCode === 'security-price-currency-required' ? true : undefined}
+                            aria-invalid={editor.errorCode === 'security-price-currency-invalid' || editor.errorCode === 'security-price-currency-required' ? true : undefined}
                             className="w-full rounded border border-border bg-surface px-3 py-1.5 font-mono text-sm uppercase focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-invalid:border-state-danger"
                         />
-                        <span id={currencyHintId} className="text-xs text-text-subtle">
-                            {initial === null && defaultCurrencyCode === null
-                                ? 'Nothing settles this security\'s currency yet: it has no price, and the accounts holding it do not share one. Name the currency the price is quoted in.'
-                                : 'The currency the price is quoted in, as a 3-letter code.'}
+                        <span id={ids.currencyHintId} className="text-xs text-text-subtle">
+                            {editor.currencyHint}
                         </span>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                         <div className="flex flex-col gap-1">
-                            <label htmlFor={highId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">High</label>
+                            <label htmlFor={ids.highId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">High</label>
                             <MoneyInput
-                                id={highId}
+                                id={ids.highId}
                                 price
-                                currency={priceCurrency}
-                                value={highStr}
-                                onValueChange={setHighStr}
+                                currency={editor.priceCurrency}
+                                value={editor.highStr}
+                                onValueChange={editor.setHighStr}
                                 className="w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                             />
                         </div>
                         <div className="flex flex-col gap-1">
-                            <label htmlFor={lowId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Low</label>
+                            <label htmlFor={ids.lowId} className="text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider text-text-muted">Low</label>
                             <MoneyInput
-                                id={lowId}
+                                id={ids.lowId}
                                 price
-                                currency={priceCurrency}
-                                value={lowStr}
-                                onValueChange={setLowStr}
+                                currency={editor.priceCurrency}
+                                value={editor.lowStr}
+                                onValueChange={editor.setLowStr}
                                 className="w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                             />
                         </div>
@@ -1119,14 +774,14 @@ function PriceDialog({
                         <input
                             type="number"
                             step="1"
-                            value={volumeStr}
-                            onChange={(e) => setVolumeStr(e.target.value)}
+                            value={editor.volumeStr}
+                            onChange={(e) => editor.setVolumeStr(e.target.value)}
                             className="w-full rounded border border-border bg-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                         />
                     </label>
-                    {errorMessage !== null ? (
+                    {editor.errorMessage !== null ? (
                         <p role="alert" className="text-xs text-state-danger">
-                            {errorMessage}
+                            {editor.errorMessage}
                         </p>
                     ) : null}
                 </div>
@@ -1136,10 +791,10 @@ function PriceDialog({
                             type="button"
                             variant="danger"
                             size="sm"
-                            onClick={handleDelete}
-                            pending={busy}
+                            onClick={editor.requestDelete}
+                            pending={editor.busy}
                         >
-                            <PendingLabel pending={deleteMutation.isPending} label="Delete price" pendingLabel="Deleting…" />
+                            <PendingLabel pending={editor.isDeleting} label="Delete price" pendingLabel="Deleting…" />
                         </Button>
                     ) : (
                         <span />
@@ -1150,7 +805,7 @@ function PriceDialog({
                             variant="secondary"
                             size="sm"
                             onClick={onClose}
-                            pending={busy}
+                            pending={editor.busy}
                         >
                             Cancel
                         </Button>
@@ -1158,8 +813,8 @@ function PriceDialog({
                             type="submit"
                             variant="primary"
                             size="sm"
-                            disabled={saveDisabled}
-                            pending={busy}
+                            disabled={editor.saveDisabled}
+                            pending={editor.busy}
                             pendingLabel="Saving…"
                         >
                             Save
@@ -1171,45 +826,17 @@ function PriceDialog({
 
             {mode.kind === 'edit' ? (
                 <ConfirmDialog
-                    open={confirmDelete}
+                    open={editor.confirmDelete}
                     variant="danger"
                     title="Delete price?"
                     body={`Delete the price recorded on ${formatDate(initial!.asOf)}?`}
                     confirmLabel="Delete"
-                    isConfirming={deleteMutation.isPending}
-                    onConfirm={() =>
-                        deleteMutation.mutate(undefined, {
-                            onSettled: () => setConfirmDelete(false),
-                        })
-                    }
-                    onCancel={() => setConfirmDelete(false)}
+                    isConfirming={editor.isDeleting}
+                    onConfirm={editor.confirmDeleteNow}
+                    onCancel={editor.cancelDelete}
                 />
             ) : null}
-            {conflict.dialog}
+            {editor.conflictDialog}
         </>
     );
-}
-
-function errorMessageForCode(code: string | undefined): string | null {
-    switch (code) {
-        case 'security-price-required':
-            return 'Price must be a positive number.';
-        case 'security-price-date-required':
-            return 'Date is required.';
-        case 'security-price-date-conflict':
-            return 'A price for this date already exists. Edit that row instead, or pick a different date.';
-        case 'security-price-high-low-invalid':
-            return 'High must be greater than or equal to Low.';
-        case 'security-price-not-in-security':
-            return 'This price no longer exists. Close the dialog and refresh.';
-        case 'security-price-currency-required':
-            return 'Name the currency this price is quoted in: the security has no price yet, and the accounts holding it do not share a currency to take.';
-        case 'security-price-currency-invalid':
-            return 'The currency must be a 3-letter code, such as USD or EUR.';
-        case undefined:
-        case null:
-            return null;
-        default:
-            return 'Could not save the price.';
-    }
 }

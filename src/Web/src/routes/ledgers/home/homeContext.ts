@@ -11,6 +11,13 @@ export interface HomeContextValue {
     /** Owner or editor: may post, review, sync. Viewers get no write affordance. */
     canEdit: boolean;
     isOwner: boolean;
+    /**
+     * The phone's Overview draws this widget: it picks its compact forms (the Cash flow
+     * table's below-`@xs` column set, Cash ahead's compact rows) whatever the panel's
+     * width, because the phone's panels always draw the narrow forms (ADR-0134 H6). Absent or
+     * false on the desktop page, which sizes them by the panel's own container.
+     */
+    phone?: boolean;
     /** The layout is being edited: links and act-in-place controls are inert. */
     editing: boolean;
     /** Done's save of the edited layout is in flight: what would change the draft

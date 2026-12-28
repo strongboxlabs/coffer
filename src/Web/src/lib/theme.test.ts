@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     ACCENT_IDS,
@@ -24,6 +24,7 @@ import {
     setTheme,
     THEME_IDS,
     THEME_STORAGE_KEY,
+    themeColor,
     THEMES,
 } from './theme';
 
@@ -246,6 +247,116 @@ describe('the density axis', () => {
             expect(d.label.length).toBeGreaterThan(0);
             expect(d.hint.length).toBeGreaterThan(0);
         }
+    });
+});
+
+describe('the browser chrome colour (meta theme-color)', () => {
+    // An installed app has no address bar: the status bar above it takes the page's
+    // theme-color, and a fixed colour would sit on a dark theme as a bright strip. So
+    // the meta carries the app's own --color-surface for the current theme x accent.
+    // theme-init.js (before paint) and theme.ts (on change) each hold a copy of the
+    // table, because the CSS is not readable before it loads; these tests hold both to
+    // the CSS the app really ships.
+    const STYLES = join(import.meta.dirname, '..', 'styles');
+    const INDEX_CSS = readFileSync(join(import.meta.dirname, '..', 'index.css'), 'utf8');
+    const GENERATED_CSS = readFileSync(join(STYLES, 'themes.generated.css'), 'utf8');
+
+    /** The --color-surface a theme x accent block declares: teal's are the [data-theme]
+     *  blocks of index.css, the other accents' are the pair blocks of the generated CSS. */
+    function cssSurface(theme: string, accent: string): string {
+        const selector = accent === 'teal'
+            ? `\\[data-theme="${theme}"\\]`
+            : `\\[data-theme="${theme}"\\]\\[data-accent="${accent}"\\]`;
+        const source = accent === 'teal' ? INDEX_CSS : GENERATED_CSS;
+        const block = new RegExp(`^${selector}\\s*\\{([^}]*)\\}`, 'm').exec(source);
+        expect(block, `${theme} x ${accent} block`).not.toBeNull();
+        const surface = /--color-surface:\s*(#[0-9a-fA-F]{6})\s*;/.exec(block![1]!);
+        expect(surface, `${theme} x ${accent} --color-surface`).not.toBeNull();
+        return surface![1]!.toLowerCase();
+    }
+
+    function metaContent(): string | null {
+        return document.head.querySelector('meta[name="theme-color"]')?.getAttribute('content') ?? null;
+    }
+
+    /** Runs the real public/theme-init.js, as the browser does, against the document. */
+    function runPrePaintScript(): void {
+        (0, eval)(readFileSync(THEME_INIT, 'utf8'));
+    }
+
+    beforeEach(() => {
+        document.head.insertAdjacentHTML('beforeend', '<meta name="theme-color" content="#ffffff">');
+    });
+
+    afterEach(() => {
+        document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
+    });
+
+    it('has a colour for every theme x accent, equal to that pair\'s --color-surface', () => {
+        for (const theme of THEME_IDS) {
+            for (const accent of ACCENT_IDS) {
+                expect(themeColor(theme, accent), `${theme} x ${accent}`).toBe(cssSurface(theme, accent));
+            }
+        }
+    });
+
+    it('is set before paint by theme-init.js, to the same colour, for every pair', () => {
+        for (const theme of THEME_IDS) {
+            for (const accent of ACCENT_IDS) {
+                localStorage.setItem(THEME_STORAGE_KEY, theme);
+                localStorage.setItem(ACCENT_STORAGE_KEY, accent);
+                document.head.querySelector('meta[name="theme-color"]')!.setAttribute('content', '#123456');
+                runPrePaintScript();
+                expect(metaContent(), `${theme} x ${accent}`).toBe(cssSurface(theme, accent));
+            }
+        }
+    });
+
+    it('is the light default in theme-init.js when nothing is stored or storage throws', () => {
+        document.head.querySelector('meta[name="theme-color"]')!.setAttribute('content', '#123456');
+        runPrePaintScript();
+        expect(metaContent()).toBe(themeColor(DEFAULT_THEME, DEFAULT_ACCENT));
+
+        document.head.querySelector('meta[name="theme-color"]')!.setAttribute('content', '#123456');
+        vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+            throw new DOMException('denied', 'SecurityError');
+        });
+        runPrePaintScript();
+        expect(metaContent()).toBe(themeColor(DEFAULT_THEME, DEFAULT_ACCENT));
+    });
+
+    it('follows setTheme and setAccent, in either order', () => {
+        setTheme('dark');
+        expect(metaContent()).toBe(cssSurface('dark', 'teal'));
+        setAccent('rust');
+        expect(metaContent()).toBe(cssSurface('dark', 'rust'));
+        setTheme('dark-hc');
+        expect(metaContent()).toBe(cssSurface('dark-hc', 'rust'));
+        setAccent('indigo');
+        expect(metaContent()).toBe(cssSurface('dark-hc', 'indigo'));
+        setTheme('light');
+        expect(metaContent()).toBe(cssSurface('light', 'indigo'));
+    });
+
+    it('still follows when the write to storage is refused', () => {
+        vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+            throw new DOMException('quota', 'QuotaExceededError');
+        });
+        setTheme('dark');
+        expect(metaContent()).toBe(cssSurface('dark', 'teal'));
+    });
+
+    it('does nothing, and does not throw, on a page with no theme-color meta', () => {
+        document.head.querySelectorAll('meta[name="theme-color"]').forEach((m) => m.remove());
+        expect(() => setTheme('dark')).not.toThrow();
+        expect(metaContent()).toBeNull();
+    });
+
+    it('is the one the manifest names as its static fallback for the default pair', () => {
+        const manifest = JSON.parse(
+            readFileSync(join(import.meta.dirname, '..', '..', 'public', 'manifest.webmanifest'), 'utf8'),
+        ) as { theme_color: string };
+        expect(manifest.theme_color).toBe(themeColor(DEFAULT_THEME, DEFAULT_ACCENT));
     });
 });
 

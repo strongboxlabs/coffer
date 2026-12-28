@@ -539,7 +539,7 @@ describe('approving a row', () => {
 
         await accept();
         const dialog = await conflictDialog();
-        expect(dialog).toHaveTextContent(/about to approve it/i);
+        expect(dialog).toHaveTextContent(/about to accept it/i);
         await userEvent.click(within(dialog).getByRole('button', { name: 'Use current' }));
 
         expect(await screen.findByText('Changed Elsewhere')).toBeInTheDocument();

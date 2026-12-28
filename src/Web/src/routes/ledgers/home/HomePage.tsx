@@ -33,6 +33,7 @@ import { HomeContext, widgetDomId, type HomeContextValue } from './homeContext';
 import { HomeHeader } from './HomeHeader';
 import { useFeedConnections, useRailAccounts, useReminderList } from './queries';
 import { resolveTile, tileChoices, useSavedReports } from './reportTiles';
+import { settingsPanelFocusTarget, TABBABLE } from './settingsPanelFocus';
 import { moved, restoredWidget, useLayout, withWidget } from './useLayout';
 import { WidgetHost } from './WidgetHost';
 
@@ -400,19 +401,11 @@ export function HomePage() {
  *  actions button in its head, or into its settings panel. */
 interface FocusTarget { id: string; on: 'frame' | 'add' | 'actions' | 'settings' }
 
-const TABBABLE = 'a[href], button, input, select, textarea, [tabindex]';
-
 function focusElement({ id, on }: FocusTarget): HTMLElement | null {
     if (on === 'frame') return document.querySelector(`[data-widget-frame="${id}"]`);
     if (on === 'add') return document.querySelector(`[data-widget-add="${id}"]`);
     if (on === 'actions') return document.querySelector(`[data-widget-head="${id}"] [aria-haspopup="menu"]`);
-    // The panel's first control a Tab would reach, unless that is a picker, whose
-    // list opens on focus: then the panel itself, and the next Tab reaches it.
-    const panel = document.querySelector<HTMLElement>(`[data-widget-settings="${id}"]`);
-    if (!panel) return null;
-    const first = Array.from(panel.querySelectorAll<HTMLElement>(TABBABLE))
-        .find((el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled);
-    return first && first.getAttribute('role') !== 'combobox' ? first : panel;
+    return settingsPanelFocusTarget(id);
 }
 
 /** The open panels without those `drop` names. */

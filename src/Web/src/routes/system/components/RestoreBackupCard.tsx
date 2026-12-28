@@ -30,6 +30,8 @@ import type { BackupKekCheck } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { Checkbox } from '@/components/ui/Checkbox';
 import { FieldLabel } from '@/components/ui/FieldLabel';
+import { PHONE_FIELD_TEXT } from '@/components/ui/fieldSize';
+import { cn } from '@/lib/cn';
 import { formatLedgerDateTime } from '@/lib/dates';
 import { formatBytes } from '@/lib/format';
 import { Input } from '@/components/ui/Input';
@@ -66,9 +68,15 @@ type RestoreState =
  * OAuth grant in the restored database is revoked and every pending invite
  * removed, and there is nothing to ask /api/auth/me: the notice says so, and says
  * what each person has to redo.
+ *
+ * Exported for the phone's Backups page, which draws it in place of the Restore block while a restore
+ * started in this browser is still running (ADR-0135 D6: the restore itself stays on the desktop
+ * layout; this only reads the server's outcome). `touch` makes its buttons the phone's 48px; the
+ * default is the desktop's notice, unchanged.
  */
-function RestoringNotice({ attemptId, onBack }: { attemptId: string; onBack: () => void }) {
+export function RestoringNotice({ attemptId, onBack, touch = false }: { attemptId: string; onBack: () => void; touch?: boolean }) {
     const navigate = useNavigate();
+    const buttonSize = touch ? 'touch' : undefined;
     const [state, setState] = useState<RestoreState>({ phase: 'waiting' });
 
     useEffect(() => {
@@ -103,8 +111,8 @@ function RestoringNotice({ attemptId, onBack }: { attemptId: string; onBack: () 
                     <p className="text-sm font-medium">Still restoring</p>
                     <p className="text-sm text-text-muted">
                         The server has not answered yet. A large restore can take a while,
-                        and it is still running there whatever this page shows. Reload in a
-                        moment.
+                        and it is still running there whatever this page shows. Reload Coffer
+                        in a moment.
                     </p>
                 </PanelBody>
             </Panel>
@@ -136,7 +144,7 @@ function RestoringNotice({ attemptId, onBack }: { attemptId: string; onBack: () 
                         The database is exactly as it was before you started. The server said:
                     </p>
                     <p className="break-words font-mono text-xs text-text-muted">{state.error}</p>
-                    <Button type="button" variant="secondary" onClick={onBack}>
+                    <Button type="button" variant="secondary" size={buttonSize} onClick={onBack}>
                         Back
                     </Button>
                 </PanelBody>
@@ -191,12 +199,38 @@ function RestoringNotice({ attemptId, onBack }: { attemptId: string; onBack: () 
                 <Button
                     type="button"
                     variant="primary"
+                    size={buttonSize}
                     onClick={() => void navigate({ to: '/login' })}
                 >
                     Sign in
                 </Button>
             </PanelBody>
         </Panel>
+    );
+}
+
+/**
+ * The card's danger heading and the paragraph under it: what a restore replaces and what it resets.
+ * Exported so the phone's Restore block, which only says where to restore, prints the same words;
+ * `touch` sets the paragraph at the phone's 13px note size instead of the desktop's 12px.
+ */
+export function RestoreHeading({ touch = false }: { touch?: boolean }) {
+    return (
+        <div className="space-y-1">
+            <h3 className="flex items-center gap-2 text-sm font-semibold text-state-danger">
+                <AlertTriangle className="size-icon-md" aria-hidden />
+                Restore from a backup
+            </h3>
+            <p className={touch ? cn('text-text-muted', PHONE_FIELD_TEXT.note) : 'text-xs text-text-muted'}>
+                Replaces <strong>all users, ledgers, and data</strong> across the whole
+                deployment with the contents of a <code>.cofferbak</code> file, then
+                restarts. Also the way to migrate from another install. The database it
+                replaces is kept on the server until the next restore. Ledger snapshots
+                are not part of a backup, so the restored install starts without any.
+                Everyone is signed out, AI connectors must be connected again, earlier
+                MCP tokens stop working, and invites not yet accepted are cancelled.
+            </p>
+        </div>
     );
 }
 
@@ -391,21 +425,7 @@ export function RestoreBackupCard() {
     return (
         <Panel className="border-state-danger/40">
             <PanelBody className="space-y-4">
-                <div className="space-y-1">
-                    <h3 className="flex items-center gap-2 text-sm font-semibold text-state-danger">
-                        <AlertTriangle className="size-icon-md" aria-hidden />
-                        Restore from a backup
-                    </h3>
-                    <p className="text-xs text-text-muted">
-                        Replaces <strong>all users, ledgers, and data</strong> across the whole
-                        deployment with the contents of a <code>.cofferbak</code> file, then
-                        restarts. Also the way to migrate from another install. The database it
-                        replaces is kept on the server until the next restore. Ledger snapshots
-                        are not part of a backup, so the restored install starts without any.
-                        Everyone is signed out, AI connectors must be connected again, earlier
-                        MCP tokens stop working, and invites not yet accepted are cancelled.
-                    </p>
-                </div>
+                <RestoreHeading />
 
                 {stored.length > 0 ? (
                     <div className="space-y-1.5">

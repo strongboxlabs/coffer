@@ -1,26 +1,13 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { type ReactNode, type RefObject } from 'react';
 
-import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
+import { Link } from '@tanstack/react-router';
 
-import {
-    ApiError,
-    deleteLedger,
-    fetchLedgerEvents,
-    renameLedger,
-    checkLedgerConsistency,
-    repairProjection,
-} from '@/lib/api';
+import { ApiError } from '@/lib/api';
 import type { LedgerConsistencyReport, ProjectionConsistency, ConsistencyMismatch } from '@/lib/types';
-import type { UnfitAmountAdvisory, UnfitAmountReason } from '@/lib/types/ledger';
-import { monthLabel } from '@/lib/calendar';
+import type { UnfitAmountAdvisory } from '@/lib/types/ledger';
 import { errorMessage } from '@/lib/errorMessage';
 import { formatLedgerDate, formatLedgerDateTime } from '@/lib/dates';
 import { formatCurrency, formatShares } from '@/lib/money';
-import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
-import { useLeaveLedger } from '@/lib/useLeaveLedger';
-import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { FieldLabel } from '@/components/ui/FieldLabel';
@@ -29,9 +16,21 @@ import { NoRate } from '../home/Money';
 import { Panel, PanelBody, PanelHead } from '@/components/ui/Panel';
 import { PendingLabel } from '@/components/ui/PendingLabel';
 import { PendingScope } from '@/components/ui/pending';
-import { useFocusWithinHandOff, useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
+import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 
 import { ReportingCurrencyPanel } from './ReportingCurrencyPanel';
+import {
+    CURRENCY_UNCONFIRMED,
+    mismatchDetail,
+    mismatchTarget,
+    notRepairedReason,
+    outOfStepWords,
+    projectionLabel,
+    repairEffect,
+    unfitReasonText,
+    unfitTarget,
+} from './settingsModel';
+import { useGeneralSettings } from './useGeneralSettings';
 
 /**
  * Settings → General. Ledger-level administration:
@@ -44,212 +43,20 @@ import { ReportingCurrencyPanel } from './ReportingCurrencyPanel';
  *
  * Rename / Delete are intentionally disabled placeholders so the shape of
  * the surface is visible; they wire up once their endpoints exist (ADR-0037).
+ *
+ * The state and the writes are `useGeneralSettings`'s, which the phone's General reads too; the
+ * words and link targets of the report are `settingsModel`'s. This is the desktop drawing.
  */
 export function GeneralPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
-    const navigate = useNavigate();
-    // Rename / delete are owner-only (the API enforces this too), so anyone else
-    // is offered neither (ADR-0023 §L): the name reads as text, and the danger
-    // zone, which holds only the delete, is not drawn.
-    // A repair is an owner's or an editor's: the server refuses anyone else's
-    // before it rewrites anything, so a viewer is offered none.
-    const { ledger, isOwner, canEdit } = useLedgerRole(ledgerId);
-
-    const [name, setName] = useState<string | null>(null);
-    const effectiveName = name ?? ledger?.name ?? '';
-    // A rename that lands leaves the name unchanged from the one stored, which
-    // disables Rename with focus on it; focus goes to the name field it waits
-    // on (ADR-0023 §L).
-    const nameRef = useRef<HTMLInputElement>(null);
-    const [confirmingDelete, setConfirmingDelete] = useState(false);
-
-    const renameMutation = useMutation({
-        mutationFn: (next: string) => renameLedger(ledgerId, next),
-        onSuccess: async () => {
-            await queryClient.invalidateQueries({ queryKey: ['ledgers'] });
-            setName(null); // fall back to the freshly-fetched name
-        },
-    });
-
-    // The ledger is gone: leave it for the ledger list, which offers Create ledger. The
-    // leave drops what the app held of the ledger, once nothing on screen shows it
-    // (useLeaveLedger).
-    const leaveLedger = useLeaveLedger(ledgerId);
-    const deleteMutation = useMutation({
-        mutationFn: () => deleteLedger(ledgerId),
-        onSuccess: leaveLedger,
-    });
-
-    const trimmedName = effectiveName.trim();
-    const nameChanged = ledger !== undefined && trimmedName !== ledger.name;
-    const renameError = renameMutation.error
-        ? errorMessage(renameMutation.error, 'Could not rename the ledger.')
-        : null;
-    const deleteError = deleteMutation.error
-        ? errorMessage(deleteMutation.error, 'Could not delete the ledger.')
-        : null;
-
-    // What the last check or repair found, whichever answered last. A repair answers
-    // every projection checked again, so its report replaces the check's without the
-    // ledger being walked a second time.
-    const [report, setReport] = useState<LedgerConsistencyReport | null>(null);
-    // The last repair that answered no report: its projection, and what is known of it.
-    // 'unchecked': its rewrite finished and its check did not, so what it set out to
-    // rewrite stands. 'failed': its rewrite failed partway, and the part it rewrote stands.
-    // 'unknown': no answer came back from it, and the server runs a repair that has begun
-    // to the end whatever happens to the client, so it may still be running, and it refuses
-    // another repair of the ledger until it has finished. Each way the
-    // report taken before the repair may no longer describe the data, and what still
-    // disagrees is not known until the next check.
-    const [unreportedRepair, setUnreportedRepair] = useState<
-        { projection: string; outcome: 'unchecked' | 'failed' | 'unknown' } | null
-    >(null);
-    // What the last repair could not rewrite, with why: only the quote currencies' repair
-    // names any, a security Yahoo could not be asked about or did not answer for
-    // (ADR-0114 D5). Shown beside the report until the next check or repair.
-    const [notRepaired, setNotRepaired] = useState<
-        { projection: string; items: ConsistencyMismatch[] } | null
-    >(null);
-    const unreportedLabel = unreportedRepair === null
-        ? ''
-        : PROJECTION_LABELS[unreportedRepair.projection] ?? unreportedRepair.projection;
-
-    // The CHECK changes no figure, so it refreshes nothing of the register — running it
-    // must not disturb an open register. Checking does not heal; repairing is a separate
-    // action. It records its verdict, though, as the scheduled check does, so the reads
-    // that show a verdict refetch. A new check clears the old report at the press. The
-    // error of a repair before it goes as the check starts: it would otherwise stay with no
-    // report beside it while the check runs, and under the check's result after, with
-    // nothing to say which action it came from. The check's result, a report or its own
-    // error, resets the repair, so that error does not come back.
-    const consistencyMutation = useMutation({
-        mutationFn: () => checkLedgerConsistency(ledgerId),
-        onMutate: () => {
-            setReport(null);
-            setUnreportedRepair(null);
-            setNotRepaired(null);
-        },
-        onSuccess: (checked) => {
-            setReport(checked);
-            invalidateVerdictReads(queryClient, ledgerId);
-        },
-        onSettled: () => {
-            repairMutation.reset();
-        },
-    });
-
-    // What a consistency check last found, so this panel can say so on arrival.
-    //
-    // Not only on the Notifications tab: that assumes the reader arrives by
-    // following the link there — but the alert arrives out of band
-    // (healthchecks.io, email), and someone acting on it opens Settings and lands
-    // HERE, on the default tab, which would otherwise look entirely healthy. An
-    // alert the product sends and then does not acknowledge in its own UI reads as
-    // a false alarm, which is how a real finding gets ignored.
-    //
-    // Cheap: a bounded read of the event log, not the consistency walk. Running
-    // the walk itself on mount is what the `check` param exists to avoid.
-    const eventsQuery = useQuery({
-        queryKey: ['ledger-events', ledgerId],
-        queryFn: () => fetchLedgerEvents(ledgerId),
-    });
-    // resolvedAt is derived server-side from the surrounding rows, so a later
-    // consistency.ok clears this without anything mutating the append-only log.
-    const unresolvedDrift = eventsQuery.data?.find(
-        (e) => e.eventKey === 'consistency.drift' && e.resolvedAt === null,
-    );
-
-    // Arriving from a drift notification runs the check once, so the finding hands
-    // over its own fix instead of leaving the reader on a panel that shows nothing
-    // until they press a button. The scheduled monitor already found the problem;
-    // making them re-discover it by hand is the gap this closes.
-    //
-    // Deliberately NOT a plain mount effect. The check walks every position, so it
-    // runs only when the URL asked for it, and the param is stripped immediately so a
-    // refresh — or a back-navigation an hour later — does not silently re-run it.
-    // Read from the LOCATION, not useSearch({ strict: false }): the typed hook resolves
-    // against the nearest matched route, and hands back a search object without the
-    // param wherever this panel is not itself the route component. The location is the
-    // same in every case, and this panel is rendered inside a tab switch rather than
-    // being routed to directly.
-    const search = useRouterState({ select: (s) => s.location.search }) as {
-        check?: boolean | string;
-    };
-    const requestedCheck = search.check === true || search.check === 'true';
-    const consistencyRunRef = useRef(false);
-    useEffect(() => {
-        if (!requestedCheck || consistencyRunRef.current) return;
-        consistencyRunRef.current = true;
-        consistencyMutation.mutate();
-        void navigate({ to: '.', search: {}, replace: true });
-        // consistencyMutation is a stable mutation object; including it would re-run
-        // this on every render of a pending mutation.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [requestedCheck, navigate]);
-
-    // One repair per projection, because every projection the report names has a
-    // repair — the UI must never show whoever can write a problem with no way to fix it.
-    // A repair rewrites stored rows, so the register surface refetches. It answers every
-    // projection checked again and records that verdict, so the report shown becomes
-    // its report, and the reads that show a verdict refetch. A repair whose check did not
-    // finish answers no report: the one on screen was taken before the repair, so it goes,
-    // and the panel says what is known. A repair that fails partway answers a 500, the
-    // only error the server sends once the rewrite has begun, but what it rewrote before
-    // failing stands and the server clears the verdict: the report on screen goes the same
-    // way, with its Repair buttons, the error stays shown, and the same reads refetch. The
-    // next check brings a report, and its Repair buttons, back. Any other error is no answer
-    // from the repair (the connection dropped, or a proxy answered in the server's place:
-    // 502, 503, 504, or a timeout of its own), and the server carries a repair that has
-    // begun on to the end: the report goes the same way, and the panel says the repair may
-    // still be running and is recorded when it finishes, rather than that it did not finish.
-    // A repair refused before it starts answers a 4xx (a role that cannot write, a
-    // projection the server does not know, a ledger not visible, a session that has
-    // expired, a date that does not bind, another repair of the ledger still running) and
-    // rewrites nothing: the report on screen still describes the data, so it stays, with
-    // its Repair buttons, beside the refusal. A repair stopped because another change to
-    // the ledger held it past the wait answers a 422 too (ledger-write-busy); what it
-    // repaired before stands, which the server's sentence says, with repairing again as
-    // the way to finish, so the report stays beside that sentence the same way.
-    const repairMutation = useMutation({
-        mutationFn: (projection: string) => repairProjection(ledgerId, projection),
-        onMutate: () => {
-            setNotRepaired(null);
-        },
-        onSuccess: (repaired) => {
-            setNotRepaired(
-                repaired.notRepaired.length > 0
-                    ? { projection: repaired.projection, items: repaired.notRepaired }
-                    : null,
-            );
-            setReport(repaired.after);
-            setUnreportedRepair(
-                repaired.after === null
-                    ? { projection: repaired.projection, outcome: 'unchecked' }
-                    : null,
-            );
-        },
-        onError: (error, projection) => {
-            if (error instanceof ApiError && error.status < 500) return;
-            setReport(null);
-            setUnreportedRepair({
-                projection,
-                outcome: error instanceof ApiError && error.status === 500 ? 'failed' : 'unknown',
-            });
-        },
-        onSettled: () => {
-            invalidateLedgerRegister(queryClient, ledgerId);
-            invalidateVerdictReads(queryClient, ledgerId);
-        },
-    });
-
-    // A repair that fails partway, answers nothing, or whose check after it did not finish
-    // takes the report away with every control in it: the Repair pressed, another Repair
-    // (pending, still a Tab stop), a link to what disagrees. Focus goes from whichever of
-    // them held it to Check consistency, the panel's next step, never to the page
-    // (ADR-0023 §L). Only this render takes the report away, so the hand-off is here; a
-    // Repair that goes while the report stays is ConsistencySummary's.
-    const checkButtonRef = useRef<HTMLButtonElement>(null);
-    const reportHandOff = useFocusWithinHandOff(() => checkButtonRef.current);
+    const {
+        ledger, isOwner, canEdit,
+        name: effectiveName, setName, trimmedName, nameChanged, nameRef,
+        renameMutation, renameError,
+        setConfirmingDelete, confirmingDelete, deleteMutation, deleteError,
+        report, unreportedRepair, unreportedLabel, notRepaired, unresolvedDrift,
+        consistencyMutation, repairMutation,
+        checkButtonRef, reportHandOff,
+    } = useGeneralSettings(ledgerId);
 
     return (
         <div className="space-y-4">
@@ -511,142 +318,50 @@ export function GeneralPanel({ ledgerId }: { ledgerId: string }) {
 }
 
 /**
- * The reads that show the ledger's consistency verdict, which a check and a repair
- * both record: the Overview's Problems widget (the stored verdict's "checked" time and
- * the outstanding problems), the navigation's attention dots, and this panel's event
- * log. Nothing of the register.
- */
-function invalidateVerdictReads(queryClient: QueryClient, ledgerId: string): void {
-    void queryClient.invalidateQueries({ queryKey: ['home', ledgerId, 'consistency-state'] });
-    void queryClient.invalidateQueries({ queryKey: ['home', ledgerId, 'outstanding'] });
-    void queryClient.invalidateQueries({ queryKey: ['ledger-attention'] });
-    void queryClient.invalidateQueries({ queryKey: ['ledger-events', ledgerId] });
-}
-
-/** The `reason` of a finding for a row stored where the rule derives none: a running
- *  balance on a row the register skips, which the balances repair removes
- *  (`ConsistencyReasons.NotDerived` in the API). */
-const NOT_DERIVED = 'extra';
-
-/** Human labels for the projection keys the API returns. */
-const PROJECTION_LABELS: Record<string, string> = {
-    balances: 'Running balances',
-    holdings: 'Holdings and cost basis',
-    realized_gains: 'Realized gains',
-    posting_counts: 'Posting counts',
-    trade_prices: 'Prices from trades',
-    stored_notes: 'Memos and tags shown',
-    holdings_currency: 'Holdings currency',
-    quote_currency: 'Fetched price currencies',
-    category_amounts: 'Category amounts',
-    reminder_auto_post: 'Reminder auto-post',
-    transfer_lots: 'Transfer lots',
-    stray_cleared_marks: 'Reconciliation marks',
-};
-
-/** The kind of a fetched-price currency finding (ADR-0114 D5): a security whose
- *  currency Yahoo Finance has not confirmed since prices were all stamped USD. */
-const CURRENCY_UNCONFIRMED = 'unconfirmed';
-
-/**
- * Why the quote currencies' repair left a security as it was, by the code the server
- * names (its Yahoo lookup's, or that it could not be asked). A code not listed shows
- * the server's own words.
- */
-const NOT_REPAIRED_REASONS: Record<string, string> = {
-    'quote-symbol-not-public': 'its symbol is not public, so Yahoo Finance was not asked',
-    'rate-limited': 'Yahoo Finance was limiting requests; repair again later',
-    'fetch-failed': 'Yahoo Finance could not be reached; repair again later',
-    'parse-failed': 'Yahoo Finance answered with something Coffer could not read; repair again later',
-    'ticker-not-resolved': 'Yahoo Finance does not know its symbol',
-    'currency-missing': 'Yahoo Finance names no currency for it',
-    'currency-unknown': 'Yahoo Finance names a currency Coffer does not recognise',
-    'currency-invalid': 'Yahoo Finance names a currency Coffer does not recognise',
-};
-
-/**
- * What pressing Repair will actually DO, per projection.
- *
- * A report that names a disagreement and offers a button gives the reader no way to
- * judge whether pressing it is safe — a stored figure beside an expected one is a
- * fact, not a decision. These say which direction the write goes and what it cannot touch,
- * so the choice can be made without reading the migration.
- */
-const REPAIR_EFFECT: Record<string, string> = {
-    balances: 'Repair replays each account from its opening balance, rewrites the running balances, and removes any running balance stored on a row the register skips. It does not change any transaction.',
-    holdings: 'Repair replays the FIFO walk and rewrites quantity and cost basis for the positions listed. It does not change any transaction.',
-    realized_gains: 'Repair replays the FIFO walk and rewrites the realized gain rows for the positions listed. It does not change any transaction.',
-    posting_counts: 'Repair recounts the postings on each header listed. It does not change any amount.',
-    trade_prices: "Repair writes the expected price — what the day's last trade implies, in the currency of the brokerage that made that trade — over the stored one, and removes a price set by a trade too small to set one, so that day takes the security's previous price. An imported trade too small for its recorded figures to give its price can't set one. A price you entered by hand, or one from a quote feed, outranks a trade and is never changed. Prices no trade backs any more are not repaired here; they are listed under Prices worth a look. It does not change any transaction.",
-    stored_notes: 'Repair recalculates the memo and tags each register shows for the transactions listed, from what you entered. It does not change any memo, tag or amount.',
-    holdings_currency: "This happens when a brokerage's currency was changed in an earlier version. Repair records each brokerage's holdings in its own currency. Nothing is converted, and no price or transaction changes.",
-    reminder_auto_post: 'This happens when a reminder set to auto-post was imported from Moneydance, or saved, by an earlier version that did not turn the job on. Repair turns the job on at its default time, as saving such a reminder does; the Reminders page changes its time. From its next run the job posts what is due, including occurrences already past due within its catch-up window that nobody posted or skipped; post or skip those on the Reminders page first if you do not want them posted. Repair itself changes no reminder or transaction.',
-    quote_currency: "Repair asks Yahoo Finance for each security's currency, records it, and stamps that currency on the security's fetched prices. The prices are not changed, except that a price quoted in a minor unit, such as pence, is converted to the major unit. Prices you entered, imported or that came from a trade are not touched. It needs Yahoo Finance on for you in Settings → Quotes.",
-    category_amounts: "This happens when a Moneydance import kept a category line's own figure where the account that paid it is in another currency. Repair sets each line listed to the paying account's amount, negated, as every category line now is. No account's balance changes; the category's totals then show what was paid.",
-    transfer_lots: 'This happens when a transfer of shares was planned from the lots held on the day it was entered, not on its own date, so it holds lots another move or sale had already taken. Repair plans each transfer listed again from the lots held on its own date, oldest first. No cash and no share count changes; the cost basis it carries, and the gains on later sales of those shares, follow the lots it holds.',
-    stray_cleared_marks: "This happens when a category's or a holdings account's line carries a reconciliation mark of any status, which no register reconciles. Earlier versions left them: the change to a status per account copied each transaction's status onto its holdings lines, and a line moved to another account kept its mark. Repair removes the marks listed. No amount changes; only a category's or a holdings account's cleared figure moves, as it stops counting those lines.",
-};
-
-/**
- * What an unhealthy row counts, after its label: "N of M disagree" with what the
- * projection is derived from. The holdings currency's rows are brokerages, counted in
- * the reader's terms ("N of M brokerages out of step", "brokerage" when M is 1), and
- * each one is listed by the server as "<brokerage> · its holdings are recorded in X,
- * but the brokerage is in Y", the words the notifications use too. The reminder auto-post
- * row examines the ledger's one job, so it says the job is not set up, and the server's
- * one line says how many reminders that leaves unposted.
+ * What an unhealthy row counts, after its label (the words are `outOfStepWords`'s): "N of M
+ * disagree", or the one sentence for the reminder auto-post job.
  */
 function outOfStep(p: ProjectionConsistency): ReactNode {
-    if (p.projection === 'reminder_auto_post') {
-        return <>the auto-post job is not set up</>;
-    }
-    if (p.projection === 'quote_currency') {
-        return (
-            <>
-                <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
-                {p.checked === 1 ? 'security' : 'securities'} out of step
-            </>
-        );
-    }
-    if (p.projection === 'holdings_currency') {
-        return (
-            <>
-                <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
-                {p.checked === 1 ? 'brokerage' : 'brokerages'} out of step
-            </>
-        );
-    }
-    if (p.projection === 'transfer_lots') {
-        return (
-            <>
-                <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
-                {p.checked === 1 ? 'transfer' : 'transfers'} out of step
-            </>
-        );
-    }
-    if (p.projection === 'stray_cleared_marks') {
-        return (
-            <>
-                <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
-                {p.checked === 1 ? 'mark' : 'marks'} on a line no register reconciles
-            </>
-        );
-    }
-    // ADR-0114 D15: counted in category lines, each a posting of one real line and one
-    // category line.
-    if (p.projection === 'category_amounts') {
-        return (
-            <>
-                <strong>{p.mismatchedCount}</strong> of {p.checked}{' '}
-                {p.checked === 1 ? 'category line' : 'category lines'} out of step
-            </>
-        );
-    }
+    const words = outOfStepWords(p);
+    if (words.kind === 'job') return <>{words.text}</>;
     return (
         <>
-            <strong>{p.mismatchedCount}</strong> of {p.checked} disagree
+            <strong>{words.count}</strong> of {words.checked} {words.rest}
         </>
     );
+}
+
+/**
+ * The scope of a finding, linked to where it can be judged (`mismatchTarget` says where, or that
+ * nothing can show it).
+ */
+function MismatchScope({ ledgerId, m }: { ledgerId: string; m: ConsistencyMismatch }) {
+    const target = mismatchTarget(m);
+    switch (target.kind) {
+        case 'register':
+            return (
+                <Link
+                    to="/ledgers/$ledgerId/accounts/$accountId"
+                    params={{ ledgerId, accountId: target.accountId }}
+                    search={target.search}
+                    className="underline underline-offset-2 hover:opacity-80"
+                >
+                    {m.scope}
+                </Link>
+            );
+        case 'security':
+            return (
+                <Link
+                    to="/ledgers/$ledgerId/securities/$securityId"
+                    params={{ ledgerId, securityId: target.securityId }}
+                    className="underline underline-offset-2 hover:opacity-80"
+                >
+                    {m.scope}
+                </Link>
+            );
+        default:
+            return <>{m.scope}</>;
+    }
 }
 
 /**
@@ -695,7 +410,7 @@ function ConsistencySummary({
     return (
         <div ref={containerRef} className="space-y-2">
             {report.projections.map((p: ProjectionConsistency) => {
-                const label = PROJECTION_LABELS[p.projection] ?? p.projection;
+                const label = projectionLabel(p.projection);
                 const tone = p.healthy
                     ? 'border-state-success/40 bg-state-success-soft text-state-success'
                     : 'border-state-warning/40 bg-state-warning-soft text-state-warning';
@@ -728,73 +443,9 @@ function ConsistencySummary({
                                         >
                                             {p.mismatches.map((m: ConsistencyMismatch, i: number) => (
                                                 <li key={`${m.scope}-${m.field}-${i}`}>
-                                                    {/* Where the report can name the
-                                                        transaction behind the figure,
-                                                        it links to it. Judging whether
-                                                        to repair means looking at that
-                                                        trade, and retyping a date into
-                                                        a register to find it is work
-                                                        the row already has the answer
-                                                        to. */}
-                                                    {m.reason === NOT_DERIVED && !m.securityId ? (
-                                                        /* A running balance stored on a row the
-                                                           register skips (hidden, merged away, a
-                                                           reminder's template): no register can show
-                                                           that row, so there is nothing to link to.
-                                                           A not-derived row that names a security (a
-                                                           trade price set by a trade too small to set
-                                                           one) has no one trade behind it either, and
-                                                           falls to the security link below. */
-                                                        m.scope
-                                                    ) : m.accountId && m.headerId ? (
-                                                        /* A hidden row is in its register's Hidden
-                                                           view alone (ADR-0072 D1), so its link
-                                                           opens that view. */
-                                                        <Link
-                                                            to="/ledgers/$ledgerId/accounts/$accountId"
-                                                            params={{
-                                                                ledgerId,
-                                                                accountId: m.accountId,
-                                                            }}
-                                                            search={{
-                                                                focus: m.headerId,
-                                                                ...(m.hidden === true ? { status: 'hidden' as const } : {}),
-                                                            }}
-                                                            className="underline underline-offset-2 hover:opacity-80"
-                                                        >
-                                                            {m.scope}
-                                                        </Link>
-                                                    ) : m.securityId ? (
-                                                        /* A position with no one transaction behind it (a
-                                                           holdings or realized-gain row): the security's page
-                                                           is where it is judged, so that is where the row
-                                                           points. */
-                                                        <Link
-                                                            to="/ledgers/$ledgerId/securities/$securityId"
-                                                            params={{
-                                                                ledgerId,
-                                                                securityId: m.securityId,
-                                                            }}
-                                                            className="underline underline-offset-2 hover:opacity-80"
-                                                        >
-                                                            {m.scope}
-                                                        </Link>
-                                                    ) : (
-                                                        m.scope
-                                                    )}{' '}
+                                                    <MismatchScope ledgerId={ledgerId} m={m} />{' '}
                                                     · {m.field}
-                                                    {/* Only where there IS a difference. A finding with no
-                                                        figure to compare, such as a currency mismatch, carries
-                                                        0 and 0, and "stored 0, expected 0" would be noise
-                                                        dressed as a finding. */}
-                                                    {m.reason === NOT_DERIVED
-                                                        /* The rule derives no figure here, so
-                                                           "expected 0" would read as a balance
-                                                           that should be zero. */
-                                                        ? `: stored ${m.stored}, none expected`
-                                                        : m.stored === m.expected
-                                                            ? null
-                                                            : `: stored ${m.stored}, expected ${m.expected}`}
+                                                    {mismatchDetail(m)}
                                                 </li>
                                             ))}
                                         </ul>
@@ -815,8 +466,7 @@ function ConsistencySummary({
                                         ) : null}
                                         {canEdit ? (
                                             <p className="mt-2 text-xs">
-                                                {REPAIR_EFFECT[p.projection] ??
-                                                    'Repair recalculates these figures from the transactions and stores the result.'}
+                                                {repairEffect(p.projection)}
                                             </p>
                                         ) : null}
                                     </>
@@ -947,10 +597,10 @@ function ConsistencySummary({
                                 <UnfitAmountLink ledgerId={ledgerId} item={u} />
                                 {/* A category line the Category amounts repair cannot set
                                     says why, muted, after where it is. */}
-                                {u.reason && UNFIT_REASON_TEXT[u.reason] !== undefined ? (
+                                {unfitReasonText(u) !== null ? (
                                     <>
                                         {' '}
-                                        <span className="text-text-muted">· {UNFIT_REASON_TEXT[u.reason]}</span>
+                                        <span className="text-text-muted">· {unfitReasonText(u)}</span>
                                     </>
                                 ) : null}
                             </li>
@@ -996,88 +646,62 @@ function ConsistencySummary({
 const ADVISORY_LINK = 'text-accent underline underline-offset-2 hover:text-accent-hover';
 
 /**
- * Why the Category amounts repair cannot set a category line it leaves in "Amounts with
- * more decimals than their currency" (ADR-0114 D15), shown muted after the line. A reason
- * this SPA does not know shows nothing, as a line with none does.
- */
-const UNFIT_REASON_TEXT: Partial<Record<UnfitAmountReason, string>> = {
-    'category-line-between-categories': 'both lines are on categories, so Repair cannot set it',
-    'category-line-many-lines': 'more than one account or category line, so Repair cannot set it',
-};
-
-/**
  * One line of "Amounts with more decimals than their currency" (ADR-0114 D15), linked to
- * where its figure is edited: the register at the transaction (in its Hidden view, for a
- * hidden one), the account's editor for
- * an opening balance or a loan's terms, the budget at the target's month, the reminder.
- * The figure itself is not sent, so the line names only where it lives. A category line
- * the Category amounts repair leaves is listed here too, by the transaction (or reminder)
- * it is on, and the list gives its reason after the link.
+ * where its figure is edited (`unfitTarget` says where).
  */
 function UnfitAmountLink({ ledgerId, item }: { ledgerId: string; item: UnfitAmountAdvisory }) {
-    switch (item.kind) {
-        case 'transaction': {
-            const text = [item.account, item.date ? formatLedgerDate(item.date) : null, item.payee ?? null]
-                .filter((part): part is string => part !== null && part !== '')
-                .join(' · ');
-            // A hidden row is in its register's Hidden view alone (ADR-0072 D1), so its
-            // link opens that view, or the register would have no row to focus.
+    const target = unfitTarget(item);
+    switch (target.kind) {
+        case 'register':
             return (
                 <Link
                     to="/ledgers/$ledgerId/accounts/$accountId"
-                    params={{ ledgerId, accountId: item.accountId }}
-                    search={item.headerId
-                        ? { focus: item.headerId, ...(item.hidden === true ? { status: 'hidden' as const } : {}) }
-                        : {}}
+                    params={{ ledgerId, accountId: target.accountId }}
+                    search={target.search}
                     className={ADVISORY_LINK}
                 >
-                    {text}
+                    {target.text}
                 </Link>
             );
-        }
-        case 'opening_balance':
-        case 'loan_terms':
+        case 'account-editor':
             return (
                 <Link
                     to="/ledgers/$ledgerId/accounts"
                     params={{ ledgerId }}
-                    search={{ edit: item.accountId }}
+                    search={{ edit: target.accountId }}
                     className={ADVISORY_LINK}
                 >
-                    {item.account} · {item.kind === 'opening_balance' ? 'opening balance' : 'loan terms'}
+                    {target.text}
                 </Link>
             );
-        case 'budget_target': {
-            // The month as its first day, `YYYY-MM-DD`; the budget is opened at `YYYY-MM`.
-            const month = item.month ? /^(\d{4})-(\d{2})/.exec(item.month) : null;
-            return month ? (
+        case 'budget':
+            return target.month !== null ? (
                 <Link
                     to="/ledgers/$ledgerId/budget"
                     params={{ ledgerId }}
-                    search={{ month: `${month[1]}-${month[2]}` }}
+                    search={{ month: target.month }}
                     className={ADVISORY_LINK}
                 >
-                    {item.account} · {monthLabel(Number(month[1]), Number(month[2]))} target
+                    {target.text}
                 </Link>
             ) : (
                 <Link to="/ledgers/$ledgerId/budget" params={{ ledgerId }} className={ADVISORY_LINK}>
-                    {item.account}
+                    {target.text}
                 </Link>
             );
-        }
         case 'reminder':
             return (
                 <Link
                     to="/ledgers/$ledgerId/reminders"
                     params={{ ledgerId }}
-                    search={item.reminderId ? { reminder: item.reminderId } : {}}
+                    search={target.search}
                     className={ADVISORY_LINK}
                 >
-                    {item.payee || item.account} · reminder
+                    {target.text}
                 </Link>
             );
         default:
-            return <span className="text-text-muted">{item.account}</span>;
+            return <span className="text-text-muted">{target.text}</span>;
     }
 }
 
@@ -1091,7 +715,7 @@ function NotRepairedList({ projection, items, ledgerId }: {
     items: readonly ConsistencyMismatch[];
     ledgerId: string;
 }) {
-    const label = PROJECTION_LABELS[projection] ?? projection;
+    const label = projectionLabel(projection);
     return (
         <div role="status" className="rounded border border-state-warning/40 bg-state-warning-soft p-3 text-sm text-state-warning">
             <p className="font-medium">
@@ -1111,7 +735,7 @@ function NotRepairedList({ projection, items, ledgerId }: {
                         ) : (
                             m.scope
                         )}{' '}
-                        · {NOT_REPAIRED_REASONS[m.reason ?? ''] ?? m.field}
+                        · {notRepairedReason(m)}
                     </li>
                 ))}
             </ul>

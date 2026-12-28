@@ -1,6 +1,6 @@
 # 0106 — Folders replace tabs, and the rail shows balances and remembers its shape per browser
 
-* Status: Accepted (amends 0021, 0057, 0058); amended 2026-11-13 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (the Overview's, the Budget page's and Reports' totals convert, and so do the rail's own folder and section totals, converted on the server by `GET …/accounts/subtotals`, so the rail no longer shows "mixed")
+* Status: Accepted (amends 0021, 0057, 0058); amended 2026-11-13 by [ADR-0114](0114-benchmarks-and-currency-conversion.md) (the Overview's, the Budget page's and Reports' totals convert, and so do the rail's own folder and section totals, converted on the server by `GET …/accounts/subtotals`, so the rail no longer shows "mixed"); amended 2026-12-23 by [ADR-0132](0132-phone-layout-by-device.md) (D7: the layout preference is per browser in `localStorage` too, and the phone's investment register leaves the rail out while it is open); amended 2026-12-24 by [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md) (so do the phone's bank-type registers, the Overview and Reminders, which replace it with a Menu button and a Go to sheet)
 * Date: 2026-10-20
 * Related: [ADR-0016](0016-moneydance-account-translation.md) (the importer flattens
   real-account parents), [ADR-0017](0017-account-discriminator.md) (category hierarchy
@@ -320,3 +320,12 @@ Proven by `AccountFoldersEndpointsTests`: direct and indirect cycles refused, th
 race above (deterministic, and failing with the section lock narrowed to one row), a
 delete waiting for a move elsewhere in its section, a nested tree surviving a snapshot
 restore, and a catalog check that no trigger is left on the table.
+
+## Amendment, 2026-12-23 — the layout preference is per browser too (ADR-0132)
+
+D7's reasons for keeping the rail's shape in `localStorage` hold for the layout
+preference (Automatic, Desktop or Phone, key `coffer.layout`): it belongs to the
+screen it was chosen on, it applies before the first paint, and it is the same on every
+ledger. D7's rail rules (collapse by the reader's choice, no breakpoint) stand for the
+desktop layout. The phone's investment register is a separate screen that leaves the
+rail out while it is open and brings it back when the page is left. *(2026-12-24, [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md): the phone's bank-type and category registers, the Overview and the Reminders page leave the rail out too. The Overview and Reminders replace it with a Menu button that opens a Go to sheet listing the rail's entries in the rail's order, so a phone still reaches every destination, the account list and System. 2026-12-27, [ADR-0135](0135-phone-layout-for-the-remaining-pages.md): the folder tools stay on the desktop layout, and the Go to sheet's account sections say so with "Manage folders on the desktop layout." and a link for an owner or editor.)*

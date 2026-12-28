@@ -66,6 +66,8 @@ export interface ContextMenuItem {
     danger?: boolean;
     /** Skip in arrow-key navigation; render at reduced opacity. */
     disabled?: boolean;
+    /** Hover text. A disabled item uses it to say why it is. */
+    title?: string;
     /** Optional right-aligned shortcut hint ("⌘D", "Del", …). Pure
      * presentation — the menu does not bind these keys itself. */
     shortcutHint?: string;
@@ -110,6 +112,14 @@ export function ContextMenu({ anchor, items, onClose, label }: ContextMenuProps)
 
     const initialIndex = activeIndices.length > 0 ? activeIndices[0] : -1;
     const [highlightedIndex, setHighlightedIndex] = useState<number>(initialIndex);
+    // The highlight starts on the first enabled item. An item that is enabled only after the
+    // menu opened (one waiting on a read) moves it there, until the reader has moved it
+    // themselves, so Enter on a freshly opened menu does what it did before the item waited.
+    const highlightMoved = useRef(false);
+    useEffect(() => {
+        if (highlightMoved.current) return;
+        setHighlightedIndex(activeIndices.length > 0 ? activeIndices[0]! : -1);
+    }, [activeIndices]);
 
     // After mount, position + focus.
     //
@@ -209,6 +219,7 @@ export function ContextMenu({ anchor, items, onClose, label }: ContextMenuProps)
             const nextPos = currentPos === -1
                 ? (delta === 1 ? 0 : activeIndices.length - 1)
                 : (currentPos + delta + activeIndices.length) % activeIndices.length;
+            highlightMoved.current = true;
             setHighlightedIndex(activeIndices[nextPos]);
         },
         [activeIndices, highlightedIndex],
@@ -285,7 +296,11 @@ export function ContextMenu({ anchor, items, onClose, label }: ContextMenuProps)
                     id={itemId(item)}
                     item={item}
                     highlighted={idx === highlightedIndex}
-                    onHover={() => !item.disabled && setHighlightedIndex(idx)}
+                    onHover={() => {
+                        if (item.disabled) return;
+                        highlightMoved.current = true;
+                        setHighlightedIndex(idx);
+                    }}
                     onClick={() => activate(idx)}
                 />
             ))}
@@ -308,6 +323,7 @@ function ContextMenuRow({ id, item, highlighted, onHover, onClick }: ContextMenu
             type="button"
             role="menuitem"
             disabled={item.disabled}
+            title={item.title}
             onMouseEnter={onHover}
             onClick={onClick}
             className={cn(

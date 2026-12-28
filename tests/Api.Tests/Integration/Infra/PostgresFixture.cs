@@ -258,9 +258,8 @@ public sealed class PostgresFixture : IAsyncLifetime
 
             await SettleFirstBootAsync(serviceTemplate, appTemplate).ConfigureAwait(false);
 
-            await using (var connection = new NpgsqlConnection(serviceTemplate))
+            await using (var connection = await HarnessConnect.OpenAsync(serviceTemplate, _diagnostics).ConfigureAwait(false))
             {
-                await connection.OpenAsync().ConfigureAwait(false);
                 await using var alert = new NpgsqlCommand(
                     "SELECT max(occurred_at) FROM system_events WHERE event_key = 'backup.none'", connection);
                 FirstBootAlertAt = (DateTime)(await alert.ExecuteScalarAsync().ConfigureAwait(false))!;

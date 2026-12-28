@@ -20,18 +20,19 @@ public static class BootstrapRestoreStaging
 {
     /// <summary>
     /// Where staging lives. <c>data/restore-staging/</c> beside the binary in
-    /// production; overridable so concurrent test shards do not share it.
+    /// production; overridable so concurrent test processes do not share it.
     /// </summary>
     /// <remarks>
     /// The override exists because this is a filesystem SINGLETON keyed to the
-    /// binary's location, and the test suite runs several shards in parallel
-    /// out of one bin directory. Two shards that both touch restore staging —
+    /// binary's location, and the test suite runs several processes (static
+    /// shards, or queue workers) in parallel out of one bin directory. Two
+    /// processes that both touch restore staging —
     /// the admin restore lives in one namespace, the bootstrap restore in
     /// another — then race on the same files: one clears staging while the
     /// other is mid-restore, and the failure surfaces as a 500 or a stray
-    /// "nothing was staged" in whichever shard lost. That race was latent for
-    /// as long as those two namespaces have been in different shards; it only
-    /// started firing when the partition changed their timing.
+    /// "nothing was staged" in whichever process lost. Two processes whose tests
+    /// touch restore staging at the same time race on it, so each test process
+    /// (static shard or queue worker) is given its own directory.
     /// <para>Unset in production, which is every deployment: the default is
     /// exactly the path it always was.</para>
     /// </remarks>

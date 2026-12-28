@@ -2,7 +2,7 @@ import type { ContextMenuItem } from '@/components/ui/ContextMenu';
 
 /**
  * The row-menu items that read rather than write, by id: the two every row
- * offers in both registers (bankRowMenu.ts, InvestmentRegisterPage's menu).
+ * offers in both registers (bankRowMenu.ts, investment/useInvestmentRowMenu.ts).
  */
 const READ_ITEMS: ReadonlySet<string> = new Set(['show-other-side', 'raw']);
 

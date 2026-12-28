@@ -1,12 +1,12 @@
-import { useState } from 'react';
-
 import { ActionFooter } from '@/components/ui/ActionFooter';
 import { Panel, PanelBody } from '@/components/ui/Panel';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import {
-    ACCENTS, DENSITIES, readStoredAccent, readStoredDensity, readStoredTheme,
-    setAccent, setDensity, setTheme, THEMES,
+    ACCENTS, DENSITIES, THEMES,
     type AccentId, type DensityId, type ThemeId,
 } from '@/lib/theme';
+
+import { LAYOUT_OPTIONS, useAppearanceDrafts } from './useAppearanceDrafts';
 
 // Appearance panel — ADR-0021 Rule 4 (revised) and Rule 11. Three independent
 // axes: the THEME (ground lightness and contrast level), the COLOUR DIRECTION
@@ -18,7 +18,10 @@ import {
 // personal display preference, stored per device in localStorage rather than
 // against the account (see lib/theme.ts for why).
 //
-// STAGED, not live. Applying on selection repaints the whole app on every
+// The LAYOUT row above them (Automatic / Desktop / Phone) is the one control
+// that is live: see LAYOUT_OPTIONS.
+//
+// STAGED, not live, for the three axes. Applying on selection repaints the whole app on every
 // click — clicking down a list of four themes strobes it. Selection moves a
 // local draft; Save commits.
 //
@@ -43,32 +46,12 @@ import {
 // rendered all three colour previews identical.
 
 export function AppearancePanel() {
-    const [appliedTheme, setAppliedTheme] = useState<ThemeId>(() => readStoredTheme());
-    const [appliedAccent, setAppliedAccent] = useState<AccentId>(() => readStoredAccent());
-    const [appliedDensity, setAppliedDensity] = useState<DensityId>(() => readStoredDensity());
-    const [draftTheme, setDraftTheme] = useState<ThemeId>(appliedTheme);
-    const [draftAccent, setDraftAccent] = useState<AccentId>(appliedAccent);
-    const [draftDensity, setDraftDensity] = useState<DensityId>(appliedDensity);
-
-    const dirty =
-        draftTheme !== appliedTheme
-        || draftAccent !== appliedAccent
-        || draftDensity !== appliedDensity;
-
-    function apply() {
-        setTheme(draftTheme);
-        setAccent(draftAccent);
-        setDensity(draftDensity);
-        setAppliedTheme(draftTheme);
-        setAppliedAccent(draftAccent);
-        setAppliedDensity(draftDensity);
-    }
-
-    function cancel() {
-        setDraftTheme(appliedTheme);
-        setDraftAccent(appliedAccent);
-        setDraftDensity(appliedDensity);
-    }
+    const {
+        layoutPreference, setLayoutPreference,
+        appliedTheme, appliedAccent, appliedDensity,
+        draftTheme, setDraftTheme, draftAccent, setDraftAccent, draftDensity, setDraftDensity,
+        dirty, apply, cancel,
+    } = useAppearanceDrafts();
 
     return (
         <section className="space-y-3">
@@ -79,6 +62,26 @@ export function AppearancePanel() {
                     account, so each device can differ.
                 </p>
             </header>
+
+            <Panel>
+                <PanelBody>
+                    <div className="flex flex-col gap-2">
+                        <h3 className="text-sm font-semibold">Layout</h3>
+                        <p className="text-sm text-text-muted">
+                            Applies at once, to this browser only. Automatic gives a phone the
+                            phone layout, and every other device the desktop layout.
+                        </p>
+                        <SegmentedControl
+                            label="Layout"
+                            size="md"
+                            options={LAYOUT_OPTIONS}
+                            value={layoutPreference}
+                            onChange={setLayoutPreference}
+                            className="self-start"
+                        />
+                    </div>
+                </PanelBody>
+            </Panel>
 
             <Panel>
                 <PanelBody>
@@ -235,7 +238,7 @@ function Option(props: OptionProps) {
  * register you scroll. The frame's WIDTH is pinned either way, so what moves is
  * the row rhythm rather than the box.
  */
-function Preview(
+export function Preview(
     { theme, accent, density, rows = 1 }: {
         theme: ThemeId;
         accent: AccentId;

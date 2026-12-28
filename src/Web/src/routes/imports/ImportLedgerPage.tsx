@@ -13,6 +13,7 @@ import {
 import { ApiError } from '@/lib/api';
 import { currencyChoices } from '@/lib/currencies';
 import { errorMessage } from '@/lib/errorMessage';
+import { useLayoutHold } from '@/lib/layoutMode';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
 import { Button } from '@/components/ui/Button';
 import { FieldLabel } from '@/components/ui/FieldLabel';
@@ -70,6 +71,19 @@ export function ImportLedgerPage() {
             query.state.data && query.state.data.state !== 'running' ? false : 1000,
     });
     const job = jobQuery.data ?? null;
+
+    // A file, a name and a running import live in this component's state, and a window change (a
+    // tablet entering split view reads as a phone) would swap the page for the phone's message and
+    // drop them, with the result of an import that still completes on the server. So the layout
+    // holds from the file being chosen until the person starts over or leaves (ADR-0135 D6).
+    useLayoutHold(
+        file !== null
+        || preview !== null
+        || ledgerName !== ''
+        || jobId !== null
+        || previewMutation.isPending
+        || startMutation.isPending,
+    );
 
     // Surface the new ledger in the sidebar/landing list as soon as it exists.
     useEffect(() => {

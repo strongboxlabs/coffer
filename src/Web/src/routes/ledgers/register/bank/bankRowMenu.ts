@@ -6,6 +6,10 @@ import type { ContextMenuItem } from '@/components/ui/ContextMenu';
 interface BankRowMenuActions {
     /** Clear the bank-feed `needs_review` flag (approve as-is). */
     onApprove: (headerId: string) => void;
+    /** Why the editor's Accept would be disabled for `target`, or null when it would be
+     *  enabled. Accept is offered only while the editor would accept the row
+     *  (bank-edit/acceptGate.ts); otherwise the item is shown disabled with the reasons. */
+    acceptBlockedReasons: (target: BankRow) => readonly string[] | null;
     /** Open the inline editor on `target`'s header. Same `startEdit` the
      *  row's double-click and the keyboard's Enter both reach. */
     onEdit: (target: BankRow) => void;
@@ -71,6 +75,13 @@ export function buildBankRowMenuItems(
     },
 ): ContextMenuItem[] {
     const items: ContextMenuItem[] = [];
+    // Accept is the editor's: enabled exactly when the editor's Accept button would be.
+    const acceptItem = (): ContextMenuItem => {
+        const blocked = actions.acceptBlockedReasons(target);
+        return blocked === null
+            ? { id: 'accept', label: 'Accept', onSelect: () => actions.onApprove(target.headerId) }
+            : { id: 'accept', label: 'Accept', onSelect: () => undefined, disabled: true, title: blocked.join('\n') };
+    };
     // One item for every row that has a counterparty to go to: built once, so a
     // split line and a plain row cannot come to disagree about it.
     const showOtherSide: ContextMenuItem = {
@@ -87,13 +98,7 @@ export function buildBankRowMenuItems(
         return items;
     }
     if (opts?.originatingSplit) {
-        if (target.needsReview) {
-            items.push({
-                id: 'accept',
-                label: 'Accept',
-                onSelect: () => actions.onApprove(target.headerId),
-            });
-        }
+        if (target.needsReview) items.push(acceptItem());
         // Edit opens the multi-leg editor on the whole split. Without this
         // item a split parent has NO menu route to its own legs, and a
         // double-click is the only way in.
@@ -135,13 +140,7 @@ export function buildBankRowMenuItems(
     // editor's primary button label for the same operation.
     // Cross-domain rows never carry the bank-feed review flag,
     // but the explicit guard documents the layer boundary.
-    if (target.needsReview && !isCrossDomainTarget) {
-        items.push({
-            id: 'accept',
-            label: 'Accept',
-            onSelect: () => actions.onApprove(target.headerId),
-        });
-    }
+    if (target.needsReview && !isCrossDomainTarget) items.push(acceptItem());
     // Edit, offered wherever the row is editable FROM THIS REGISTER. The
     // split-parent branch above has always had it and the investment register
     // has always had it; a plain bank row — much the commonest row in the app —

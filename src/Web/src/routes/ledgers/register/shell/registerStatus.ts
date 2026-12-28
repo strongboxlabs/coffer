@@ -1,3 +1,4 @@
+import type { RegisterStatusCounts } from '@/lib/api/register';
 import type { RegisterRowBase } from '@/lib/types/register';
 import type { SelectionStatusFilter } from '@/lib/types/selection';
 
@@ -39,6 +40,28 @@ export const REGISTER_STATUS_VIEWS: ReadonlyArray<{ value: StatusFilter; label: 
     { value: 'needs_review', label: 'Needs review' },
     { value: 'hidden', label: 'Hidden' },
 ];
+
+/**
+ * The entry count a status view shows beside its name, from the per-view counts
+ * (mig 165). Null while the counts are loading (`counts` null), so the badge hides.
+ * One mapping for every surface that lists the views.
+ */
+export function statusCountFor(
+    counts: RegisterStatusCounts | null,
+    view: StatusFilter,
+): number | null {
+    if (!counts) return null;
+    switch (view) {
+        case 'all': return counts.all;
+        case 'cleared': return counts.cleared;
+        case 'uncleared': return counts.uncleared;
+        case 'reconciling': return counts.reconciling;
+        case 'scheduled': return counts.scheduled;
+        case 'needs_review': return counts.needsReview;
+        case 'hidden': return counts.hidden;
+        default: return null;
+    }
+}
 
 /**
  * The views a register can be opened on by its `?status=` search param, an ARRIVAL

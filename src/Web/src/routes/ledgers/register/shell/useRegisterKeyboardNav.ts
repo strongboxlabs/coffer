@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect } from 'react';
 
 import { happenedInside } from '@/components/ui/popoverDismissal';
+
+import { useFocusedRow, type FocusedRow } from './useFocusedRow';
 
 /**
  * Shared register keyboard-navigation controller: the focus +
@@ -83,6 +85,9 @@ export interface UseRegisterKeyboardNavArgs<Row> {
         expand: boolean,
         e: globalThis.KeyboardEvent,
     ) => void;
+    /** The focus cursor, when the caller keeps it (`useFocusedRow`) because something
+     *  besides the keyboard moves it. Omitted: the hook keeps its own. */
+    focus?: FocusedRow;
 }
 
 export interface UseRegisterKeyboardNavResult {
@@ -106,19 +111,12 @@ export function useRegisterKeyboardNav<Row>({
     onEnterRow,
     onCreate,
     onExpandCollapseRow,
+    focus,
 }: UseRegisterKeyboardNavArgs<Row>): UseRegisterKeyboardNavResult {
-    const [focusedRowId, setFocusedRowIdState] = useState<string | null>(null);
-    // Mirror of focusedRowId in a ref so rapid-fire keydown handlers
-    // (OS auto-repeat from holding Arrow Up/Down) AND click-then-
-    // immediate-arrow sequences read the current value synchronously
-    // — without this, the keydown handler reads the closure-captured
-    // focusedRowId from React's last commit, which lags any setter
-    // call that hasn't been committed yet.
-    const focusedRowIdRef = useRef<string | null>(null);
-    const setFocusedRowId = useCallback((id: string | null) => {
-        focusedRowIdRef.current = id;
-        setFocusedRowIdState(id);
-    }, []);
+    // The cursor is the caller's when it keeps one for something else too (an arrival
+    // moves it); otherwise this hook's own.
+    const ownFocus = useFocusedRow();
+    const { focusedRowId, setFocusedRowId, focusedRowIdRef } = focus ?? ownFocus;
 
     const moveFocus = useCallback(
         (delta: number) => {
@@ -162,7 +160,7 @@ export function useRegisterKeyboardNav<Row>({
             setFocusedRowId(nextId);
             scrollRowIntoView(nextIndex);
         },
-        [rows, getRowId, onLoadNewer, onLoadOlder, suppressEdgeLoad, scrollRowIntoView, setFocusedRowId],
+        [rows, getRowId, onLoadNewer, onLoadOlder, suppressEdgeLoad, scrollRowIntoView, setFocusedRowId, focusedRowIdRef],
     );
 
     useEffect(() => {
@@ -267,7 +265,7 @@ export function useRegisterKeyboardNav<Row>({
         }
         document.addEventListener('keydown', onDocKeyDown);
         return () => document.removeEventListener('keydown', onDocKeyDown);
-    }, [enabled, onCreate, onEnterRow, onExpandCollapseRow, moveFocus]);
+    }, [enabled, onCreate, onEnterRow, onExpandCollapseRow, moveFocus, focusedRowIdRef]);
 
     return { focusedRowId, setFocusedRowId, focusedRowIdRef, moveFocus };
 }

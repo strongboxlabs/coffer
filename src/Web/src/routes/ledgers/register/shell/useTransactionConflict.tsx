@@ -1,15 +1,16 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 
+import type { ModalPlacement } from '@/components/ui/Modal';
 import { versionConflictOf } from '@/lib/api/transactionVersion';
 import type { RegisterEntry, TransactionVersionConflict } from '@/lib/types';
 
 import {
-    SURVIVOR_GONE,
     TransactionConflictDialog,
     type ConflictAction,
     type ConflictChoice,
 } from './TransactionConflictDialog';
+import { SURVIVOR_GONE } from './transactionConflictWords';
 import { describeEntries, type ConflictLabels, type ConflictLine } from './transactionConflictLines';
 
 // One place that handles a write refused for a stale version (FU-100), for every
@@ -96,7 +97,10 @@ export interface UseTransactionConflict {
     dialog: ReactNode;
 }
 
-export function useTransactionConflict(): UseTransactionConflict {
+export function useTransactionConflict(
+    /** Where the dialog sits (Modal's); the phone's registers ask for a sheet. */
+    placement: ModalPlacement = 'centred',
+): UseTransactionConflict {
     const queryClient = useQueryClient();
     const [asking, setAsking] = useState<Asking | null>(null);
     // What a survivor conflict taught about each merge survivor: its current version, or null
@@ -171,6 +175,7 @@ export function useTransactionConflict(): UseTransactionConflict {
                 survivor={asking.survivor}
                 summary={asking.summary}
                 onChoose={asking.choose}
+                placement={placement}
             />
         ),
     };

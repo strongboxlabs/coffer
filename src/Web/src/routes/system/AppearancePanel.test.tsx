@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
+import { LAYOUT_STORAGE_KEY, writeLayoutPreference } from '@/lib/layoutMode';
 import { ACCENT_STORAGE_KEY, DENSITY_STORAGE_KEY, THEME_STORAGE_KEY } from '@/lib/theme';
 
 import { AppearancePanel } from './AppearancePanel';
@@ -13,6 +14,8 @@ import { AppearancePanel } from './AppearancePanel';
 // lengths density may move is pinnedLengths.test.ts's.
 
 afterEach(() => {
+    // A successful write of 'auto' also drops a preference a refused write kept.
+    writeLayoutPreference('auto');
     localStorage.clear();
     document.documentElement.removeAttribute('data-theme');
     document.documentElement.removeAttribute('data-accent');
@@ -178,6 +181,78 @@ describe('AppearancePanel', () => {
         expect(cardFor(/^compressed$/i).getAttribute('data-density')).toBe('compressed');
         expect(cardFor(/^compressed$/i).getAttribute('data-theme')).toBe('light');
         void container;
+    });
+
+    describe('the Layout row', () => {
+        const layoutButton = (name: string) =>
+            within(screen.getByRole('group', { name: 'Layout' })).getByRole('button', { name });
+
+        it('offers Automatic, Desktop and Phone as one segmented control, none of them a radio', () => {
+            render(<AppearancePanel />);
+            const group = screen.getByRole('group', { name: 'Layout' });
+            expect(within(group).getAllByRole('button').map((b) => b.textContent))
+                .toEqual(['Automatic', 'Desktop', 'Phone']);
+            // The theme, colour and density radios are the only radios on the panel.
+            expect(screen.getAllByRole('radio')).toHaveLength(10);
+        });
+
+        it('starts on Automatic when nothing is stored', () => {
+            render(<AppearancePanel />);
+            expect(layoutButton('Automatic')).toHaveAttribute('aria-pressed', 'true');
+            expect(layoutButton('Desktop')).toHaveAttribute('aria-pressed', 'false');
+            expect(layoutButton('Phone')).toHaveAttribute('aria-pressed', 'false');
+        });
+
+        it('reflects a stored choice', () => {
+            localStorage.setItem(LAYOUT_STORAGE_KEY, 'phone');
+            render(<AppearancePanel />);
+            expect(layoutButton('Phone')).toHaveAttribute('aria-pressed', 'true');
+            expect(layoutButton('Automatic')).toHaveAttribute('aria-pressed', 'false');
+        });
+
+        it('stores the choice at once, per browser, without Save; Automatic stores nothing', async () => {
+            const user = userEvent.setup();
+            render(<AppearancePanel />);
+            expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).toBeNull();
+
+            await user.click(layoutButton('Phone'));
+            expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).toBe('phone');
+            expect(layoutButton('Phone')).toHaveAttribute('aria-pressed', 'true');
+            // Save belongs to the three staged axes and stays off.
+            expect(screen.getByRole('button', { name: /^save$/i })).toBeDisabled();
+
+            await user.click(layoutButton('Desktop'));
+            expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).toBe('desktop');
+
+            await user.click(layoutButton('Automatic'));
+            expect(localStorage.getItem(LAYOUT_STORAGE_KEY)).toBeNull();
+            expect(layoutButton('Automatic')).toHaveAttribute('aria-pressed', 'true');
+        });
+
+        it('says it applies to this browser and what Automatic does', () => {
+            render(<AppearancePanel />);
+            expect(screen.getByText(
+                'Applies at once, to this browser only. Automatic gives a phone the phone layout, '
+                + 'and every other device the desktop layout.',
+            )).toBeInTheDocument();
+        });
+
+        it('leaves the staged axes and their previews alone', async () => {
+            const user = userEvent.setup();
+            const { container } = render(<AppearancePanel />);
+            const snapshot = () =>
+                [...container.querySelectorAll('span[data-theme][data-accent][data-density]')]
+                    .map((el) => [
+                        el.getAttribute('data-theme'),
+                        el.getAttribute('data-accent'),
+                        el.getAttribute('data-density'),
+                    ].join('/'));
+            const before = snapshot();
+            expect(before).toHaveLength(10);
+            await user.click(layoutButton('Phone'));
+            expect(snapshot()).toEqual(before);
+            expect(screen.getByRole('radio', { name: /^light$/i })).toBeChecked();
+        });
     });
 
     it('gives the density previews enough rows to show density', () => {

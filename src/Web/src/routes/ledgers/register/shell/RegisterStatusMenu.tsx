@@ -7,7 +7,13 @@ import {
     useReturnFocusOnClose,
 } from '@/components/ui/popoverDismissal';
 import type { RegisterStatusCounts } from '@/lib/api/register';
-import { REGISTER_STATUS_VIEWS, type StatusFilter } from './registerStatus';
+import {
+    MENU_COUNT_CLASS,
+    MENU_ROW_CLASS,
+    MENU_ROW_PICKED_CLASS,
+    PickedMark,
+} from './registerCues';
+import { REGISTER_STATUS_VIEWS, statusCountFor, type StatusFilter } from './registerStatus';
 
 // Status-view selector (redesign: Option A). Replaces the flat pill strip
 // (All / Cleared / Uncleared / … laid out separately) with a single compact
@@ -31,19 +37,7 @@ export interface RegisterStatusMenuProps {
 
 export function RegisterStatusMenu({ statusFilter, onChange, counts }: RegisterStatusMenuProps) {
     const popId = useId();
-    const countFor = (v: StatusFilter): number | null => {
-        if (!counts) return null;
-        switch (v) {
-            case 'all': return counts.all;
-            case 'cleared': return counts.cleared;
-            case 'uncleared': return counts.uncleared;
-            case 'reconciling': return counts.reconciling;
-            case 'scheduled': return counts.scheduled;
-            case 'needs_review': return counts.needsReview;
-            case 'hidden': return counts.hidden;
-            default: return null;
-        }
-    };
+    const countFor = (v: StatusFilter): number | null => statusCountFor(counts, v);
     const [open, setOpen] = useState(false);
     const rootRef = useRef<HTMLDivElement>(null);
     const toggleRef = useRef<HTMLButtonElement>(null);
@@ -109,19 +103,17 @@ export function RegisterStatusMenu({ statusFilter, onChange, counts }: RegisterS
                                 onClick={() => { onChange(v.value); setOpen(false); }}
                                 className={
                                     'flex w-full items-center justify-between px-3 py-1 text-left hover:bg-surface-hover '
-                                    + (v.value === statusFilter ? 'font-medium text-accent' : 'text-text')
+                                    + (v.value === statusFilter ? MENU_ROW_PICKED_CLASS : MENU_ROW_CLASS)
                                 }
                             >
                                 <span>{v.label}</span>
                                 <span className="ml-auto flex items-center gap-2">
                                     {countFor(v.value) !== null ? (
-                                        <span className="tabular-nums text-text-subtle">
+                                        <span className={MENU_COUNT_CLASS}>
                                             {countFor(v.value)}
                                         </span>
                                     ) : null}
-                                    {v.value === statusFilter ? (
-                                        <span aria-hidden className="text-accent">✓</span>
-                                    ) : null}
+                                    {v.value === statusFilter ? <PickedMark /> : null}
                                 </span>
                             </button>
                         </li>

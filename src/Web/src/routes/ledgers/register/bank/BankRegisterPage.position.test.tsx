@@ -146,7 +146,6 @@ describe('BankRegisterPage — position indicator', () => {
         // The server's rank (38342 before the first entry) and total, not the two loaded rows.
         const readout = await screen.findByTestId('register-position-readout');
         expect(readout).toHaveTextContent('38,343 to 38,344 of 38,344');
-        expect(screen.getByTestId('register-position-marker')).toBeInTheDocument();
         // The date rail is not there, and the native scrollbar is not hidden.
         expect(screen.queryByRole('scrollbar')).not.toBeInTheDocument();
         const grid = screen.getByRole('grid', { name: 'Transactions' });

@@ -3,6 +3,7 @@ import { Typeahead } from '@/components/ui/Typeahead';
 import { cn } from '@/lib/cn';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import type { SecuritySummary } from '@/lib/types';
+import { createSecurityRowLabel, securityLabel, securityListRules } from '../securityRanking';
 import { useIdBackedTypeahead } from './useIdBackedTypeahead';
 
 interface SecurityFieldProps {
@@ -52,8 +53,8 @@ export function SecurityField({
     holdingsSecurityIds, onCreate, label = 'Security', hideLabel = false,
 }: SecurityFieldProps) {
     const inputId = useId();
-    const getLabel = (s: SecuritySummary) =>
-        s.ticker ? `${s.ticker} · ${s.name}` : s.name;
+    const getLabel = securityLabel;
+    const rules = securityListRules(securities, holdingsSecurityIds);
     const { text, onTextChange } = useIdBackedTypeahead({
         items: securities,
         getLabel,
@@ -69,27 +70,24 @@ export function SecurityField({
                 onChange={onTextChange}
                 getKey={(s) => s.id}
                 getLabel={getLabel}
-                getSearchableText={getLabel}
+                getSearchableText={rules.getSearchableText}
                 placeholder="Ticker or name…"
                 pending={pending}
                 aria-label={label}
                 className={cn(error ? 'border-state-danger' : undefined)}
-                // Render the whole catalog; the dropdown's
-                // max-h-fixed-256px + overflow-auto provides the visual cap.
-                // The generic 8-row default would chop off holdings
-                // beyond row 8 — unacceptable for a picker whose
-                // first tier IS the user's positions.
-                maxRows={securities.length}
-                prioritize={
-                    holdingsSecurityIds && holdingsSecurityIds.size > 0
-                        ? (s) => holdingsSecurityIds.has(s.id)
-                        : undefined
-                }
+                // The whole catalog, holdings first: the rules come from
+                // securityListRules, shared with every other picker over this
+                // list. The dropdown's max-h-fixed-256px + overflow-auto provides
+                // the visual cap; the generic 8-row default would chop off
+                // holdings beyond row 8.
+                maxRows={rules.limit}
+                prioritize={rules.prioritize}
                 creationOption={
                     onCreate
                         ? {
-                            label: (q) => `+ Create new security "${q}"`,
+                            label: createSecurityRowLabel,
                             onSelect: (q) => onCreate(q),
+                            show: rules.showCreate,
                         }
                         : undefined
                 }

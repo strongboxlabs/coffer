@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
 
 import { Button } from '@/components/ui/Button';
@@ -7,40 +6,36 @@ import { ContextMenu, type ContextMenuAnchor } from '@/components/ui/ContextMenu
 import { RowActionsButton } from '@/components/ui/RowActionsButton';
 import { useFocusHandOff, useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 import { SkeletonRows } from '@/components/ui/Skeleton';
-import { useEntityConflict } from '@/components/conflict/useEntityConflict';
-import { fetchReminderDetail, unskipReminder } from '@/lib/api';
 import { cn } from '@/lib/cn';
-import { useMutation } from '@/lib/mutation';
-import { formatLedgerDateCompact, shiftDateInputValue } from '@/lib/dates';
-import { estimateTitle, isEstimating } from '@/lib/reminderEstimate';
-import type { ReminderDetail, ReminderSummary, UpcomingOccurrence } from '@/lib/types';
-import type { UnskipReminderResponse } from '@/lib/types/reminder';
+import { formatLedgerDateCompact } from '@/lib/dates';
+import type { ReminderSummary, UpcomingOccurrence } from '@/lib/types';
 
 import { ReminderEditorDialog } from '../../reminders/ReminderEditorDialog';
 import { ReminderOccurrenceModal } from '../../reminders/ReminderOccurrenceModal';
-import { HEADER_HORIZON_DAYS, overdueBySeries, willAutoPost, type OverdueSeries } from '../attention';
+import { useUnskipOccurrence } from '../../reminders/useUnskipOccurrence';
+import type { OverdueSeries } from '../attention';
+import {
+    billsRowKey, buildBillsModel, occurrenceRowFacts, occurrenceRowItems, overdueRowFacts, overdueRowItems,
+    type BillsGroup, type BillsRowHandlers,
+} from '../billsModel';
 import { useHome, useWidgetFrame, widgetDomId } from '../homeContext';
 import { Money } from '../Money';
 import { NoRemindersYet } from '../NoRemindersYet';
 import { useAgenda, useReminderList, useSchedules } from '../queries';
-import { ROW_ACTION } from '../rows';
+import { BILLS_ROW_ACCOUNT, BILLS_ROW_AMOUNT, BILLS_ROW_BREAK, BILLS_ROW_INDENT, ROW_ACTION } from '../rows';
 import { WidgetError, WidgetPanel } from '../WidgetPanel';
 
-// A row is one line from @xs/panel up. Below it, two: the date, payee and amount,
-// then the account under the payee with the actions, so the payee keeps its width.
-// The order classes move the pieces between the two layouts.
+// A row is one line where the container step in ../rows holds it. Below it, two: the
+// date, payee and amount, then the account under the payee with the actions, so the
+// payee keeps its width. The order classes move the pieces between the two layouts.
 const ROW = 'group flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1 text-sm';
 const ROW_PAYEE = 'order-1 min-w-0 flex-1 truncate';
-const ROW_AMOUNT = 'order-2 @xs/panel:order-4';
-const ROW_BREAK = 'order-3 h-0 basis-full @xs/panel:hidden';
-const ROW_INDENT = 'order-4 w-fixed-48px shrink-0 @xs/panel:hidden';
-const ROW_ACCOUNT = 'order-4 min-w-0 flex-1 truncate text-xs text-text-muted @xs/panel:order-3 @xs/panel:max-w-fixed-160px @xs/panel:flex-none';
+const ROW_AMOUNT = BILLS_ROW_AMOUNT;
+const ROW_BREAK = BILLS_ROW_BREAK;
+const ROW_INDENT = BILLS_ROW_INDENT;
+const ROW_ACCOUNT = BILLS_ROW_ACCOUNT;
 const ROW_ACTIONS = 'order-5';
 const ROW_MENU = 'order-6';
-
-type Row =
-    | { kind: 'overdue'; series: OverdueSeries }
-    | { kind: 'occurrence'; occ: UpcomingOccurrence; auto: boolean };
 
 /**
  * Reminders due: overdue (one row per series), today, the next seven days, and later
@@ -84,41 +79,16 @@ export function BillsWidget() {
         return <WidgetPanel title={title} link={link}><SkeletonRows rows={rowLimit} label="Loading bills" /></WidgetPanel>;
     }
 
-    const autoPostEnabled = schedules.data?.['reminder-auto-post']?.enabled === true;
-    const keep = (amount: number) => includeIncome || amount <= 0;
-    const amountOf = (s: OverdueSeries) =>
-        s.earliest?.amount ?? reminders.data.find((r) => r.id === s.reminderId)?.amount ?? 0;
-
-    const overdue = overdueBySeries(agenda.data, reminders.data, home.today).filter((s) => keep(amountOf(s)));
-    const last = shiftDateInputValue(home.today, horizon);
-    const weekEnd = shiftDateInputValue(home.today, HEADER_HORIZON_DAYS);
-    const ahead = agenda.data
-        .filter((o) => o.date >= home.today && o.date <= last && keep(o.amount))
-        .filter((o) => o.kind === 'reminder' || showPosted)
-        .sort((a, b) => a.date.localeCompare(b.date) || (a.payee ?? '').localeCompare(b.payee ?? ''));
-
-    const groups: { label: string; rows: Row[] }[] = [
-        { label: 'Overdue', rows: overdue.map((series) => ({ kind: 'overdue' as const, series })) },
-        { label: 'Today', rows: ahead.filter((o) => o.date === home.today).map(toRow) },
-        { label: `Next ${HEADER_HORIZON_DAYS} days`, rows: ahead.filter((o) => o.date > home.today && o.date <= weekEnd).map(toRow) },
-        {
-            label: `Later · to ${formatLedgerDateCompact(last)}`,
-            rows: ahead.filter((o) => o.date > weekEnd).map(toRow),
-        },
-    ];
-    function toRow(occ: UpcomingOccurrence): Row {
-        return { kind: 'occurrence', occ, auto: willAutoPost(occ, home.today, autoPostEnabled) };
-    }
-
-    // The row limit runs across the groups in order, so overdue is never the part cut.
-    let budget = rowLimit;
-    const shown = groups.map((g) => {
-        const rows = g.rows.slice(0, Math.max(0, budget));
-        budget -= rows.length;
-        return { ...g, rows };
-    }).filter((g) => g.rows.length > 0);
-    const total = groups.reduce((n, g) => n + g.rows.length, 0);
-    const hidden = total - shown.reduce((n, g) => n + g.rows.length, 0);
+    const { shown, total, hidden, last, amountOf } = buildBillsModel({
+        agenda: agenda.data,
+        reminders: reminders.data,
+        today: home.today,
+        autoPostEnabled: schedules.data?.['reminder-auto-post']?.enabled === true,
+        horizonDays: horizon,
+        rowLimit,
+        includeIncome,
+        showPosted,
+    });
 
     return (
         <WidgetPanel title={title} link={link}>
@@ -157,31 +127,20 @@ export function BillsWidget() {
 }
 
 /**
- * A row's key: one per overdue series, one per occurrence. A posted occurrence
- * is its own row; a skip and its undo keep the row, whose Post or skip… and
- * Undo take each other's place (OccurrenceRow).
- */
-function rowKey(row: Row): string {
-    return row.kind === 'overdue'
-        ? row.series.reminderId
-        : `${row.occ.reminderId}_${row.occ.date}_${row.occ.kind === 'scheduled' ? 'posted' : 'due'}`;
-}
-
-/**
  * The groups of rows. A row posted or skipped leaves its group (an overdue series
  * caught up, an occurrence no longer due), and its Post or skip… and kebab with it:
  * focus goes to the same control on the next row, else the previous row, else the
  * widget's panel, as To review's does (ADR-0023 §L).
  */
 function BillsGroups({ shown, amountOf, reminders, onAct, onEdit }: {
-    shown: readonly { label: string; rows: Row[] }[];
+    shown: readonly BillsGroup[];
     amountOf: (s: OverdueSeries) => number;
     reminders: readonly ReminderSummary[];
     onAct: (occ: UpcomingOccurrence) => void;
     onEdit: (reminderId: string) => void;
 }) {
     const frame = useWidgetFrame();
-    const drawn = shown.flatMap((g) => g.rows.map(rowKey));
+    const drawn = shown.flatMap((g) => g.rows.map(billsRowKey));
     const panelId = widgetDomId(frame.widget.id);
     const panel = useMemo(() => ({ get current() { return document.getElementById(panelId); } }), [panelId]);
     const actControl = useRowRemovalFocus(drawn, panel);
@@ -193,7 +152,7 @@ function BillsGroups({ shown, amountOf, reminders, onAct, onEdit }: {
                     <h3 className="px-4 pt-2 text-[0.625rem] font-semibold uppercase tracking-wider text-text-subtle">{g.label}</h3>
                     <ul>
                         {g.rows.map((row) => {
-                            const key = rowKey(row);
+                            const key = billsRowKey(row);
                             return row.kind === 'overdue'
                                 ? <OverdueRow key={key} series={row.series} amount={amountOf(row.series)} reminders={reminders}
                                     onAct={onAct} onEdit={onEdit} actRef={actControl(key)} menuRef={menuControl(key)} />
@@ -227,28 +186,11 @@ function OverdueRow({ series, amount, reminders, onAct, onEdit, actRef, menuRef 
     const home = useHome();
     const navigate = useNavigate();
     const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
-    const name = series.payee ?? 'Untitled reminder';
-    const earliest = series.earliest;
-    // The series' source account's currency, from its earliest occurrence or, for a
-    // series overdue past the agenda's window, from the series itself. None for a
-    // series with no single source: its amount is then a dash, never dollars.
-    const summary = reminders.find((r) => r.id === series.reminderId);
-    const currency = earliest?.currencyCode ?? summary?.currencyCode ?? null;
-    // The amount is the earliest occurrence's, else the series' own (amountOf), so
-    // whether it is an estimate is read from the same one.
-    const estimateSource = earliest ?? summary;
-    const estimate = currency !== null && isEstimating(estimateSource) ? estimateTitle(estimateSource.estimate) : null;
-    const since = series.overdueSince;
-    const items = [
-        ...(home.canEdit && earliest ? [{ id: 'act', label: 'Post or skip…', onSelect: () => onAct(earliest) }] : []),
-        ...(home.canEdit && series.latest && series.count > 1
-            ? [{ id: 'latest', label: `Post the latest (skips ${series.count - 1} earlier)…`, onSelect: () => onAct(series.latest!) }]
-            : []),
-        ...(home.canEdit && reminders.some((r) => r.id === series.reminderId)
-            ? [{ id: 'edit', label: 'Edit series…', onSelect: () => onEdit(series.reminderId) }]
-            : []),
-        { id: 'open', label: 'Open in Reminders', onSelect: () => void navigate({ to: '/ledgers/$ledgerId/reminders', params: { ledgerId: home.ledgerId } }) },
-    ];
+    const { name, earliest, currency, estimate, since } = overdueRowFacts(series, reminders);
+    const items = overdueRowItems(series, reminders, {
+        canEdit: home.canEdit, onAct, onEdit,
+        onOpenReminders: () => void navigate({ to: '/ledgers/$ledgerId/reminders', params: { ledgerId: home.ledgerId } }),
+    } satisfies BillsRowHandlers);
     return (
         <li
             className={cn(ROW, 'bg-state-warning-soft/40 shadow-[inset_3px_0_0_var(--color-state-warning)]')}
@@ -293,42 +235,16 @@ function OccurrenceRow({ occ, auto, onAct, onEdit, actRef, menuRef }: {
 }) {
     const home = useHome();
     const navigate = useNavigate();
-    const queryClient = useQueryClient();
     const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
-    const name = occ.payee ?? 'Untitled reminder';
-    // The series' source account's currency; none for a series with no single source.
-    const currency = occ.currencyCode ?? null;
-    const estimate = currency !== null && isEstimating(occ) ? estimateTitle(occ.estimate) : null;
-    const manual = occ.kind === 'reminder' && !auto;
-    const items = [
-        ...(home.canEdit && manual ? [{ id: 'act', label: 'Post or skip…', onSelect: () => onAct(occ) }] : []),
-        ...(home.canEdit ? [{ id: 'edit', label: 'Edit series…', onSelect: () => onEdit(occ.reminderId) }] : []),
-        { id: 'open', label: 'Open in Reminders', onSelect: () => void navigate({ to: '/ledgers/$ledgerId/reminders', params: { ledgerId: home.ledgerId } }) },
-    ];
+    const { name, currency, estimate, manual } = occurrenceRowFacts(occ, auto);
+    const items = occurrenceRowItems(occ, manual, {
+        canEdit: home.canEdit, onAct, onEdit,
+        onOpenReminders: () => void navigate({ to: '/ledgers/$ledgerId/reminders', params: { ledgerId: home.ledgerId } }),
+    } satisfies BillsRowHandlers);
 
-    // Undo is pending until the restore and the refetch it starts have landed:
-    // a second press sends nothing (ADR-0023 §L), and a refusal is shown.
-    // An occurrence carries no version, so the series' is read from the server when Undo is
-    // pressed (FU-100, ADR-0126), never from the reminders list: that list is not on screen
-    // on the home screen, so its cache can hold a version older than this session's own skip.
-    const conflict = useEntityConflict();
-    const unskip = useMutation({
-        mutationFn: async () => {
-            const version = (await queryClient.fetchQuery({
-                queryKey: ['reminders', 'detail', home.ledgerId, occ.reminderId],
-                queryFn: () => fetchReminderDetail(home.ledgerId, occ.reminderId),
-                staleTime: 0,
-            })).version;
-            return conflict.guard<UnskipReminderResponse, ReminderDetail>({
-                noun: 'reminder',
-                action: 'change',
-                version,
-                send: (v) => unskipReminder(home.ledgerId, occ.reminderId, occ.date, v),
-            });
-        },
-        // Use current also lands here: nothing was sent, and the lists show the series now.
-        onSuccess: () => queryClient.invalidateQueries({ queryKey: ['reminders'] }),
-    });
+    // Undo is pending until the restore and the refetch it starts have landed: a second press
+    // sends nothing (ADR-0023 §L), and a refusal is shown (useUnskipOccurrence).
+    const { unskip, conflict } = useUnskipOccurrence(home.ledgerId);
 
     // A skip that lands replaces Post or skip… with Undo, and an undo that
     // lands puts Post or skip… back (or "auto-posts", and then the row's
@@ -392,7 +308,7 @@ function OccurrenceRow({ occ, auto, onAct, onEdit, actRef, menuRef }: {
                     {home.canEdit ? (
                         <>
                             {' · '}
-                            <Button ref={undoRefs} variant="link" size="xs" pending={unskip.isPending} onClick={() => unskip.mutate()}>Undo</Button>
+                            <Button ref={undoRefs} variant="link" size="xs" pending={unskip.isPending} onClick={() => unskip.mutate(occ)}>Undo</Button>
                             {unskip.isError ? (
                                 <span role="alert" className="ml-2 text-state-danger">Could not restore that occurrence.</span>
                             ) : null}

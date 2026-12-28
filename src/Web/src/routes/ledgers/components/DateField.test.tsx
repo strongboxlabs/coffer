@@ -37,6 +37,33 @@ describe('DateField', () => {
         expect(onChange).toHaveBeenLastCalledWith('2026-03-05');
     });
 
+    it('keeps the same focused input when an error appears and clears', () => {
+        const onChange = vi.fn();
+        const { rerender } = render(<DateField label="Date" value="2026-03-04" onChange={onChange} />);
+        const input = screen.getByLabelText('Date');
+        input.focus();
+
+        rerender(<DateField label="Date" value="" onChange={onChange} error="Date is required." />);
+        expect(screen.getByLabelText('Date')).toBe(input);
+        expect(input).toHaveFocus();
+        expect(input).toHaveAttribute('aria-invalid', 'true');
+        const message = screen.getByText('Date is required.');
+        expect(input.getAttribute('aria-describedby')).toBe(message.id);
+
+        rerender(<DateField label="Date" value="2026-03-04" onChange={onChange} />);
+        expect(screen.getByLabelText('Date')).toBe(input);
+        expect(input).toHaveFocus();
+        expect(input).not.toHaveAttribute('aria-describedby');
+    });
+
+    it('shows no message and marks nothing invalid when bare, whatever error it is given', () => {
+        render(<DateField bare label="Tax date" id="tax" value="" onChange={vi.fn()} error="Date is required." />);
+        const input = screen.getByLabelText('Tax date');
+        expect(screen.queryByText('Date is required.')).toBeNull();
+        expect(input).not.toHaveAttribute('aria-invalid');
+        expect(input).not.toHaveAttribute('aria-describedby');
+    });
+
     it('reports typed dates through onChange', () => {
         const { input, onChange } = setup();
         fireEvent.change(input, { target: { value: '2026-03-04' } });

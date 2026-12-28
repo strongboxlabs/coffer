@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { postingIssues, validatePostings } from './validation';
+import { DATE_REQUIRED, postedDateIssue, postingIssues, validatePostings } from './validation';
 import { emptyDraft, prefillToDraft, seedToDraft, type PostingDraft } from './postingDraft';
 import { secondAmountSide, type SecondAmountContext } from './secondAmount';
 import type { AccountSummary } from '@/lib/types';
@@ -324,5 +324,16 @@ describe('the second amount', () => {
         const onCategory = (p: PostingDraft) => secondAmountSide(p, ctx('eur-category', 'USD'));
         expect(onCategory(draft({ counterpartyId: 'eur-bank' }))).toBeNull();
         expect(validatePostings([draft({ counterpartyId: 'eur-bank' })], onCategory)).toEqual([]);
+    });
+});
+
+describe('postedDateIssue', () => {
+    it('accepts a date', () => {
+        expect(postedDateIssue('2026-05-21')).toBeNull();
+    });
+
+    it.each(['', '   '])('refuses a blank date (%j) in the investment editor\'s words', (blank) => {
+        expect(postedDateIssue(blank)).toBe(DATE_REQUIRED);
+        expect(DATE_REQUIRED).toBe('Date is required.');
     });
 });

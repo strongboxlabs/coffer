@@ -1,18 +1,11 @@
 import { useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { ChevronDown } from 'lucide-react';
 
-import { fetchReportLines, fetchReportLinesCsv, reportLinesQuery } from '@/lib/api';
-import { triggerDownload } from '@/lib/download';
-import { errorMessage } from '@/lib/errorMessage';
 import { Button } from '@/components/ui/Button';
 import { ContextMenu, type ContextMenuAnchor, type ContextMenuItem } from '@/components/ui/ContextMenu';
 import type { ReportSpec } from '@/types/report';
 
-import { csvBlob } from './reportExport';
-
-/** A count as the reader's locale groups its thousands. */
-const COUNT = new Intl.NumberFormat();
+import { useReportCsvItems } from './useCsvExport';
 
 /**
  * A report's Export menu (ADR-0117 D7): the table as CSV, every transaction behind
@@ -51,66 +44,16 @@ export function ExportMenu({ ledgerId, question, table, transactions, serverCsv 
     serverCsv?: { label: string; fileName: string; fetch: () => Promise<Blob>; count?: number };
 }) {
     const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
-    const [busy, setBusy] = useState(false);
-    const [failure, setFailure] = useState<{ question: string; message: string } | null>(null);
     const buttonRef = useRef<HTMLButtonElement>(null);
 
-    // How many lines the file will hold, when the report does not already know:
-    // one line read for the count it comes with, and only while the menu is open.
-    const countQuery = useQuery({
-        queryKey: ['report-lines', ledgerId, transactions ? reportLinesQuery(transactions.spec, null).toString() : '', 'count'],
-        queryFn: () => fetchReportLines(ledgerId, transactions!.spec, null, 0, 1),
-        enabled: menu !== null && transactions !== undefined && transactions.count === undefined,
-    });
-    const count = transactions?.count ?? countQuery.data?.count;
+    const csv = useReportCsvItems({ ledgerId, question, table, transactions, serverCsv, open: menu !== null });
 
-    const run = async (what: string, work: () => Promise<void>) => {
-        // The question on screen at the press, which the file answers.
-        const asked = question;
-        setFailure(null);
-        setBusy(true);
-        try {
-            await work();
-        } catch (e) {
-            setFailure({ question: asked, message: errorMessage(e, `Could not export the ${what}.`) });
-        } finally {
-            setBusy(false);
-        }
-    };
-    const shownFailure = failure !== null && failure.question === question ? failure.message : null;
-
-    const items: ContextMenuItem[] = [];
-    if (table) {
-        items.push({
-            id: 'table',
-            label: 'Table as CSV',
-            shortcutHint: 'as shown',
-            onSelect: () => void run('table', async () => {
-                triggerDownload(csvBlob(await table.build()), table.fileName);
-            }),
-        });
-    }
-    if (transactions) {
-        items.push({
-            id: 'transactions',
-            label: 'Transactions as CSV',
-            shortcutHint: count === undefined ? undefined : `all ${COUNT.format(count)}`,
-            onSelect: () => void run('transactions', async () => {
-                const blob = await fetchReportLinesCsv(ledgerId, transactions.spec, null, transactions.fileName);
-                triggerDownload(blob, transactions.fileName);
-            }),
-        });
-    }
-    if (serverCsv) {
-        items.push({
-            id: 'server-csv',
-            label: serverCsv.label,
-            shortcutHint: serverCsv.count === undefined ? undefined : `all ${COUNT.format(serverCsv.count)}`,
-            onSelect: () => void run(serverCsv.label.replace(/ as CSV$/, '').toLowerCase(), async () => {
-                triggerDownload(await serverCsv.fetch(), serverCsv.fileName);
-            }),
-        });
-    }
+    const items: ContextMenuItem[] = csv.items.map((item) => ({
+        id: item.id,
+        label: item.label,
+        shortcutHint: item.hint,
+        onSelect: item.run,
+    }));
     items.push({ id: 'print', label: 'Print', onSelect: () => window.print() });
 
     return (
@@ -121,7 +64,7 @@ export function ExportMenu({ ledgerId, question, table, transactions, serverCsv 
                 variant="secondary"
                 aria-haspopup="menu"
                 aria-expanded={menu !== null}
-                pending={busy}
+                pending={csv.busy}
                 onClick={() => {
                     const r = buttonRef.current!.getBoundingClientRect();
                     setMenu({ x: r.left, y: r.bottom + 4 });
@@ -131,7 +74,7 @@ export function ExportMenu({ ledgerId, question, table, transactions, serverCsv 
                 <ChevronDown aria-hidden className="size-icon-sm text-text-subtle" />
             </Button>
             {menu ? <ContextMenu anchor={menu} items={items} label="Export" onClose={() => setMenu(null)} /> : null}
-            {shownFailure ? <p role="alert" className="text-[0.6875rem] text-state-danger">{shownFailure}</p> : null}
+            {csv.failure ? <p role="alert" className="text-[0.6875rem] text-state-danger">{csv.failure}</p> : null}
         </div>
     );
 }

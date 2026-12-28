@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { CornerUpLeft } from 'lucide-react';
 
 import { cn } from '@/lib/cn';
+import { inheritedLabel } from '@/lib/registerRowFacts';
 
 /**
  * The "comes from the other side" marker: a small corner arrow drawn before a
@@ -17,7 +18,7 @@ import { cn } from '@/lib/cn';
  * the marker says where the value lives without taking width in the row.
  */
 export function InheritedMarker({ from, className }: { from: string | null | undefined; className?: string }) {
-    const label = from ? `From ${from}` : 'From the other side';
+    const label = inheritedLabel(from);
     return (
         <span
             role="img"

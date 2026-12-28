@@ -17,14 +17,15 @@ namespace Coffer.Api.Mcp;
 /// (<see cref="ReportLinesEndpoints.ReadListing"/>). Every other report reads its own keys
 /// after the one reader, by its kind's reader (<see cref="ReportKindSpecReader"/>), the
 /// one each of its endpoints reads a request with, with that kind's defaults (ADR-0118). A
-/// Returns spec's window has defaults of its own, the ones the app opens it with: since
-/// inception unless it names a window, by month unless by quarter or year.</para>
+/// Returns or Holdings performance spec's window has defaults of its own, the ones the app
+/// opens it with: since inception unless it names a window, by month unless by quarter or
+/// year.</para>
 /// <para>The kind is matched as the app matches it, exactly: a spec marked with one of the
 /// catalog's keys is that report, and any other is Income and Expenses.</para>
 /// </remarks>
 /// <param name="Kind">The catalog key of the report it is: <see cref="IncomeAndExpenses"/>,
-/// <see cref="Transactions"/>, <see cref="Returns"/> or one of the seven kinds of
-/// ADR-0118 (<see cref="NetWorth"/> …).</param>
+/// <see cref="Transactions"/>, <see cref="Returns"/>, <see cref="HoldingsPerformance"/>
+/// (ADR-0127) or one of the seven kinds of ADR-0118 (<see cref="NetWorth"/> …).</param>
 /// <param name="Spec">The question as the one spec reader reads it. For Returns, its window
 /// and interval (<see cref="ReportSpec.TimeBucket"/>); for another kind, what that kind's
 /// own spec carries as its window, if it has one. Fields a kind does not read are
@@ -79,9 +80,18 @@ internal sealed record SavedReportQuestion(
     /// <summary>The catalog key of the Loan schedule report.</summary>
     public const string LoanSchedule = "loan-schedule";
 
+    /// <summary>The catalog key of the Holdings performance report.</summary>
+    public const string HoldingsPerformance = "holdings-performance";
+
     /// <summary>Every kind a spec can name; anything else is Income and Expenses.</summary>
     private static readonly string[] NamedKinds =
-        [Transactions, Returns, NetWorth, Balances, Portfolio, Allocation, Gains, InvestmentIncome, LoanSchedule];
+    [
+        Transactions, Returns, NetWorth, Balances, Portfolio, Allocation, Gains, InvestmentIncome, LoanSchedule,
+        HoldingsPerformance,
+    ];
+
+    /// <summary>Holdings performance: its question. Set only on that kind.</summary>
+    public HoldingsPerformanceSpec? HoldingsSpec { get; init; }
 
     /// <summary>Net worth: its question. Set only on that kind.</summary>
     public NetWorthSpec? NetWorthSpec { get; init; }
@@ -161,6 +171,14 @@ internal sealed record SavedReportQuestion(
             case LoanSchedule:
                 if (ReportKindSpecReader.ReadLoanSchedule(spec, values, out var loan) is { } badLoan) return badLoan;
                 question = new SavedReportQuestion(LoanSchedule, spec) { LoanSpec = loan };
+                return null;
+
+            case HoldingsPerformance:
+                if (ReportKindSpecReader.ReadHoldingsPerformance(spec, values, out var holdings) is { } badHoldings)
+                    return badHoldings;
+                // A symbol the app would not send is no benchmark, as Returns reads it.
+                holdings = holdings! with { Benchmark = BenchmarkSymbol.IsValid(holdings.Benchmark) ? holdings.Benchmark : null };
+                question = new SavedReportQuestion(HoldingsPerformance, holdings.Window) { HoldingsSpec = holdings };
                 return null;
 
             default:

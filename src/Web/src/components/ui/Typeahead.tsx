@@ -15,6 +15,8 @@ import { cn } from '@/lib/cn';
 import { useFieldSizeClass } from './fieldSize';
 import { pendingTextProps } from './pending';
 import { happenedInside } from './popoverDismissal';
+import { creationRowShown, rankItems } from './typeaheadMatches';
+import { useTypeaheadKeys } from './useTypeaheadKeys';
 
 // Typeahead — controlled input with a filtered-suggestion popover.
 //
@@ -118,45 +120,6 @@ export interface TypeaheadProps<T> {
 
 const DEFAULT_MAX_ROWS = 8;
 
-function filterItems<T>(
-    items: readonly T[],
-    query: string,
-    getSearchableText: (item: T) => string,
-    limit: number,
-): T[] {
-    const trimmed = query.trim();
-    if (trimmed.length === 0) return items.slice(0, limit);
-    const needle = trimmed.toLowerCase();
-    const matches: T[] = [];
-    for (const item of items) {
-        if (getSearchableText(item).toLowerCase().includes(needle)) {
-            matches.push(item);
-            if (matches.length >= limit) break;
-        }
-    }
-    return matches;
-}
-
-/** Substring match without a row limit — caller is responsible for
- *  slicing. Used by the prioritized path so the partition can run
- *  over the whole match set before the limit is applied. */
-function filterItemsAll<T>(
-    items: readonly T[],
-    query: string,
-    getSearchableText: (item: T) => string,
-): readonly T[] {
-    const trimmed = query.trim();
-    if (trimmed.length === 0) return items;
-    const needle = trimmed.toLowerCase();
-    const matches: T[] = [];
-    for (const item of items) {
-        if (getSearchableText(item).toLowerCase().includes(needle)) {
-            matches.push(item);
-        }
-    }
-    return matches;
-}
-
 function TypeaheadInner<T>(
     {
         items,
@@ -188,67 +151,32 @@ function TypeaheadInner<T>(
     const inputRef = useRef<HTMLInputElement | null>(null);
 
     const [isOpen, setIsOpen] = useState(false);
-    const [highlightIndex, setHighlightIndex] = useState(-1);
 
     const searchableText = getSearchableText ?? getLabel;
-    const filtered = useMemo(() => {
-        // Without prioritize, the old filter+limit path is fine.
-        if (!prioritize) {
-            return filterItems(items, value, searchableText, maxRows);
-        }
-        // With prioritize, the limit must apply AFTER the partition
-        // — otherwise the limit slices off the first N input items
-        // (typically alphabetical) before priority items get a
-        // chance to bubble up, and the holdings-first feature
-        // silently degrades to alphabetical-first whenever the user
-        // doesn't type. Match over the full list, then partition,
-        // then slice.
-        const matchedAll = filterItemsAll(items, value, searchableText);
-        const priority: T[] = [];
-        const rest: T[] = [];
-        for (const item of matchedAll) {
-            (prioritize(item) ? priority : rest).push(item);
-        }
-        return [...priority, ...rest].slice(0, maxRows);
-    }, [items, value, searchableText, maxRows, prioritize]);
-
-    // Index of the first non-priority item — used to render a
-    // divider above it. -1 when no divider is needed (all items
-    // are priority, or none are).
-    const dividerIndex = useMemo(() => {
-        if (!prioritize) return -1;
-        const firstNonPriority = filtered.findIndex((item) => !prioritize(item));
-        // No priority items, or all items are priority → no divider.
-        if (firstNonPriority === -1 || firstNonPriority === 0) return -1;
-        return firstNonPriority;
-    }, [filtered, prioritize]);
+    // Filter, priority partition, limit and divider: see typeaheadMatches.ts.
+    const ranked = useMemo(
+        () => rankItems({
+            items, query: value, getSearchableText: searchableText, limit: maxRows, prioritize,
+        }),
+        [items, value, searchableText, maxRows, prioritize],
+    );
+    const filtered = ranked.items;
+    // Index of the first non-priority item, where a divider is drawn above it.
+    const dividerIndex = ranked.dividerIndex;
 
     const trimmedQuery = value.trim();
     const showCreationRow =
         creationOption !== undefined
-        && trimmedQuery.length > 0
-        && (creationOption.show?.(trimmedQuery, filtered.length > 0) ?? true);
-    // Index of the creation row in the keyboard-nav sequence
-    // (positions after all filtered items). -1 when not shown.
-    const creationRowIndex = showCreationRow ? filtered.length : -1;
-    const totalSelectable = filtered.length + (showCreationRow ? 1 : 0);
+        && creationRowShown(value, filtered.length > 0, creationOption.show);
+    // The highlight and what Enter / Tab take: useTypeaheadKeys.ts. The creation
+    // row sits after all filtered items in the keyboard-nav sequence.
+    const {
+        highlightIndex, setHighlightIndex, creationRowIndex, totalSelectable, step, taken,
+    } = useTypeaheadKeys({ rows: filtered, creationRow: showCreationRow, open: isOpen });
     // What the user sees. `isOpen` alone is not it: the field is "open" from
     // the moment it takes focus, and with nothing matching there is no list.
     // A pending field offers nothing to pick.
     const listShown = isOpen && totalSelectable > 0 && pending !== true;
-
-    // Reset highlight when the filtered set shifts under us.
-    // First filtered item wins; if there are none but a creation
-    // row is visible, highlight that so Enter still does something.
-    useEffect(() => {
-        if (filtered.length > 0) {
-            setHighlightIndex(0);
-        } else if (showCreationRow) {
-            setHighlightIndex(0);
-        } else {
-            setHighlightIndex(-1);
-        }
-    }, [filtered, showCreationRow]);
 
     const setInputRef = useCallback(
         (node: HTMLInputElement | null) => {
@@ -297,9 +225,7 @@ function TypeaheadInner<T>(
                 setIsOpen(true);
                 return;
             }
-            setHighlightIndex((prev) =>
-                totalSelectable === 0 ? -1 : (prev + 1) % totalSelectable,
-            );
+            step(1);
             return;
         }
         if (event.key === 'ArrowUp') {
@@ -308,38 +234,24 @@ function TypeaheadInner<T>(
                 setIsOpen(true);
                 return;
             }
-            setHighlightIndex((prev) =>
-                totalSelectable === 0
-                    ? -1
-                    : (prev - 1 + totalSelectable) % totalSelectable,
-            );
+            step(-1);
             return;
         }
-        if (event.key === 'Enter') {
-            if (isOpen && highlightIndex === creationRowIndex && showCreationRow) {
-                event.preventDefault();
-                pickCreation();
-                return;
-            }
-            if (isOpen && highlightIndex >= 0 && filtered[highlightIndex] !== undefined) {
-                // Take the highlight — prevent default so the form
-                // doesn't also try to submit on this Enter.
-                event.preventDefault();
-                pickItem(filtered[highlightIndex]!);
-                return;
-            }
-            // No highlight to pick → let the parent form catch Enter
-            // (e.g., to submit). Fall through to parent's onKeyDown.
+        // No highlight to pick → Enter falls through to the parent's onKeyDown
+        // (e.g., to submit).
+        if (event.key === 'Enter' && taken !== null) {
+            // Take the highlight — prevent default so the form
+            // doesn't also try to submit on this Enter.
+            event.preventDefault();
+            if (taken.kind === 'creation') pickCreation();
+            else pickItem(taken.item);
+            return;
         }
-        if (event.key === 'Tab') {
-            if (isOpen && highlightIndex === creationRowIndex && showCreationRow) {
-                pickCreation();
-            } else if (isOpen && highlightIndex >= 0 && filtered[highlightIndex] !== undefined) {
-                // Apply highlight then let focus advance naturally —
-                // no preventDefault.
-                pickItem(filtered[highlightIndex]!);
-            }
-            // Tab always bubbles; parent gets it too.
+        if (event.key === 'Tab' && taken !== null) {
+            // Apply highlight then let focus advance naturally — no
+            // preventDefault. Tab always bubbles; parent gets it too.
+            if (taken.kind === 'creation') pickCreation();
+            else pickItem(taken.item);
         }
         if (event.key === 'Escape' && listShown) {
             // This Escape dismissed the suggestions, nothing more. Marked

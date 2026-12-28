@@ -130,26 +130,46 @@ export function collapseNotes(
     };
 }
 
+/** One tag-limit defect: its sentence, and the posting it is about. */
+export interface NotesIssue {
+    message: string;
+    /** The 0-based index of the posting whose tag set it is, or null for the transaction's own. */
+    postingIndex: number | null;
+}
+
 /**
- * Tag-limit messages, mirroring the server: only a set that GROWS past the
+ * Tag-limit defects, mirroring the server: only a set that GROWS past the
  * limit is refused. Line sets count only on a split; a one-posting result has
- * no line notes.
+ * no line notes. The structured form of `notesIssues`: the same sentences, each
+ * with the posting it names, so a screen can send the reader to that line.
  */
+export function notesIssueItems(args: {
+    tags: readonly string[];
+    tagBaseline: number;
+    postings: readonly Pick<PostingDraft, 'tags' | 'tagBaseline'>[];
+}): NotesIssue[] {
+    const issues: NotesIssue[] = [];
+    if (!tagCountAccepted(args.tagBaseline, args.tags.length)) {
+        issues.push({ message: `This tag set can't grow past ${TAG_LIMIT} tags.`, postingIndex: null });
+    }
+    if (args.postings.length > 1) {
+        args.postings.forEach((p, i) => {
+            if (!tagCountAccepted(p.tagBaseline, p.tags.length)) {
+                issues.push({
+                    message: `Posting ${i + 1}: this tag set can't grow past ${TAG_LIMIT} tags.`,
+                    postingIndex: i,
+                });
+            }
+        });
+    }
+    return issues;
+}
+
+/** The tag-limit sentences alone (see `notesIssueItems`). */
 export function notesIssues(args: {
     tags: readonly string[];
     tagBaseline: number;
     postings: readonly Pick<PostingDraft, 'tags' | 'tagBaseline'>[];
 }): string[] {
-    const issues: string[] = [];
-    if (!tagCountAccepted(args.tagBaseline, args.tags.length)) {
-        issues.push(`This tag set can't grow past ${TAG_LIMIT} tags.`);
-    }
-    if (args.postings.length > 1) {
-        args.postings.forEach((p, i) => {
-            if (!tagCountAccepted(p.tagBaseline, p.tags.length)) {
-                issues.push(`Posting ${i + 1}: this tag set can't grow past ${TAG_LIMIT} tags.`);
-            }
-        });
-    }
-    return issues;
+    return notesIssueItems(args).map((i) => i.message);
 }

@@ -1,6 +1,6 @@
 # 0058 — UI/UX consolidation pass: shared overlay/state primitives, sidebar destinations, settings consolidation, register polish
 
-Status: Accepted; amended 2026-10-20 by [ADR-0106](0106-folders-replace-tabs.md) (the account filter tabs are gone); the Settings Dashboard tab was later removed by [ADR-0109](0109-overview-is-an-attention-first-home.md) (the Overview is customised in place)
+Status: Accepted; amended 2026-10-20 by [ADR-0106](0106-folders-replace-tabs.md) (the account filter tabs are gone); the Settings Dashboard tab was later removed by [ADR-0109](0109-overview-is-an-attention-first-home.md) (the Overview is customised in place); amended 2026-12-24 by [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md) (Sync all is offered to an owner or editor only, and says when it is refused)
 
 ## Context
 
@@ -44,6 +44,10 @@ This pass consolidates the surface; it refines (does not supersede) ADR-0021,
 3. **Sync affordances.** Ledger-wide "Sync all" is an icon button beside the
    ledger picker (shown only when the ledger has connections); the per-account
    register button is relabeled "Sync account". Three scopes, three homes.
+   *(Amended 2026-12-24, [ADR-0134](0134-phone-layout-for-bank-registers-the-overview-and-reminders.md):
+   Sync all is offered to an owner or editor only, because the server refuses a viewer, and a refused
+   sync now says so instead of failing silently. The phone's Go to sheet offers it the same way, through
+   the same hook.)*
 
 4. **Settings consolidation.** One tabbed surface: **General** (ledger name +
    balance-health maintenance + danger-zone delete — rename/delete are inert

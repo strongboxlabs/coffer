@@ -32,7 +32,7 @@ const LIABILITIES_FILL = 'fill-mark-danger/35';
  * The marker is HTML over the plot, not SVG: the plot's viewBox stretches unevenly
  * with its box, which would draw a dot as an ellipse.
  */
-export function NetWorthChart({ points, currency, today, bucket, drilled = null, onOpen, fit = false }: {
+export function NetWorthChart({ points, currency, today, bucket, drilled = null, onOpen, fit = false, touch = false }: {
     points: readonly NetWorthHistoryPoint[];
     currency: string;
     /** The user's today, `yyyy-MM-dd`: its point is to date, hatched. */
@@ -43,6 +43,12 @@ export function NetWorthChart({ points, currency, today, bucket, drilled = null,
     onOpen?: (day: string) => void;
     /** In a tile: the plot takes what the labels and the legend leave. */
     fit?: boolean;
+    /**
+     * A touch chart (ADR-0135): a press on a column is the whole interaction, so nothing hovers: no
+     * hint is drawn over the plot (the page says the selected point), the column `drilled` names is
+     * the one marked, and the key is set at the phone's 13px.
+     */
+    touch?: boolean;
 }) {
     const hintId = useId();
     const [hinted, setHinted] = useState<number | null>(null);
@@ -93,7 +99,7 @@ export function NetWorthChart({ points, currency, today, bucket, drilled = null,
         buttons.current[next]?.focus();
     };
 
-    const hintedPoint = hinted === null ? undefined : points[hinted];
+    const hintedPoint = hinted === null || touch ? undefined : points[hinted];
     const hint = hintedPoint !== undefined && hinted !== null ? (() => {
         const left = (b.center(hinted) - b.width / 2) / VB_W * 100;
         const right = (b.center(hinted) + b.width / 2) / VB_W * 100;
@@ -118,7 +124,7 @@ export function NetWorthChart({ points, currency, today, bucket, drilled = null,
 
     // The marked columns: the one pointed at (or focused) and the one whose balances are open.
     const drilledIndex = drilled === null ? -1 : days.indexOf(drilled);
-    const marked = [...new Set([hinted, drilledIndex])]
+    const marked = [...new Set([touch ? null : hinted, drilledIndex])]
         .filter((i): i is number => i !== null && i >= 0 && openable(i));
     const columnStyle = (i: number) => ({ left: pct(i * b.width, VB_W), width: pct(b.width, VB_W) });
     // Round the bar, assets' top to liabilities' foot, 2px proud of it; a point with
@@ -198,10 +204,10 @@ export function NetWorthChart({ points, currency, today, bucket, drilled = null,
                                         tabIndex={i === stop ? 0 : -1}
                                         onClick={() => onOpen(days[i]!)}
                                         onKeyDown={(e) => onKey(e, i)}
-                                        onFocus={() => { setActive(i); setHinted(i); }}
+                                        onFocus={() => { setActive(i); if (!touch) setHinted(i); }}
                                         onBlur={() => setHinted((h) => (h === i ? null : h))}
-                                        onMouseEnter={() => setHinted(i)}
-                                        onMouseLeave={() => setHinted((h) => (h === i ? null : h))}
+                                        onMouseEnter={touch ? undefined : () => setHinted(i)}
+                                        onMouseLeave={touch ? undefined : () => setHinted((h) => (h === i ? null : h))}
                                         // Transparent: the band and the outline mark it (above),
                                         // so the bars keep their colours under the pointer.
                                         className="absolute inset-y-0 focus-visible:outline-none"
@@ -230,7 +236,11 @@ export function NetWorthChart({ points, currency, today, bucket, drilled = null,
                 })}
             </ChartFrame>
             <AxisLabels labels={pointLabels(days, bucket)} gutter />
-            <ul aria-label="Legend" className={cn('flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-text-muted', fit ? 'mt-1' : 'mt-2 ml-fixed-40px')}>
+            <ul aria-label="Legend" className={cn(
+                'flex flex-wrap items-center gap-x-3 gap-y-1 text-text-muted',
+                touch ? 'text-[0.8125rem]' : 'text-[0.6875rem]',
+                fit ? 'mt-1' : 'mt-2 ml-fixed-40px',
+            )}>
                 <li className="inline-flex items-center gap-1"><LegendChip fill={ASSETS_FILL} />Assets</li>
                 <li className="inline-flex items-center gap-1"><LegendChip fill={LIABILITIES_FILL} />Liabilities</li>
                 <li className="inline-flex items-center gap-1">

@@ -15,6 +15,8 @@ export interface CheckboxProps extends Omit<InputHTMLAttributes<HTMLInputElement
     label?: ReactNode;
     /** Extra classes on the wrapping label (when `label` is set). */
     wrapperClassName?: string;
+    /** Extra classes on the text beside the box (when `label` is set). */
+    labelClassName?: string;
     /**
      * The request this checkbox belongs to is in flight: it keeps focus and
      * refuses to change until it is not (pending.ts, ADR-0023 §L). `disabled`
@@ -23,10 +25,16 @@ export interface CheckboxProps extends Omit<InputHTMLAttributes<HTMLInputElement
      * from the change until what it started has settled.
      */
     pending?: boolean;
+    /**
+     * The box's size: the default 16px, or `lg` (20px) where the box stands in a column of 20px
+     * icons (a phone sheet's rows). A `size-icon-*` class cannot be passed through `className`:
+     * the merge does not know the two conflict, and the stylesheet's order would decide.
+     */
+    boxSize?: 'md' | 'lg';
 }
 
 export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Checkbox({
-    label, className, wrapperClassName, pending, onChange, onClick, onKeyDown, onMouseDown, ...props
+    label, className, wrapperClassName, labelClassName, pending, boxSize = 'md', onChange, onClick, onKeyDown, onMouseDown, ...props
 }, ref) {
     const pendingChoiceProps = usePendingChoiceProps();
     const box = (
@@ -35,7 +43,8 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
             type="checkbox"
             className={cn(
                 // accent-color is what colours a native checkbox; a text colour does not.
-                'size-icon-md rounded border-border accent-accent',
+                boxSize === 'lg' ? 'size-icon-lg' : 'size-icon-md',
+                'rounded border-border accent-accent',
                 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
                 // A pending checkbox (aria-disabled, pending.ts) looks as a disabled one does.
                 'disabled:cursor-not-allowed disabled:opacity-50',
@@ -50,7 +59,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
     return (
         <label className={cn('flex items-center gap-2 text-sm', wrapperClassName)}>
             {box}
-            <span>{label}</span>
+            <span className={labelClassName}>{label}</span>
         </label>
     );
 });

@@ -92,7 +92,7 @@ describe('the bulk bar\'s Edit menu', () => {
 
     it('keeps the existing actions beside it', () => {
         bar();
-        for (const name of ['Approve', '✓ Cleared', 'Delete', 'Move to account…']) {
+        for (const name of ['Accept', '✓ Cleared', 'Delete', 'Move to account…']) {
             expect(screen.getByRole('button', { name })).toBeTruthy();
         }
     });

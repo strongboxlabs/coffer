@@ -10,59 +10,18 @@
  * typed, are the posting's (`otherAmount`, `otherFixed`), written back through `onPatch`.
  */
 
-import { useCallback, useId } from 'react';
+import { useId } from 'react';
 
 import { MoneyInput } from '@/components/ui/MoneyInput';
 import { cn } from '@/lib/cn';
-import {
-    secondAmountCaption,
-    secondAmountDisplay,
-    secondAmountMagnitude,
-    secondAmountName,
-    type SecondAmountSide,
-} from '@/lib/secondAmount';
-import { useSecondAmount } from '@/lib/useSecondAmount';
+import { secondAmountCaption, secondAmountName } from '@/lib/secondAmount';
 
-import type { PostingDraft } from '../postingDraft';
+import { useBankSecondAmount, type SecondAmountProps } from '../hooks/useBankSecondAmount';
 
 /** The field's look: Amount's, red while it shows the money the other account sent. */
 const INPUT = 'h-control-28px w-full rounded border bg-surface px-2 text-right font-mono text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 /** The rate line's look. */
 const RATE_LINE = 'text-right text-[0.6875rem] tabular-nums text-text-subtle';
-
-interface SecondAmountProps {
-    ledgerId: string;
-    posting: PostingDraft;
-    side: SecondAmountSide;
-    /** Amount's currency, the source posting's. */
-    currency: string;
-    /** The entry's date, `yyyy-MM-dd`. */
-    date: string;
-    pending: boolean;
-    onPatch: (fields: Partial<PostingDraft>) => void;
-}
-
-function useBankSecondAmount({ ledgerId, posting, side, currency, date, onPatch }: SecondAmountProps) {
-    const amount = posting.amount.trim().length === 0 ? null : Number(posting.amount);
-    const onPrefill = useCallback((otherAmount: string) => onPatch({ otherAmount }), [onPatch]);
-    const line = useSecondAmount({
-        ledgerId,
-        fromCurrency: currency,
-        toCurrency: side.currency,
-        date,
-        amount: amount !== null && Number.isFinite(amount) ? amount : null,
-        value: posting.otherAmount ?? '',
-        fixed: posting.otherFixed === true,
-        onPrefill,
-    });
-    const display = secondAmountDisplay(posting.otherAmount ?? '', side.direction);
-    // A typed minus is ignored: the sign follows from Amount (ADR-0114 D13). Typing fixes
-    // the figure, so it no longer follows Amount and the date.
-    const onValueChange = (text: string) =>
-        onPatch({ otherAmount: secondAmountMagnitude(text), otherFixed: true });
-    const tone = display.startsWith('-') ? 'text-state-danger' : 'text-text';
-    return { line, display, onValueChange, tone };
-}
 
 /** The one-posting editor's second amount: its caption and field, and the rate line. */
 export function OneLineSecondAmount(props: SecondAmountProps & {

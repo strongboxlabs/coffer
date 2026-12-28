@@ -3,7 +3,8 @@
 Implementation surface for ADR-0029. The editor is mounted on the
 investment register's strategy via `RegisterStrategy.Editor` —
 brokerage rows route here; bank-shape rows continue to use
-`../TxnRowEdit.tsx`.
+`../TxnRowEdit.tsx`. On a phone layout the investment register hosts the
+phone editor sheet instead, over the same hook (see "Logic and layout" below).
 
 ## Folder layout
 
@@ -15,10 +16,25 @@ and, under `fields/`, `FifoPreviewPopover.tsx`, `TransferAmountField.tsx`,
 ```
 investment-edit/
 ├── README.md                     this file
-├── InvestmentTxnRowEdit.tsx      orchestrator
+├── InvestmentTxnRowEdit.tsx      the desktop layout: fields on a register row or in a
+│                                 dialog, and the keys that cancel and save from a field
 ├── actionLayout.ts               ACTION × field matrix (data, not switches)
 ├── validation.ts                 pure per-action validation
+├── acceptGate.ts                 whether the editor's Accept is enabled for a row,
+│                                 and what it writes; the row menu and the bulk bar
+│                                 read it (ADR-0123 amendment)
+├── linkedFigures.ts              the Shares / Price / Amount link (ADR-0073 D2), pure
+├── investmentSummary.ts          the footer summary line, pure text from the draft
+├── fieldHints.ts                 the Shares sign hint and the Fee hint
+├── mergeCandidateParts.ts        what a merge candidate's chip says
+├── securityCreatePrefill.ts      what "Add security" opens with
+├── securityRanking.ts            how securities are listed: label, holdings first with a
+│                                 divider, the create row (any picker over the list reads it)
 ├── fields/                       reusable per-field widgets
+│   ├── useFifoPreview.ts         the lot preview's request, plan, figures and sentences;
+│   │                             FifoPreviewPopover.tsx is its desktop drawing
+│   ├── pickerEligibility.ts      which accounts each account picker offers, and the words it shows
+│   │                             while empty: written once for the desktop list and the phone sheet
 │   ├── SecurityField.tsx
 │   ├── SharesField.tsx
 │   ├── PriceField.tsx
@@ -27,8 +43,31 @@ investment-edit/
 │   ├── TransferField.tsx
 │   └── FeeField.tsx
 └── hooks/
-    └── useInvestmentTxnDraft.ts  draft state + dirty / save plumbing
+    ├── useInvestmentTxnEditor.ts the editor's logic as one model any layout draws: queries,
+    │                             validation and the reasons Save is blocked, the save, Accept
+    │                             and merge fold, conflicts, Add security, the summary line
+    └── useInvestmentTxnDraft.ts  draft state, the two derived-figure flags, dirty
 ```
+
+Logic and layout are separate files. `useInvestmentTxnEditor` holds everything the
+editor knows and does; a layout reads its model and decides where the fields sit. There
+are two layouts ([ADR-0132](../../../../../../docs/decisions/0132-phone-layout-by-device.md)):
+the desktop one is `InvestmentTxnRowEdit.tsx`, and the phone one is the editor sheet,
+`InvestmentTxnEditorSheet.tsx` in `../register/investment/phone/`, chosen by the layout
+mode (a phone device, or Phone chosen in System, Appearance) wherever the editor is
+hosted: the phone register, Review on the Overview, a due reminder's Post, and the reminder series
+editor's fire mode. A bank row or occurrence in those hosts draws `BankTxnEditorSheet` instead
+(`../bank-edit/README.md`). Neither
+layout holds a rule the other lacks, and the phone adds no operation. A layout drives
+saving through a real press of its Save button (`editor.save`), never from an input
+handler, so a save in flight holds the button as the pending contract requires (a Return
+in the phone's Payee, Memo or Check # presses that button, as Enter does on the desktop). Memo is a
+textarea in both layouts, because a text input strips a stored line break and the next save would
+persist it joined: on the desktop Enter saves and Shift+Enter adds a line, on the phone Return saves,
+and the field grows to four lines ([ADR-0134](../../../../../../docs/decisions/0134-phone-layout-for-bank-registers-the-overview-and-reminders.md)).
+It reads `editor.reasons` for why Save is blocked: one list, which also names the
+share-places limit and the tag limit, printed whole in the desktop's disabled-Save hover
+title and as at most three lines and "and N more" in the phone's footer.
 
 API plumbing lives at `src/Web/src/lib/api/investment.ts`
 (POST / PATCH / DELETE per ADR-0029 endpoint surface, ADR-0030
@@ -78,7 +117,7 @@ extend what's there rather than add a new abstraction.
 ### 4. `useState` over `react-hook-form`
 
 State lives in `useInvestmentTxnDraft` (a `useState`-based hook
-lifted into the orchestrator). Fields are controlled components
+called by `useInvestmentTxnEditor`). Fields are controlled components
 with explicit `value` + `onChange` props. No form library.
 
 **Tradeoff considered:**
@@ -96,6 +135,12 @@ explicit-over-magic posture (per [engineering-standards §4.3.1](../../../../../
 matter more. If a much larger form ships later, that's the time to
 introduce `react-hook-form`.
 
+The draft and the two facts the Shares / Price / Amount link keeps beside it
+(whether the share count or the Amount was worked out rather than typed) are one
+state, so an edit of one of the three figures and what it implies land in one
+update. The link itself is `linkedFigures.ts`, a pure function: every layout of
+the editor calls it, so two screens cannot disagree about it.
+
 ### 5. Validation is a pure function
 
 `validation.ts` exports `validate(draft): ValidationErrors` (`Partial<Record<ValidationKey, string>>`)
@@ -106,6 +151,16 @@ display AND the save-button disable check.
 encoded once. Pure-function design means we can unit-test the rules
 without rendering anything; the same function could later run
 server-side for double-defence if needed.
+
+Every action needs a Date: a blank one is reported as `postedAt` ("Date is required."),
+shown under the Date field and blocking Save, so a request is never built from it. The bank editor refuses a blank Date the same way, with the one sentence (`DATE_REQUIRED` in `../bank-edit/validation.ts`).
+
+It judges only the fields the action shows (`shownFieldsOnly`), and the save
+(`draftAsSent` in `acceptGate.ts`) sends only those. Switching the action keeps
+the other fields in the draft, so switching back restores what was typed, but a
+value no field shows is neither judged nor sent: a fee typed on a Buy and hidden
+by a switch to Xfr would otherwise be refused by the server, with no field left
+to clear it from.
 
 ### 6. Edit mode loads the full leg set from the `/legs` endpoint
 

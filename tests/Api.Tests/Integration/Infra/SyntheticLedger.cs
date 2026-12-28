@@ -804,6 +804,17 @@ public sealed partial class SyntheticLedger
             .ConfigureAwait(false);
     }
 
+    /// <summary>Flip a security's user-editable <c>is_active</c> flag, as PATCH /securities does.</summary>
+    public async Task SetSecurityActiveAsync(
+        Guid securityId, bool isActive, CancellationToken cancellationToken = default)
+    {
+        await using var db = NewDbContext();
+        await db.Securities
+            .Where(s => s.Id == securityId && s.LedgerId == LedgerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsActive, isActive), cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     /// <summary>
     /// Insert a security in the global catalog and return its id. Optional
     /// <paramref name="ticker"/> is what the Portfolio View renders as the
@@ -822,7 +833,8 @@ public sealed partial class SyntheticLedger
         bool autoPrice = true,
         bool quoteSymbolPublic = true,
         CancellationToken cancellationToken = default,
-        int shareDecimals = 12)
+        int shareDecimals = 12,
+        string? vehicleType = null)
     {
         var row = new SecurityRow
         {
@@ -831,6 +843,7 @@ public sealed partial class SyntheticLedger
             Ticker = ticker,
             Name = name,
             AssetClass = assetClass,
+            VehicleType = vehicleType,
             IsActive = true,
             QuoteSymbol = quoteSymbol,
             AutoPrice = autoPrice,

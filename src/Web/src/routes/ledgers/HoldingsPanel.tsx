@@ -1,14 +1,13 @@
 import type { ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
-import { ApiError, fetchHoldings } from '@/lib/api';
-import type { HoldingsViewDto, PositionDto } from '@/lib/types';
+import type { PositionDto } from '@/lib/types';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { cn } from '@/lib/cn';
-import { atDisplayPrecision, formatCurrency, formatPrice, formatShares } from '@/lib/money';
 
 import { NoRate } from './home/Money';
+import { portfolioFigures, positionFigures, toneClass, type Figure } from './holdingsFigures';
+import { holdingsLoadFailure, useHoldingsQuery } from './holdingsQuery';
 
 // Portfolio View for one investment account (slice A1.b), split across two
 // pieces so the register page can show portfolio info without the per-
@@ -20,32 +19,17 @@ import { NoRate } from './home/Money';
 //   • HoldingsTable — the full per-security positions table, shown only
 //     when the user selects the Holdings view.
 //
-// Both read the same `['holdings', ledgerId, accountId]` query, so React
-// Query serves one fetch to both. The endpoint resolves the brokerage's
+// Both read the same `['holdings', ledgerId, accountId]` query (`useHoldingsQuery`),
+// so React Query serves one fetch to both. The endpoint resolves the brokerage's
 // Holdings sibling server-side (ADR-0019); callers pass the user-visible
 // brokerage id.
 
-const NDASH = '–'; // en dash; used for null current-value cells
+// What each figure prints (its places, its dash, its "no rate", its red) is decided in
+// holdingsFigures; this file only draws it.
 
-const HOLDINGS_STALE_MS = 60_000;
-
-/**
- * Two decimals, `-` on a loss and no sign on a gain (ADR-0023 §H). A change that prints
- * as a zero is a plain zero, as the gain beside it is, never a negative one.
- */
-function fmtPercent(value: number): string {
-    const shown = value.toFixed(2);
-    return `${/^-0\.0+$/.test(shown) ? shown.slice(1) : shown}%`;
-}
-
-/** A percent change at the two places `fmtPercent` prints it; a printed zero is never below zero. */
-function shownPercentChange(value: number): number {
-    return Number(value.toFixed(2));
-}
-
-/** A loss is news, so it is red; a gain is default text, never green (ADR-0023 §H). */
-function gainTextTone(gain: number): string {
-    return gain < 0 ? 'text-state-danger' : 'text-text';
+/** A figure as the panel draws it: its text, or the "no rate" marker. */
+function drawFigure(figure: Figure): ReactNode {
+    return 'noRate' in figure ? <NoRate missing={figure.noRate} /> : figure.text;
 }
 
 interface HoldingsPanelProps {
@@ -71,11 +55,7 @@ export function PortfolioBar({
     view,
     onViewChange,
 }: PortfolioBarProps) {
-    const query = useQuery<HoldingsViewDto>({
-        queryKey: ['holdings', ledgerId, accountId],
-        queryFn: () => fetchHoldings(ledgerId, accountId),
-        staleTime: HOLDINGS_STALE_MS,
-    });
+    const query = useHoldingsQuery(ledgerId, accountId);
 
     const data = query.data;
     const positionsCount = data?.positions.length;
@@ -84,37 +64,26 @@ export function PortfolioBar({
     if (query.isLoading) {
         summary = <span className="text-text-muted">Loading portfolio…</span>;
     } else if (query.isError) {
-        const detail =
-            query.error instanceof ApiError
-                ? query.error.detail
-                : 'Failed to load portfolio.';
         summary = (
             <span role="alert" className="text-state-danger">
-                {detail}
+                {holdingsLoadFailure(query.error)}
             </span>
         );
     } else if (data !== undefined) {
-        const s = data.summary;
-        const c = data.currencyCode;
-        // A figure that needs a missing rate reads "no rate" (ADR-0114 D9); the server
-        // leaves one null for no other reason, so a null with nothing named is a dash.
-        const missing = s.rateUnavailable ?? [];
-        const figure = (v: number | null) => (
-            v !== null ? formatCurrency(v, c) : missing.length > 0 ? <NoRate missing={missing} /> : NDASH);
+        const f = portfolioFigures(data.summary, data.currencyCode);
         summary = (
             <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                <Stat label="Total" value={figure(s.total)} strong />
-                <Stat label="Portfolio" value={figure(s.portfolioValue)} />
-                <Stat label="Cash" value={figure(s.cashBalance)} />
+                <Stat label="Total" value={drawFigure(f.total)} strong />
+                <Stat label="Portfolio" value={drawFigure(f.portfolio)} />
+                <Stat label="Cash" value={drawFigure(f.cash)} />
                 <Stat
                     label="Unrealized"
                     value={
-                        s.unrealizedGain === null || s.percentChange === null ? figure(null) : (
+                        f.unrealized.kind === 'figure' ? drawFigure(f.unrealized.figure) : (
                             // One span prints both, so it is red when either prints as a loss.
-                            <span className={gainTextTone(Math.min(
-                                atDisplayPrecision(s.unrealizedGain, c), shownPercentChange(s.percentChange)))}>
-                                {formatCurrency(atDisplayPrecision(s.unrealizedGain, c), c)} (
-                                {fmtPercent(s.percentChange)})
+                            <span className={toneClass(f.unrealized.tone)}>
+                                {f.unrealized.amount} (
+                                {f.unrealized.percent})
                             </span>
                         )
                     }
@@ -185,11 +154,7 @@ function Stat({
  * off-screen.
  */
 export function HoldingsTable({ ledgerId, accountId }: HoldingsPanelProps) {
-    const query = useQuery<HoldingsViewDto>({
-        queryKey: ['holdings', ledgerId, accountId],
-        queryFn: () => fetchHoldings(ledgerId, accountId),
-        staleTime: HOLDINGS_STALE_MS,
-    });
+    const query = useHoldingsQuery(ledgerId, accountId);
 
     if (query.isLoading) {
         return (
@@ -199,16 +164,12 @@ export function HoldingsTable({ ledgerId, accountId }: HoldingsPanelProps) {
         );
     }
     if (query.isError) {
-        const detail =
-            query.error instanceof ApiError
-                ? query.error.detail
-                : 'Failed to load portfolio.';
         return (
             <div
                 role="alert"
                 className="flex-1 bg-surface px-4 py-6 text-xs text-state-danger"
             >
-                {detail}
+                {holdingsLoadFailure(query.error)}
             </div>
         );
     }
@@ -276,76 +237,55 @@ interface PositionRowProps {
 }
 
 function PositionRow({ position: p, currency }: PositionRowProps) {
-    // Un-priced positions render their current* columns as a dash —
-    // better signal than a zero amount / 0% which would imply "actually zero."
-    const hasPrice = p.currentPrice !== null;
-    // The price is in its own currency: the account's unless named (ADR-0114 D5).
-    const priceCurrency = p.priceCurrencyCode ?? currency;
-    // A position priced in another currency is valued in the account's currency at the
-    // latest rate, `accountValue`, which is what the account adds up and what the gain
-    // compares with the cost (ADR-0114 D7). Its value in the price's currency shows
-    // beneath, so the conversion can be read off the row.
-    const foreign = p.priceCurrencyCode !== undefined && p.priceCurrencyCode !== currency;
-    const missing = p.rateUnavailable ?? [];
-    // A figure null for want of a rate says so; one null for want of a price is a dash.
-    const nullFigure = missing.length > 0 ? <NoRate missing={missing} /> : NDASH;
-    // The prices (price, cost per share) print through formatPrice, and the money through
-    // formatCurrency at the currency's places (ADR-0114 D15). The gain takes its sign and
-    // its red from the figure as it prints, so a residue below one minor unit is a zero.
-    // The percent takes its own, from its two printed places: a gain that prints as a
-    // zero beside a percent that prints as a loss leaves the percent red.
-    const shownGain = p.unrealizedGain === null ? null : atDisplayPrecision(p.unrealizedGain, currency);
-    const gainTone = shownGain === null ? 'text-text-subtle' : gainTextTone(shownGain);
-    const shownPercent = p.percentChange === null ? null : shownPercentChange(p.percentChange);
-    const percentTone = shownPercent === null ? 'text-text-subtle' : gainTextTone(shownPercent);
+    const f = positionFigures(p, currency);
 
     return (
         <tr className="border-b border-border/30 bg-surface hover:bg-surface-hover">
             <td className="px-3 py-2 text-left">
                 <div className="flex flex-col">
                     <span className="font-medium text-text">
-                        {p.ticker ?? p.name}
+                        {f.title}
                     </span>
-                    {p.ticker !== null ? (
+                    {f.subtitle !== null ? (
                         <span className="text-[0.625rem] text-text-muted">
-                            {p.name}
+                            {f.subtitle}
                         </span>
                     ) : null}
                 </div>
             </td>
             <td className="px-3 py-2 text-right font-mono tabular-nums">
-                {formatShares(p.quantity)}
+                {f.shares}
             </td>
             <td className="px-3 py-2 text-right font-mono tabular-nums">
-                {hasPrice ? formatPrice(p.currentPrice!, priceCurrency) : NDASH}
+                {drawFigure(f.price)}
             </td>
             <td className="px-3 py-2 text-right font-mono tabular-nums">
-                {formatPrice(p.costPerShare, currency)}
+                {f.costPerShare}
             </td>
             <td className="px-3 py-2 text-right font-mono tabular-nums">
-                {formatCurrency(p.costBasis, currency)}
+                {f.costBasis}
             </td>
             <td className="px-3 py-2 text-right font-mono tabular-nums">
-                {!foreign ? (
-                    p.currentValue !== null ? formatCurrency(p.currentValue, currency) : NDASH
+                {!f.value.foreign ? (
+                    drawFigure(f.value.figure)
                 ) : (
                     <div className="flex flex-col items-end">
                         <span data-position-value="account">
-                            {p.accountValue != null ? formatCurrency(p.accountValue, currency) : nullFigure}
+                            {drawFigure(f.value.inAccount)}
                         </span>
-                        {p.currentValue !== null ? (
+                        {f.value.inPrice !== null ? (
                             <span data-position-value="price" className="text-[0.625rem] text-text-muted">
-                                {formatCurrency(p.currentValue, priceCurrency)}
+                                {f.value.inPrice}
                             </span>
                         ) : null}
                     </div>
                 )}
             </td>
-            <td className={`px-3 py-2 text-right font-mono tabular-nums ${gainTone}`}>
-                {shownGain !== null ? formatCurrency(shownGain, currency) : nullFigure}
+            <td className={`px-3 py-2 text-right font-mono tabular-nums ${toneClass(f.gain.tone)}`}>
+                {drawFigure(f.gain.figure)}
             </td>
-            <td className={`px-3 py-2 text-right font-mono tabular-nums ${percentTone}`}>
-                {p.percentChange !== null ? fmtPercent(p.percentChange) : nullFigure}
+            <td className={`px-3 py-2 text-right font-mono tabular-nums ${toneClass(f.percent.tone)}`}>
+                {drawFigure(f.percent.figure)}
             </td>
         </tr>
     );

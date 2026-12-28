@@ -428,3 +428,11 @@ from it and no one number is true ("your months since …", "typical, since …"
 history when it starts on or after the reported month's first day ("unset = no history
 before …", no caption for a band that is not drawn). With the whole window the labels
 are unchanged.
+
+## Amendment, 2026-12-27 — the phone sets one target at a time (ADR-0135)
+
+[ADR-0135](0135-phone-layout-for-the-remaining-pages.md): the Budget page has a phone drawing over the same hook. A
+category's target is set and cleared by explicit buttons in a sheet (Save target, Clear target) in place of Enter, blur
+and Escape, and the two month-wide fills stay on the desktop layout with a note. The mark, the projection and the
+colours are the desktop's. The status line after a fill or a target write now clears when the month steps, on both
+layouts.

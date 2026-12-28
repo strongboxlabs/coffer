@@ -1,15 +1,13 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { ArrowRight, Download, X } from 'lucide-react';
 
-import { triggerDownload } from '@/lib/download';
-import { errorMessage } from '@/lib/errorMessage';
 import { Button } from '@/components/ui/Button';
 import { IconButton } from '@/components/ui/IconButton';
 import { dismissOnEscape, useDismissOnPageEscape } from '@/components/ui/popoverDismissal';
 
-import { csvBlob } from './reportExport';
 import type { ReportSearch } from './reportSpec';
+import { useCsvExport } from './useCsvExport';
 
 /**
  * The side panel a figure of a balance, investment or loan report opens in (ADR-0118
@@ -89,20 +87,14 @@ export function ReportSidePanel({
         };
     }, []);
 
-    const [exporting, setExporting] = useState(false);
-    const [exportError, setExportError] = useState<string | null>(null);
-    const runExport = async () => {
-        if (!exportCsv) return;
-        setExportError(null);
-        setExporting(true);
-        try {
-            const built = await exportCsv.build();
-            triggerDownload(typeof built === 'string' ? csvBlob(built) : built, exportCsv.fileName);
-        } catch (e) {
-            setExportError(errorMessage(e, exportCsv.failure ?? 'Could not export these rows.'));
-        } finally {
-            setExporting(false);
-        }
+    // The failure stays until the next press: the panel's rows change under it with no question to follow.
+    const exporter = useCsvExport();
+    const runExport = () => {
+        if (!exportCsv) return Promise.resolve();
+        return exporter.run(exportCsv.failure ?? 'Could not export these rows.', async () => ({
+            content: await exportCsv.build(),
+            fileName: exportCsv.fileName,
+        }));
     };
 
     return (
@@ -141,7 +133,7 @@ export function ReportSidePanel({
                 {exportCsv !== undefined || openAs !== undefined ? (
                     <span data-print="hide" className="flex flex-wrap items-center gap-2">
                         {exportCsv !== undefined ? (
-                            <Button size="xs" variant="secondary" pending={exporting} onClick={() => void runExport()}>
+                            <Button size="xs" variant="secondary" pending={exporter.busy} onClick={() => void runExport()}>
                                 <Download aria-hidden className="size-icon-sm" />
                                 Export CSV
                             </Button>
@@ -159,7 +151,7 @@ export function ReportSidePanel({
                         ) : null}
                     </span>
                 ) : null}
-                {exportError !== null ? <p role="alert" className="w-full text-[0.6875rem] text-state-danger">{exportError}</p> : null}
+                {exporter.failure !== null ? <p role="alert" className="w-full text-[0.6875rem] text-state-danger">{exporter.failure}</p> : null}
             </div>
         </aside>
     );

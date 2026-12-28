@@ -55,7 +55,7 @@ import { useTagColor } from './TagColorsContext';
  * whatever the line cuts.
  */
 export function TagLine(
-    { tags, inset, inherited, ownTone = 'muted' }: {
+    { tags, inset, inherited, ownTone = 'muted', size = 'dense' }: {
         tags: readonly string[];
         /**
          * Pad the names to a category {@link Chip}'s 6px text inset. Set where
@@ -77,6 +77,8 @@ export function TagLine(
          * way: the colour is half of how they say they are not this side's.
          */
         ownTone?: 'muted' | 'text';
+        /** `phone` sets the names and the count at the phone's smallest text size. */
+        size?: 'dense' | 'phone';
     },
 ) {
     if (tags.length === 0) return null;
@@ -91,7 +93,8 @@ export function TagLine(
             {isInherited ? <InheritedMarker from={inherited.from} /> : null}
             <span
                 className={cn(
-                    'min-w-0 truncate text-[0.6875rem] leading-[1.25]',
+                    'min-w-0 truncate leading-[1.25]',
+                    size === 'phone' ? 'text-[0.8125rem]' : 'text-[0.6875rem]',
                     isInherited
                         ? 'text-text-subtle'
                         : ownTone === 'text' ? 'text-text' : 'text-text-muted',
@@ -111,7 +114,10 @@ export function TagLine(
             {tags.length > 1 ? (
                 <span
                     aria-label={`${tags.length} tags`}
-                    className="shrink-0 rounded bg-surface-hover px-1 font-mono text-[0.625rem] leading-[1.1rem] text-text-subtle"
+                    className={cn(
+                        'shrink-0 rounded bg-surface-hover px-1 font-mono leading-[1.1rem] text-text-subtle',
+                        size === 'phone' ? 'text-[0.8125rem]' : 'text-[0.625rem]',
+                    )}
                 >
                     {tags.length}
                 </span>

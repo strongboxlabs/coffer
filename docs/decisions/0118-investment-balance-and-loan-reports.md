@@ -7,7 +7,8 @@
   [0063](0063-mcp-server.md) and [0068](0068-mcp-write-surface.md) D6: the tools follow;
   amends [0117](0117-a-figure-opens-its-transactions.md) D1 and D2: every kind's figure opens
   what it is made of, by the same rule; amends [0114](0114-benchmarks-and-currency-conversion.md)
-  D7: a group of accounts converts as the ledger does)
+  D7: a group of accounts converts as the ledger does; amended 2026-12-14 by
+  [0127](0127-holdings-performance-report.md): an eleventh kind, Holdings performance)
 * Date: 2026-11-28
 * Closes: FU-112 (the loan has no schedule), FU-113 (an account cannot be left out of net worth)
 * Related: [0104](0104-reports-are-a-place-you-go.md) (the reports, their spec, their one
@@ -45,10 +46,13 @@ merge into one row.
   route (ADR-0104 D6's marker): `net-worth` (Net worth), `balances` (Account balances),
   `portfolio` (Portfolio), `allocation` (Asset allocation), `gains` (Capital gains),
   `investment-income` (Investment income) and `loan-schedule` (Loan schedule). Returns is
-  extended in place. The catalog lists ten entries; its page no longer says which reports
+  extended in place. The catalog lists ten entries (Amended 2026-12-14,
+  [ADR-0127](0127-holdings-performance-report.md) D1: eleven, with `holdings-performance`);
+  its page no longer says which reports
   "are not in Reports yet". An unknown `kind` still reads as Income and Expenses, and every
   place that matches kinds (the server's `SavedReportQuestion.KindOf`, the SPA's router,
-  view, tile and describer dispatch, MCP's `list_saved_reports`) knows all ten.
+  view, tile and describer dispatch, MCP's `list_saved_reports`) knows all ten (Amended
+  2026-12-14, ADR-0127: all eleven).
 - **No "New" badge** (settled by Claude, 2026-11-28, departing from the approved design's
   catalog board): the first catalog shipped without one, and a badge with nothing to take
   it off again would stay forever.
@@ -377,7 +381,8 @@ transaction and never on a dry run, after the caller's owner or editor grant is 
 
 `run_saved_report` runs every kind, each exactly as its endpoint answers the stored spec with
 no caller's date; a run the server refuses names the report. `list_saved_reports` names all
-ten kinds and describes each card as the app does. `holdings_snapshot`, `allocation`,
+ten kinds (Amended 2026-12-14, ADR-0127 D10: eleven, and `holdings_performance` is a new
+tool) and describes each card as the app does. `holdings_snapshot`, `allocation`,
 `investment_income`, `realized_gains`, `returns`, `returns_series` and
 `returns_cost_estimate` take `accountIds`, the old `accountId` folded in, and refuse an id
 that is not one of the ledger's brokerages. `realized_gains` takes `taxTreatments` and

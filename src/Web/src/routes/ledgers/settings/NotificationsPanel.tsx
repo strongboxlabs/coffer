@@ -1,60 +1,20 @@
-import { useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
+import { useRef } from 'react';
 import { Link } from '@tanstack/react-router';
 
-import {
-    fetchLedgerNotificationProviders,
-    fetchLedgerEvents,
-    fetchLedgerNotifications,
-    createLedgerNotificationSubscriber,
-    deleteLedgerNotificationSubscriber,
-} from '@/lib/api';
 import { formatLedgerDateTime } from '@/lib/dates';
 import type { NotificationProvider, NotificationSubscriber } from '@/lib/types';
 import { errorMessage } from '@/lib/errorMessage';
-import { useLedgerRole } from '@/lib/useLedgerRole';
 import { Button } from '@/components/ui/Button';
 import { Panel, PanelBody, PanelHead } from '@/components/ui/Panel';
 import { pendingChoiceProps, pendingTextProps } from '@/components/ui/pending';
 import { useRowRemovalFocus } from '@/components/ui/rowRemovalFocus';
 
+import { SUBJECT_WORDS, eventTone, monitorLabel } from './notificationsModel';
+import { useLedgerNotifications } from './useLedgerNotifications';
+
 /** A field of the add form, which looks as a disabled one does while it is pending. */
 const ADD_FIELD = 'mt-1 w-full rounded border border-border bg-surface p-2 '
     + 'disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
-
-/**
- * `NotificationTopics` (src/Api/Notifications/NotificationEvent.cs:40-51) in English.
- *
- * The API's vocabulary is a contract, not prose: a subscriber filters on `consistency`
- * and `consistency.drift` keys the repair link in the events list, so the translation
- * happens here at the point of reading rather than at the API, where renaming would
- * break both. An unrecognised topic renders exactly as the API sent it — a subject this
- * build has not been taught should look unfamiliar, not invisible.
- */
-const SUBJECT_WORDS: Record<string, string> = {
-    backup: 'Backups',
-    snapshot: 'Snapshots',
-    sync: 'Account sync',
-    quotes: 'Price quotes',
-    consistency: 'Data consistency',
-    scheduler: 'Scheduled jobs',
-};
-
-/**
- * What a job monitor's run covers, where its name alone does not say. The name stays the
- * API's key (a switch is stored and matched on it); this only adds the reading. The quote
- * refresh is the one that needs it: exchange rates and benchmarks ride that job (ADR-0114
- * D11), so its switch is the one that watches them, and nothing in "quote-refresh" says so.
- */
-const MONITOR_COVERS: Record<string, string> = {
-    'quote-refresh': 'prices, exchange rates, benchmarks',
-};
-
-function monitorLabel(monitor: string): string {
-    const covers = MONITOR_COVERS[monitor];
-    return covers ? `${monitor} — ${covers}` : monitor;
-}
 
 /**
  * Per-ledger notifications (ADR-0096): adopt the deployment's targets, or name this
@@ -69,105 +29,19 @@ function monitorLabel(monitor: string): string {
  * many.
  */
 export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
-    const key = ['ledger-notifications', ledgerId] as const;
-
-    const settings = useQuery({
-        queryKey: key,
-        queryFn: () => fetchLedgerNotifications(ledgerId),
-        retry: false,
-    });
-    const providers = useQuery({
-        queryKey: ['ledger-notification-providers', ledgerId],
-        queryFn: () => fetchLedgerNotificationProviders(ledgerId),
-        retry: false,
-    });
-    const invalidate = () => queryClient.invalidateQueries({ queryKey: key });
-    // Where a ledger's events go is its owners' to change (FU-095); the API refuses an
-    // editor, so the controls are not offered to one. Everyone with access still reads.
-    // A repair is a write, so the drift finding's fix is offered to whoever can edit.
-    const { isOwner, canEdit } = useLedgerRole(ledgerId);
-
-    const [subscriberKey, setSubscriberKey] = useState('');
-    const [displayName, setDisplayName] = useState('');
-    const [url, setUrl] = useState('');
+    const {
+        settings, providers, events, isOwner, subscribers, warnings, openCount, openIsCritical,
+        driftLink, subscriberKey, setSubscriberKey, displayName, setDisplayName, url, setUrl,
+        minSeverity, setMinSeverity, monitors, setMonitors, chosen, addDisabled, add, submit,
+        remove, removeTarget,
+    } = useLedgerNotifications(ledgerId);
     // An added target clears the URL, which leaves Add target disabled with
     // focus on it; focus goes to the URL field it waits on (ADR-0023 §L).
     const urlRef = useRef<HTMLInputElement>(null);
-    const [minSeverity, setMinSeverity] = useState('warning');
     // A removed target takes its row's Remove with it: focus goes to the next
     // row's Remove, the previous row's, or the URL field Add target waits on
     // (ADR-0023 §L).
-    const removeControl = useRowRemovalFocus(
-        (settings.data?.subscribers ?? []).map((s) => s.id),
-        urlRef,
-    );
-    // Which job a dead-man's switch on THIS ledger watches. Same rule as the
-    // deployment surface: its URL is one check, so it must name one.
-    const [monitors, setMonitors] = useState('');
-
-    const add = useMutation({
-        mutationFn: () =>
-            createLedgerNotificationSubscriber(ledgerId, {
-                subscriberKey,
-                // Without it the API falls back to the subscriber key, so every target
-                // a ledger owner creates is called "webhook" — and with one selectable
-                // provider that makes the list useless for the one operation it
-                // offers, deleting the right row.
-                displayName: displayName.trim() || undefined,
-                url,
-                // The default, not whatever was last picked while a message provider was
-                // selected. The field is hidden for a heartbeat, and storing a value the
-                // owner cannot see and the router never reads is how a row starts
-                // disagreeing with the screen that created it. Mirrors the deployment
-                // panel.
-                minSeverity: chosen?.detectsAbsence ? 'warning' : minSeverity,
-                monitors: chosen?.detectsAbsence ? monitors : undefined,
-            }),
-        onSuccess: () => {
-            setUrl('');
-            setDisplayName('');
-            invalidate();
-        },
-    });
-    const remove = useMutation({
-        mutationFn: (id: string) => deleteLedgerNotificationSubscriber(ledgerId, id),
-        onSuccess: invalidate,
-    });
-
-    // What this ledger has actually been told about lately. Read-only over rows the
-    // publisher already wrote — no new delivery, no new subscriber.
-    const events = useQuery({
-        queryKey: ['ledger-events', ledgerId],
-        queryFn: () => fetchLedgerEvents(ledgerId),
-        // Same as the two queries above, and for a reason this one felt: without it a
-        // failed fetch spends the whole retry window showing "Loading…", so the
-        // role="alert" branch that distinguishes a broken request from a quiet ledger
-        // is correct and effectively delayed.
-        retry: false,
-    });
-
-    // "Is anything wrong RIGHT NOW" is the question this panel is opened to ask, and a
-    // flat chronological list cannot answer it — a drift fixed last week and one raised
-    // a minute ago are the same row shape. Counted here so the panel head can answer it
-    // before the reader starts reading rows.
-    const openProblems = (events.data ?? []).filter((e) => e.resolvedAt === null);
-    const openCount = openProblems.length;
-    // One critical among four warnings must not be reported in amber.
-    const openIsCritical = openProblems.some((e) => e.severity === 'critical');
-
-    const coverage = settings.data?.monitorCoverage ?? {};
-    const uncovered = Object.keys(coverage)
-        .filter((m) => !coverage[m])
-        .sort();
-
-    // The inverse of `uncovered`, and not derivable from it. Coverage is keyed on the
-    // jobs this ledger RUNS, so a switch bound to a job that is switched off matches no
-    // key and appears nowhere above: bound, never pinged, with nothing on this page
-    // saying why. This list names that state.
-    const watchingNothing = settings.data?.monitorsWatchingNothing ?? [];
-
-    const chosen = providers.data?.find((p) => p.subscriberKey === subscriberKey);
+    const removeControl = useRowRemovalFocus(subscribers.map((s) => s.id), urlRef);
 
     return (
         <div className="space-y-4">
@@ -217,12 +91,12 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
                         isError on a failed background refetch while data still holds the
                         last good response, and downgrading a known "nothing is watching"
                         to "unknown" hides a real warning behind a transient one. */}
-                    {settings.data !== undefined && uncovered.length > 0 ? (
+                    {warnings.uncovered.length > 0 ? (
                         <p
                             role="alert"
                             className="rounded border border-state-warning/40 bg-state-warning-soft p-2 text-xs text-state-warning"
                         >
-                            Nothing is watching for: {uncovered.join(', ')}. If one of
+                            Nothing is watching for: {warnings.uncovered.join(', ')}. If one of
                             these stops running, nobody will be told. Add a heartbeat
                             target bound to each job you want noticed.
                         </p>
@@ -233,13 +107,13 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
                         silence. This one is the opposite complaint — a switch exists and
                         watches a job that is not scheduled, so it can never be pinged and
                         a heartbeat service will eventually call it down. */}
-                    {settings.data !== undefined && watchingNothing.length > 0 ? (
+                    {warnings.watchingNothing.length > 0 ? (
                         <p
                             role="alert"
                             className="rounded border border-state-warning/40 bg-state-warning-soft p-2 text-xs text-state-warning"
                         >
                             Watching a job that is not scheduled:{' '}
-                            {watchingNothing.join(', ')}. These checks will never be
+                            {warnings.watchingNothing.join(', ')}. These checks will never be
                             pinged, so they stay at &quot;never&quot; and a heartbeat
                             service will eventually report them as down. Either turn the
                             job on or remove the switch.
@@ -250,7 +124,7 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
                         failed load above: no targets is a fact, a failed request is not.
                         Saying nothing here would be the strongest possible claim
                         ("you're covered") made on the strength of an empty list. */}
-                    {!settings.isError && settings.data?.subscribers.length === 0 ? (
+                    {warnings.reportsNothing ? (
                         <p
                             role="alert"
                             className="rounded border border-state-warning/40 bg-state-warning-soft p-2 text-xs text-state-warning"
@@ -323,7 +197,7 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
                                         type="button"
                                         variant="secondary"
                                         className="shrink-0"
-                                        onClick={() => remove.mutate(s.id)}
+                                        onClick={() => removeTarget(s.id)}
                                         pending={remove.isPending}
                                     >
                                         Remove
@@ -417,6 +291,8 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
                                 <input
                                     ref={urlRef}
                                     type="url"
+                                    autoCapitalize="off"
+                                    autoCorrect="off"
                                     className={ADD_FIELD}
                                     value={url}
                                     onChange={(e) => setUrl(e.target.value)}
@@ -463,8 +339,8 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
 
                             <Button
                                 type="button"
-                                onClick={() => add.mutate()}
-                                disabled={subscriberKey === '' || url.trim() === ''}
+                                onClick={submit}
+                                disabled={addDisabled}
                                 pending={add.isPending}
                                 pendingLabel="Adding…"
                                 fallbackFocusRef={urlRef}
@@ -550,13 +426,7 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
                                    row amber the day that filter is loosened to show
                                    all-clears. The sibling system panel already has all
                                    three; this one had drifted. */
-                                const tone = settled
-                                    ? 'text-text-subtle'
-                                    : e.severity === 'critical'
-                                      ? 'text-state-danger'
-                                      : e.severity === 'warning'
-                                        ? 'text-state-warning'
-                                        : 'text-text-muted';
+                                const tone = eventTone(e);
                                 return (
                                     <li
                                         key={e.id}
@@ -679,10 +549,10 @@ export function NotificationsPanel({ ledgerId }: { ledgerId: string }) {
                                                 <Link
                                                     to="/ledgers/$ledgerId/settings"
                                                     params={{ ledgerId }}
-                                                    search={(canEdit ? { check: true } : {}) as never}
+                                                    search={driftLink.search as never}
                                                     className="font-medium text-accent underline underline-offset-2 hover:text-accent-hover"
                                                 >
-                                                    {canEdit ? 'Check and repair' : 'Details'}
+                                                    {driftLink.label}
                                                 </Link>
                                             ) : null}
                                         </div>

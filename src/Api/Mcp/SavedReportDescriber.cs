@@ -60,6 +60,11 @@ internal static class SavedReportDescriber
             SavedReportQuestion.LoanSchedule when question.LoanSpec is { } s =>
                 Join("Loan schedule",
                     s.LoanAccountId is { } loan ? names.Account(loan) ?? GoneWords(1, Account) : null),
+            SavedReportQuestion.HoldingsPerformance when question.HoldingsSpec is { } s =>
+                Join("Holdings performance", Listed(s.AccountIds, names.Account, Account),
+                    Listed(s.SecurityIds, names.Security, Security), BucketWord(s.Interval),
+                    RangeInSentence(s.Window, returns: true), s.Benchmark is { } benchmark ? $"vs {benchmark}" : null,
+                    s.ShowInactive ? null : "inactive securities hidden"),
             _ => DescribeAggregation(question.Spec, names),
         };
     }

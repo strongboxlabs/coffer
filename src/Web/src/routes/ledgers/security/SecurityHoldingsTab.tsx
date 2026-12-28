@@ -4,17 +4,16 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Link } from '@tanstack/react-router';
 
 import { fetchSecurityHoldings } from '@/lib/api';
-import { formatLedgerDate as formatDate } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
 import { cn } from '@/lib/cn';
-import { atDisplayPrecision, formatCurrency, formatPrice, formatQuantity } from '@/lib/money';
 import { sortRows, type SortState, type SortValue } from '@/lib/tableSort';
 import type { SecurityHolding } from '@/lib/types';
 import { EmptyStateInline } from '@/components/ui/EmptyState';
 import { PanelBody } from '@/components/ui/Panel';
 import { SortableTh } from '@/components/ui/SortableTh';
 
-import { NoRate } from '../home/Money';
+import { FigureText } from './FigureText';
+import { holdingFigures, holdingsTotalFigures, lossClass, type HoldingFigures } from './securityFigures';
 
 type HoldingSort = 'account' | 'quantity' | 'avgCost' | 'cost' | 'value' | 'gain';
 
@@ -28,10 +27,6 @@ const sortValue = (h: SecurityHolding, key: HoldingSort): SortValue => {
         case 'gain': return h.unrealizedGain;
     }
 };
-
-/** A gain: signed by its colour only, red when it is a loss as it prints, never green (ADR-0023 §H). */
-const gainClass = (gain: number | null, currency: string) =>
-    (gain !== null && atDisplayPrecision(gain, currency) < 0 ? 'text-state-danger' : '');
 
 /**
  * Where the security is held today (the Holdings tab): one row per brokerage with its
@@ -71,9 +66,7 @@ export function SecurityHoldingsTab({ ledgerId, securityId }: { ledgerId: string
         else next.add(id);
         return next;
     });
-    const reporting = data!.currencyCode;
-    const missing = data!.rateUnavailable ?? [];
-    const money = (v: number | null, currency: string) => (v === null ? '—' : formatCurrency(v, currency));
+    const total = holdingsTotalFigures(data!);
     const th = 'text-[0.6875rem] uppercase tracking-wider text-text-muted';
 
     return (
@@ -92,7 +85,7 @@ export function SecurityHoldingsTab({ ledgerId, securityId }: { ledgerId: string
             <tbody>
                 {rows.map((h) => {
                     const open = isOpen(h);
-                    const c = h.currencyCode;
+                    const f = holdingFigures(h);
                     return (
                         <Fragment key={h.accountId}>
                             <tr className="border-b border-border/60 hover:bg-surface-hover">
@@ -104,20 +97,16 @@ export function SecurityHoldingsTab({ ledgerId, securityId }: { ledgerId: string
                                     >
                                         {h.accountName}
                                     </Link>
-                                    <span className="ml-2 font-mono text-[0.6875rem] text-text-muted">{c}</span>
+                                    <span className="ml-2 font-mono text-[0.6875rem] text-text-muted">{f.currency}</span>
                                 </td>
-                                <td className="px-4 py-2 text-right font-mono tabular-nums">{formatQuantity(h.quantity)}</td>
+                                <td className="px-4 py-2 text-right font-mono tabular-nums">{f.shares}</td>
+                                <td className="px-4 py-2 text-right font-mono tabular-nums">{f.avgCost}</td>
+                                <td className="px-4 py-2 text-right font-mono tabular-nums">{f.costBasis}</td>
                                 <td className="px-4 py-2 text-right font-mono tabular-nums">
-                                    {h.quantity !== 0 ? formatPrice(h.costBasis / h.quantity, c) : '—'}
+                                    <FigureText figure={f.value} />
                                 </td>
-                                <td className="px-4 py-2 text-right font-mono tabular-nums">{formatCurrency(h.costBasis, c)}</td>
-                                <td className="px-4 py-2 text-right font-mono tabular-nums">
-                                    {h.value === null && (h.rateUnavailable?.length ?? 0) > 0
-                                        ? <NoRate missing={h.rateUnavailable!} />
-                                        : money(h.value, c)}
-                                </td>
-                                <td className={cn('px-4 py-2 text-right font-mono tabular-nums', gainClass(h.unrealizedGain, c))}>
-                                    {money(h.unrealizedGain, c)}
+                                <td className={cn('px-4 py-2 text-right font-mono tabular-nums', lossClass(f.gain.tone))}>
+                                    <FigureText figure={f.gain.figure} />
                                 </td>
                                 <td className="px-4 py-2 text-right">
                                     <button
@@ -137,7 +126,7 @@ export function SecurityHoldingsTab({ ledgerId, securityId }: { ledgerId: string
                             {open ? (
                                 <tr className="border-b border-border/60 bg-surface-muted/40">
                                     <td colSpan={7} className="p-0">
-                                        <LotsTable holding={h} />
+                                        <LotsTable holding={h} figures={f} />
                                     </td>
                                 </tr>
                             ) : null}
@@ -145,21 +134,17 @@ export function SecurityHoldingsTab({ ledgerId, securityId }: { ledgerId: string
                     );
                 })}
                 <tr className="bg-surface-muted/60 font-semibold">
-                    <td className="px-4 py-2">Total <span className="font-normal text-text-muted">({reporting})</span></td>
-                    <td className="px-4 py-2 text-right font-mono tabular-nums">{formatQuantity(data!.totalQuantity)}</td>
+                    <td className="px-4 py-2">Total <span className="font-normal text-text-muted">({total.currency})</span></td>
+                    <td className="px-4 py-2 text-right font-mono tabular-nums">{total.shares}</td>
+                    <td className="px-4 py-2 text-right font-mono tabular-nums">{total.avgCost}</td>
                     <td className="px-4 py-2 text-right font-mono tabular-nums">
-                        {data!.totalCostBasis !== null && data!.totalQuantity !== 0
-                            ? formatPrice(data!.totalCostBasis / data!.totalQuantity, reporting)
-                            : '—'}
+                        <FigureText figure={total.costBasis} />
                     </td>
                     <td className="px-4 py-2 text-right font-mono tabular-nums">
-                        {data!.totalCostBasis === null ? <NoRate missing={missing} /> : formatCurrency(data!.totalCostBasis, reporting)}
+                        <FigureText figure={total.value} />
                     </td>
-                    <td className="px-4 py-2 text-right font-mono tabular-nums">
-                        {data!.totalValue === null ? (missing.length > 0 ? <NoRate missing={missing} /> : '—') : formatCurrency(data!.totalValue, reporting)}
-                    </td>
-                    <td className={cn('px-4 py-2 text-right font-mono tabular-nums', gainClass(data!.totalUnrealizedGain, reporting))}>
-                        {data!.totalUnrealizedGain === null ? (missing.length > 0 ? <NoRate missing={missing} /> : '—') : formatCurrency(data!.totalUnrealizedGain, reporting)}
+                    <td className={cn('px-4 py-2 text-right font-mono tabular-nums', lossClass(total.gain.tone))}>
+                        <FigureText figure={total.gain.figure} />
                     </td>
                     <td />
                 </tr>
@@ -169,8 +154,7 @@ export function SecurityHoldingsTab({ ledgerId, securityId }: { ledgerId: string
 }
 
 /** A position's open lots, oldest first, in the brokerage's currency. */
-function LotsTable({ holding: h }: { holding: SecurityHolding }) {
-    const c = h.currencyCode;
+function LotsTable({ holding: h, figures: f }: { holding: SecurityHolding; figures: HoldingFigures }) {
     return (
         <table aria-label={`Lots of ${h.accountName}`} className="w-full text-[0.8125rem]">
             <thead className="text-[0.625rem] uppercase tracking-wider text-text-muted">
@@ -185,16 +169,16 @@ function LotsTable({ holding: h }: { holding: SecurityHolding }) {
                 </tr>
             </thead>
             <tbody>
-                {h.lots.map((l, i) => (
-                    <tr key={`${l.acquiredOn}-${i}`} className="border-t border-border/40">
-                        <td className="py-1.5 pr-4 pl-10 font-mono tabular-nums">{formatDate(l.acquiredOn)}</td>
+                {f.lots.map((l, i) => (
+                    <tr key={`${h.lots[i]!.acquiredOn}-${i}`} className="border-t border-border/40">
+                        <td className="py-1.5 pr-4 pl-10 font-mono tabular-nums">{l.acquired}</td>
                         <td className="px-4 py-1.5 text-text-muted">{l.term}</td>
-                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{formatQuantity(l.quantity)}</td>
-                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{formatPrice(l.unitCost, c)}</td>
-                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{formatCurrency(l.cost, c)}</td>
-                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{l.value === null ? '—' : formatCurrency(l.value, c)}</td>
-                        <td className={cn('px-4 py-1.5 text-right font-mono tabular-nums', gainClass(l.unrealizedGain, c))}>
-                            {l.unrealizedGain === null ? '—' : formatCurrency(l.unrealizedGain, c)}
+                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{l.shares}</td>
+                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{l.unitCost}</td>
+                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{l.cost}</td>
+                        <td className="px-4 py-1.5 text-right font-mono tabular-nums">{l.value}</td>
+                        <td className={cn('px-4 py-1.5 text-right font-mono tabular-nums', lossClass(l.gain.tone))}>
+                            {l.gain.text}
                         </td>
                     </tr>
                 ))}

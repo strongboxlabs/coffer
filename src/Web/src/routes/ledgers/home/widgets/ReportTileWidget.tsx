@@ -12,6 +12,7 @@ import type { ReportGroupBy, ReportSpec } from '@/types/report';
 import { AllocationTile } from '../../reports/allocation/AllocationTile';
 import { BalancesTile } from '../../reports/balances/BalancesTile';
 import { GainsTile } from '../../reports/gains/GainsTile';
+import { HoldingsPerformanceTile } from '../../reports/holdings-performance/HoldingsPerformanceTile';
 import { IncomeTile } from '../../reports/income/IncomeTile';
 import { LoanScheduleTile } from '../../reports/loan/LoanScheduleTile';
 import { NetWorthTile } from '../../reports/netWorth/NetWorthTile';
@@ -30,6 +31,7 @@ import { specFromSearch } from '../../reports/reportSpec';
 import { NO_SYSTEM_IDS, useChartSystemIds } from '../../reports/useChartSystemIds';
 import { parseReportTileId } from '../dashboardCatalog';
 import { useHome, useWidgetFrame } from '../homeContext';
+import { PhoneReportLine } from '../phone/PhoneReportLine';
 import { ExchangeRatesLink, MissingRateNote } from '@/components/ConversionNote';
 
 import { Money } from '../Money';
@@ -99,6 +101,7 @@ function ReportTile({ report, height }: { report: TileReport; height: string }) 
         case 'allocation': return <AllocationTile report={report} height={height} />;
         case 'gains': return <GainsTile report={report} height={height} />;
         case 'investment-income': return <IncomeTile report={report} height={height} />;
+        case 'holdings-performance': return <HoldingsPerformanceTile report={report} height={height} />;
         case 'loan-schedule': return <LoanScheduleTile report={report} height={height} />;
         case undefined: return <AggregationTile report={report} height={height} />;
     }
@@ -110,7 +113,8 @@ const TILE_LINES = 10;
 /**
  * The Transactions report on its own window: its newest ten lines, whatever the
  * report's own sort, and "Open report →" for the rest. A list is never a chart
- * (ADR-0104 D4), so the tile's View setting does not apply to it.
+ * (ADR-0104 D4), so the tile's View setting does not apply to it. On the phone's Overview
+ * (`home.phone`) each line is a two-line 44px link to its register at the entry.
  */
 function TransactionsTile({ report, height }: { report: TileReport; height: string }) {
     const home = useHome();
@@ -150,7 +154,7 @@ function TransactionsTile({ report, height }: { report: TileReport; height: stri
                         <p className="text-sm text-text-muted">Nothing in this range.</p>
                     ) : (
                         <ul className="min-h-0 flex-1 divide-y divide-border overflow-auto" aria-label={`${report.name}, newest first`}>
-                            {lines.map((line) => (
+                            {lines.map((line) => (home.phone ? <PhoneReportLine key={line.legId} line={line} ledgerId={home.ledgerId} /> : (
                                 <li key={line.legId} className="flex items-baseline gap-3 py-1.5 text-xs">
                                     <span className="w-fixed-48px shrink-0 whitespace-nowrap text-text-muted">
                                         {formatLedgerDateCompact(line.postedAt)}
@@ -164,7 +168,7 @@ function TransactionsTile({ report, height }: { report: TileReport; height: stri
                                         {formatSignedAmount(line.amount, line.currencyCode)}
                                     </span>
                                 </li>
-                            ))}
+                            )))}
                         </ul>
                     )}
                 </div>

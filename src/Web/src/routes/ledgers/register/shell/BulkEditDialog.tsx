@@ -1,17 +1,29 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { AccountCategoryPicker } from '@/components/register/AccountCategoryPicker';
 import { TagSelect } from '@/components/tags/TagSelect';
 import { ActionFooter } from '@/components/ui/ActionFooter';
+import { TagLine } from '@/components/tags/TagLine';
+import { EMPTY_PLACEHOLDER } from '@/components/tags/TagSelect';
+import {
+    FieldSizeContext, FieldTextContext, PHONE_FIELD, PHONE_FIELD_TEXT,
+} from '@/components/ui/fieldSize';
 import { Input } from '@/components/ui/Input';
-import { Modal } from '@/components/ui/Modal';
+import { Modal, type ModalPlacement } from '@/components/ui/Modal';
+import { SheetGrabBar } from '@/components/ui/SheetGrabBar';
+import { buildAccountPathMap } from '@/lib/accountPath';
 import { fetchTags } from '@/lib/api';
+import { cn } from '@/lib/cn';
+import { TAG_LIMIT } from '@/lib/annotations/notes';
 import { todayInputValue } from '@/lib/dates';
 import type { AccountSummary } from '@/lib/types/account';
 import type { BulkEditField, BulkEditResponse, BulkEditValue } from '@/lib/types';
 
 import { DateField } from '../../components/DateField';
+import { AccountCategorySheet } from '../investment/phone/editor/AccountCategorySheet';
+import { PickerRow } from '../investment/phone/editor/PickerRow';
+import { TagsSheet } from '../investment/phone/editor/TagsSheet';
 
 // The register's bulk edit dialog (FU-027). One dialog for the five fields: it asks for the
 // value, then applies it to the selection all or nothing. A select-all, whose rows are not
@@ -41,6 +53,11 @@ function reasonWords(reason: string): string {
     return REASON_WORDS[reason] ?? reason;
 }
 
+/** The categories a bulk edit may set: active ones the ledger did not create itself. One
+ *  predicate for the desktop's picker and the phone's sheet, so they offer the same list. */
+const isSettableCategory = (a: AccountSummary) =>
+    a.accountType === 'category' && a.isActive && !a.isSystem;
+
 export interface BulkEditDialogProps {
     ledgerId: string;
     /** The field being edited, or null while the dialog is closed. */
@@ -58,6 +75,8 @@ export interface BulkEditDialogProps {
     result: BulkEditResponse | null;
     onApply: (value: BulkEditValue) => void;
     onCancel: () => void;
+    /** Where the dialog sits (Modal's); the phone's is a sheet, its footer stacked at the touch height. */
+    placement?: ModalPlacement;
 }
 
 export function BulkEditDialog({
@@ -71,13 +90,19 @@ export function BulkEditDialog({
     result,
     onApply,
     onCancel,
+    placement = 'centred',
 }: BulkEditDialogProps) {
+    const layout = placement === 'sheet' ? 'stacked' : 'inline';
     const titleId = useId();
     const [text, setText] = useState('');
     const [date, setDate] = useState('');
     const [tags, setTags] = useState<readonly string[]>([]);
     const [categoryId, setCategoryId] = useState<string | null>(null);
     const [confirming, setConfirming] = useState(false);
+    // The phone's picker sheet that is open over the dialog, if any (the sheet placement only).
+    const [picker, setPicker] = useState<'category' | 'tags' | null>(null);
+    // The picked category as the desktop prints it: its full path.
+    const accountPaths = useMemo(() => buildAccountPathMap(accounts), [accounts]);
     // The count the title read when Apply was pressed: a landed edit clears the selection,
     // so `count` falls to 0 while the dialog stays open on a select-all's result.
     const [shownCount, setShownCount] = useState(count);
@@ -90,6 +115,7 @@ export function BulkEditDialog({
         setTags([]);
         setCategoryId(null);
         setConfirming(false);
+        setPicker(null);
     }, [field]);
 
     const tagsQuery = useQuery({
@@ -118,10 +144,13 @@ export function BulkEditDialog({
         setShownCount(count);
         onApply(v);
     };
+    const sheet = placement === 'sheet';
     const blankClears = field === 'payee' || field === 'memo' || field === 'tags';
 
     return (
-        <Modal open onClose={onCancel} titleId={titleId}>
+        <>
+        <Modal open onClose={onCancel} titleId={titleId} placement={placement}>
+            {sheet ? <SheetGrabBar /> : null}
             <div className="flex flex-col gap-4 p-6">
                 <h2 id={titleId} className="text-base font-semibold text-text">
                     {TITLES[field]} on {plural(result !== null ? shownCount : count)}
@@ -138,7 +167,7 @@ export function BulkEditDialog({
                             Left out {result.excluded}, which cannot take this edit:{' '}
                             {result.excludedBy.map((e) => `${e.count} ${reasonWords(e.reason)}`).join(', ')}.
                         </p>
-                        <ActionFooter confirm={{ label: 'Done', onClick: onCancel }} />
+                        <ActionFooter layout={layout} confirm={{ label: 'Done', onClick: onCancel }} />
                     </>
                 ) : confirming ? (
                     <>
@@ -150,6 +179,7 @@ export function BulkEditDialog({
                             <p className="text-sm text-danger" role="alert">{error}</p>
                         ) : null}
                         <ActionFooter
+                            layout={layout}
                             tertiary={{ label: 'Back', onClick: () => setConfirming(false), pending }}
                             confirm={{ label: `Change ${count}`, onClick: submit, pending }}
                         />
@@ -181,10 +211,41 @@ export function BulkEditDialog({
                         {field === 'date' ? (
                             <DateField label="Date" value={date} onChange={setDate} pending={pending} autoFocus />
                         ) : null}
-                        {field === 'category' ? (
+                        {field === 'category' && sheet ? (
+                            // A popover inside a sheet breaks the touch rule: a picker row opens the
+                            // phone's own sheet, at the phone's field size.
+                            <FieldSizeContext.Provider value={PHONE_FIELD}>
+                                <FieldTextContext.Provider value={PHONE_FIELD_TEXT}>
+                                    <PickerRow
+                                        label="Category"
+                                        value={categoryId === null ? null : accountPaths.get(categoryId) ?? null}
+                                        placeholder="Category…"
+                                        pending={pending}
+                                        onOpen={() => setPicker('category')}
+                                    />
+                                </FieldTextContext.Provider>
+                            </FieldSizeContext.Provider>
+                        ) : null}
+                        {field === 'tags' && sheet ? (
+                            <FieldSizeContext.Provider value={PHONE_FIELD}>
+                                <FieldTextContext.Provider value={PHONE_FIELD_TEXT}>
+                                    <PickerRow
+                                        label="Tags"
+                                        value={tags.length > 0 ? tags.join(', ') : null}
+                                        valueNode={tags.length > 0 ? (
+                                            <TagLine tags={tags} size="phone" ownTone="text" />
+                                        ) : undefined}
+                                        placeholder={EMPTY_PLACEHOLDER}
+                                        pending={pending}
+                                        onOpen={() => setPicker('tags')}
+                                    />
+                                </FieldTextContext.Provider>
+                            </FieldSizeContext.Provider>
+                        ) : null}
+                        {field === 'category' && !sheet ? (
                             <AccountCategoryPicker
                                 accounts={accounts}
-                                isEligible={(a) => a.accountType === 'category' && a.isActive && !a.isSystem}
+                                isEligible={isSettableCategory}
                                 valueId={categoryId}
                                 onChangeId={setCategoryId}
                                 label="Category"
@@ -193,7 +254,7 @@ export function BulkEditDialog({
                                 ariaLabel="Category for the selection"
                             />
                         ) : null}
-                        {field === 'tags' ? (
+                        {field === 'tags' && !sheet ? (
                             <TagSelect
                                 tags={tags}
                                 allTags={tagsQuery.data ?? []}
@@ -203,16 +264,19 @@ export function BulkEditDialog({
                             />
                         ) : null}
                         {blankClears ? (
-                            <p className="text-xs text-text-subtle">
+                            // The sheet's notes and errors print at the phone's 13px note size; the
+                            // centred desktop dialog keeps its own.
+                            <p className={cn('text-xs text-text-subtle', sheet && PHONE_FIELD_TEXT.note)}>
                                 {field === 'tags'
                                     ? 'Replaces each transaction\'s tags. Leave it empty to clear them.'
                                     : 'Leave it blank to clear it.'}
                             </p>
                         ) : null}
                         {error ? (
-                            <p className="text-sm text-danger" role="alert">{error}</p>
+                            <p className={cn('text-sm text-danger', sheet && PHONE_FIELD_TEXT.note)} role="alert">{error}</p>
                         ) : null}
                         <ActionFooter
+                            layout={layout}
                             cancel={{ label: 'Cancel', onClick: onCancel, pending }}
                             confirm={{
                                 label: allMode ? 'Continue' : 'Apply',
@@ -224,6 +288,35 @@ export function BulkEditDialog({
                     </>
                 )}
             </div>
+            {sheet ? <div aria-hidden className="pb-safe" /> : null}
         </Modal>
+        {/* Beside the dialog, not inside it: a sheet opened from this one keeps its own focus trap
+            and its own Escape, and this one's Tab handling never sees its fields. */}
+        {sheet && picker === 'category' ? (
+            <AccountCategorySheet
+                title="Category"
+                searchPlaceholder="Category…"
+                accounts={accounts}
+                isEligible={isSettableCategory}
+                frequent={null}
+                valueId={categoryId}
+                onPick={(id) => {
+                    setCategoryId(id);
+                    setPicker(null);
+                }}
+                onClose={() => setPicker(null)}
+            />
+        ) : null}
+        {sheet && picker === 'tags' ? (
+            <TagsSheet
+                tags={tags}
+                allTags={tagsQuery.data ?? []}
+                placeholderTags={undefined}
+                maxCount={TAG_LIMIT}
+                onChange={setTags}
+                onClose={() => setPicker(null)}
+            />
+        ) : null}
+        </>
     );
 }

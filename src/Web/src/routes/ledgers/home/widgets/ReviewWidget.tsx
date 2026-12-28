@@ -18,19 +18,17 @@ import { EntryAmount, EntryCategory } from '../EntryCells';
 import { useHome, useWidgetFrame, widgetDomId } from '../homeContext';
 import { useRailAccounts, useReviewEntries } from '../queries';
 import { ReviewDialog } from '../ReviewDialog';
-import { reviewNote } from '../roundedNote';
+import { reviewRowFacts, reviewRowItems } from '../reviewRowFacts';
 import {
-    ENTRY_ACCOUNT,
-    ENTRY_AMOUNT,
-    ENTRY_BREAK,
-    ENTRY_CATEGORY_BESIDE_ACTIONS,
-    ENTRY_INDENT,
     ENTRY_LEAD,
-    ENTRY_PAYEE,
     entryKey,
+    REVIEW_ROW_ACCOUNT,
+    REVIEW_ROW_AMOUNT,
+    REVIEW_ROW_BREAK,
+    REVIEW_ROW_CATEGORY,
+    REVIEW_ROW_INDENT,
+    REVIEW_ROW_PAYEE,
     ROW_ACTION,
-    shownAmount,
-    shownRow,
 } from '../rows';
 import { WidgetError, WidgetPanel } from '../WidgetPanel';
 
@@ -38,7 +36,7 @@ import { WidgetError, WidgetPanel } from '../WidgetPanel';
 // actions: Review… (or, for a viewer, Open →) and the kebab. On two lines they sit at
 // the end of the second.
 const ROW = 'group flex min-h-control-36px flex-wrap items-center gap-x-3 gap-y-1 px-4 py-1 text-sm';
-const ROW_ACTIONS = 'order-6 ml-auto @xs/panel:ml-0';
+const ROW_ACTIONS = 'order-6 ml-auto @2xl/panel:ml-0';
 const ROW_MENU = 'order-7';
 /**
  * The rounded-at-import note's line (ADR-0114 D15, board RV-1a): a line of its own after
@@ -47,7 +45,9 @@ const ROW_MENU = 'order-7';
  */
 const ROUNDED_LINE = 'order-8 flex basis-full items-center justify-end gap-x-3';
 const ROUNDED_NOTE = 'text-right text-[0.6875rem] text-text-muted';
-const ROUNDED_SPACER = 'invisible flex h-0 items-center gap-x-3 overflow-hidden';
+// Only the one-line form (@2xl) puts the actions after the amount; in the two-line form they sit on
+// the line above and the note runs the full width, ending under the amount.
+const ROUNDED_SPACER = 'invisible hidden h-0 items-center gap-x-3 overflow-hidden @2xl/panel:flex';
 /** Open → for a viewer, drawn as the xs link button Review… is. */
 const OPEN_LINK = 'inline-flex h-control-28px items-center rounded-md px-1 text-xs font-medium text-accent hover:underline underline-offset-2 '
     + 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent';
@@ -283,19 +283,12 @@ function ReviewRow({ item, accountName, paths, systemIds, onReview }: {
     const home = useHome();
     const navigate = useNavigate();
     const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
-    const row = shownRow(item.entry);
-    const name = row.payee ?? '(no payee)';
-    // A split's lines share one header, so its first line carries the header's originals
-    // and the reason it was held.
-    const rounded = reviewNote(row, shownAmount(item.entry));
-    const register = { ledgerId: home.ledgerId, accountId: item.accountId };
+    const { row, name, rounded, register: { accountId } } = reviewRowFacts(item);
+    const register = { ledgerId: home.ledgerId, accountId };
     const openRegister = () => void navigate({
         to: '/ledgers/$ledgerId/accounts/$accountId', params: register, search: { focus: row.headerId },
     });
-    const items = [
-        ...(home.canEdit ? [{ id: 'review', label: 'Review…', onSelect: () => onReview(item, 'menu') }] : []),
-        { id: 'open', label: 'Open in register', onSelect: openRegister },
-    ];
+    const items = reviewRowItems(home.canEdit, { onReview: () => onReview(item, 'menu'), onOpenRegister: openRegister });
 
     return (
         <li
@@ -307,14 +300,14 @@ function ReviewRow({ item, accountName, paths, systemIds, onReview }: {
                 <ProvenanceIcon origin={row.origin} providerKey={row.providerKey} isMergeWinner={row.isMergeWinner} />
                 <span className="font-mono text-xs tabular-nums text-text-subtle">{formatLedgerDateCompact(row.postedAt)}</span>
             </span>
-            <span className={ENTRY_PAYEE} title={row.payee ?? undefined}>
+            <span className={REVIEW_ROW_PAYEE} title={row.payee ?? undefined}>
                 {row.payee ?? <span className="text-text-subtle">—</span>}
             </span>
-            <span aria-hidden className={ENTRY_BREAK} />
-            <span aria-hidden className={ENTRY_INDENT} />
-            <span className={ENTRY_ACCOUNT} title={accountName}>{accountName ?? '—'}</span>
-            <span className={ENTRY_CATEGORY_BESIDE_ACTIONS}><EntryCategory item={item} paths={paths} systemIds={systemIds} /></span>
-            <span className={ENTRY_AMOUNT}><EntryAmount item={item} /></span>
+            <span aria-hidden className={REVIEW_ROW_BREAK} />
+            <span aria-hidden className={REVIEW_ROW_INDENT} />
+            <span className={REVIEW_ROW_ACCOUNT} title={accountName}>{accountName ?? '—'}</span>
+            <span className={REVIEW_ROW_CATEGORY}><EntryCategory item={item} paths={paths} systemIds={systemIds} /></span>
+            <span className={REVIEW_ROW_AMOUNT}><EntryAmount item={item} /></span>
             {/* After the amount in reading order, so it is read with the row and seen
                 without hovering; drawn on its own line under it. */}
             {rounded !== null ? (

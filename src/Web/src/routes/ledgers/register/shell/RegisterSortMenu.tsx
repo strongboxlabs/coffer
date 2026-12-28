@@ -8,9 +8,10 @@ import {
 } from '@/components/ui/popoverDismissal';
 import type { CounterpartyKind } from '@/lib/counterparty';
 
+import { MENU_MARK_CLASS, MENU_ROW_CLASS, MENU_ROW_PICKED_CLASS } from './registerCues';
 import {
     REGISTER_SORT_COLUMNS,
-    defaultDirFor,
+    nextSort,
     sortColumnLabel,
     type RegisterSortColumn,
     type RegisterSortState,
@@ -63,12 +64,8 @@ export function RegisterSortMenu({
 
     function pick(column: RegisterSortColumn) {
         // Re-picking the active column toggles its direction; a different column
-        // starts in its natural default direction.
-        const next: RegisterSortState =
-            column === sort.column
-                ? { column, dir: sort.dir === 'asc' ? 'desc' : 'asc' }
-                : { column, dir: defaultDirFor(column) };
-        onChange(next);
+        // starts in its natural default direction (nextSort).
+        onChange(nextSort(sort, column));
         setOpen(false);
     }
 
@@ -108,12 +105,12 @@ export function RegisterSortMenu({
                                 onClick={() => pick(c.value)}
                                 className={
                                     'flex w-full items-center justify-between px-3 py-1 text-left hover:bg-surface-hover '
-                                    + (c.value === sort.column ? 'font-medium text-accent' : 'text-text')
+                                    + (c.value === sort.column ? MENU_ROW_PICKED_CLASS : MENU_ROW_CLASS)
                                 }
                             >
                                 <span>{sortColumnLabel(c.value, counterpartyKind)}</span>
                                 {c.value === sort.column ? (
-                                    <span aria-hidden className="text-accent">{arrow}</span>
+                                    <span aria-hidden className={MENU_MARK_CLASS}>{arrow}</span>
                                 ) : null}
                             </button>
                         </li>

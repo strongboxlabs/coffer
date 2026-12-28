@@ -1,47 +1,36 @@
-import { useMemo, useRef, useState } from 'react';
-import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { useRef } from 'react';
+import { Link } from '@tanstack/react-router';
 
 import { ExchangeRatesLink, MissingRateNote } from '@/components/ConversionNote';
 import { LedgerConversionNote } from '@/components/LedgerConversionNote';
 import { Breadcrumb } from '@/components/ui/Breadcrumb';
-import { SegmentedControl, type SegmentedOption } from '@/components/ui/SegmentedControl';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { MainArea, MainPane, TopBar } from '@/components/ui/SidebarLayout';
-import { fetchAccounts, fetchInvestmentIncome, fetchInvestmentIncomeLinesCsv, fetchSecurities, specToQuery } from '@/lib/api';
 import { cn } from '@/lib/cn';
-import { todayInputValue } from '@/lib/dates';
 import { errorMessage } from '@/lib/errorMessage';
-import type { ReportGrouping, ReportSpec, ReportTimeBucket, ReportViewMode } from '@/types/report';
+import type { ReportGrouping, ReportTimeBucket } from '@/types/report';
 
 import { ListError } from '../../structure/StructureStates';
 import { INCOME_REPORT_NAME } from '../catalog';
 import { describeSpec, GROUPING_LABELS } from '../describeSpec';
 import { ExportMenu } from '../ExportMenu';
 import { FiltersPrintLine } from '../FiltersPrintLine';
-import { BUCKETS_BY_KIND, GROUPINGS_BY_KIND, kindSpecFromSearch } from '../kindSpecs';
-import { RangePicker, describeRange } from '../RangePicker';
+import { BUCKETS_BY_KIND, GROUPINGS_BY_KIND } from '../kindSpecs';
+import { RangePicker } from '../RangePicker';
 import { ReportChart } from '../ReportChart';
-import { crossCurrencyChartText, currencyRules } from '../reportCurrency';
-import type { DrillTarget } from '../reportDrill';
-import { exportFileName } from '../reportExport';
+import { VIEW_OPTIONS } from '../reportControlLabels';
+import { crossCurrencyChartText } from '../reportCurrency';
 import { ReportFilterChips } from '../ReportFilterChips';
 import { ReportFilterControls } from '../ReportFilterControls';
-import { activeFilterCount, goneFilterMessage, type SpecNames } from '../reportFilters';
 import { ReportHeader } from '../ReportHeader';
-import { periodsOf } from '../reportPeriods';
-import { chartRowsOf, pivot } from '../reportPivot';
 import { Select } from '../ReportSelect';
-import { rangePatch, type ReportSearch } from '../reportSpec';
+import { rangePatch } from '../reportSpec';
 import { ReportTable } from '../ReportTable';
 import { RunStatus } from '../RunStatus';
-import { NO_SYSTEM_IDS, useChartSystemIds } from '../useChartSystemIds';
+import { NO_SYSTEM_IDS } from '../useChartSystemIds';
 import { IncomeLinesPanel } from './IncomeLinesPanel';
-import { drawnSpec, incomeGroupDrill, incomeTableCsv, periodsNote } from './incomeModel';
-
-const VIEW_OPTIONS: readonly SegmentedOption<ReportViewMode>[] = [
-    { value: 'table', label: 'Table' },
-    { value: 'chart', label: 'Chart' },
-];
+import { incomeGroupDrill } from './incomeModel';
+import { useIncomeReport } from './useIncomeReport';
 
 const NOTE = 'mt-2 shrink-0 text-[0.6875rem] leading-[1.4] text-text-muted';
 
@@ -55,74 +44,17 @@ const NOTE = 'mt-2 shrink-0 text-[0.6875rem] leading-[1.4] text-text-muted';
  * aggregation's table and stacked-bar chart (no Stacked | Grouped switch). Every
  * figure is the server's (ADR-0109 D8). A figure opens the payments behind it, read by
  * the code that computed it; they do not open as a Transactions report (ADR-0118 D4).
+ *
+ * The page's reads, patch and drill are useIncomeReport's, which the phone's page reads
+ * too; this is the desktop's drawing of them.
  */
 export function IncomeReportView() {
-    const { ledgerId } = useParams({ strict: false }) as { ledgerId: string };
-    const search = useSearch({ strict: false }) as ReportSearch;
-    const navigate = useNavigate();
-    const queryClient = useQueryClient();
     const filterRef = useRef<HTMLButtonElement>(null);
-
-    const spec = useMemo(() => kindSpecFromSearch(search), [search]);
-    const drawn = useMemo(() => drawnSpec(spec), [spec]);
-    const title = search.name ?? INCOME_REPORT_NAME;
-    const today = todayInputValue();
-    const grouping: ReportGrouping = spec.grouping ?? 'Category';
-    const chart = spec.view === 'chart';
-
-    // Replaces the history entry, as every report's controls do: Back leaves the report.
-    const patch = (next: Partial<ReportSpec>) => {
-        void navigate({
-            to: '/ledgers/$ledgerId/reports/view',
-            params: { ledgerId },
-            search: { ...search, kind: 'investment-income', ...next },
-            replace: true,
-        });
-    };
-
-    const requestKey = specToQuery(spec);
-    const incomeQuery = {
-        queryKey: ['investment-income-report', ledgerId, requestKey],
-        queryFn: () => fetchInvestmentIncome(ledgerId, spec),
-    };
-    const query = useQuery({ ...incomeQuery, placeholderData: keepPreviousData });
-    // A category chart waits for the ledger's Uncategorized, and never recolours a
-    // series once drawn (useChartSystemIds), as the aggregation's does.
-    const categoryChart = chart && grouping === 'Category';
-    const systemIds = useChartSystemIds(ledgerId, categoryChart);
-    // What the filters name: every account, closed ones included, and the securities
-    // (the key the filter's own picker reads).
-    const accountsQuery = useQuery({
-        queryKey: ['accounts', ledgerId, { includeInactive: true }],
-        queryFn: () => fetchAccounts(ledgerId, { includeInactive: true }),
-    });
-    const securitiesQuery = useQuery({
-        queryKey: ['securities', ledgerId],
-        queryFn: () => fetchSecurities(ledgerId),
-        enabled: (spec.securityIds?.length ?? 0) > 0,
-    });
-    const names: SpecNames = { accounts: accountsQuery.data, securities: securitiesQuery.data };
-    const gone = goneFilterMessage(spec, names);
-
-    // The figure whose lines are open. It belongs to the question that drew it: any
-    // change to the report closes it; Table or Chart keeps it.
-    const [drillState, setDrillState] = useState<{ request: string; target: DrillTarget } | null>(null);
-    if (drillState !== null && drillState.request !== requestKey) setDrillState(null);
-    const drill = drillState !== null && drillState.request === requestKey ? drillState.target : null;
-    const openDrill = (target: DrillTarget) => setDrillState({ request: requestKey, target });
-
-    const result = query.data;
-    const running = query.isPending || query.isPlaceholderData
-        || (categoryChart && systemIds === null && !query.isError);
-    const currency = result?.currencyCode ?? null;
-    const periods = result ? periodsOf(result.rows, spec.bucket, result.fromUtc, result.toUtc) : [];
-    const rows = result ? pivot(result.rows, result) : [];
-    // Brokerages in their own currencies, or a figure with a missing rate: no chart
-    // (ADR-0114 D7, D9), as the aggregation's.
-    const { missing, crossCurrency, chartWithheld } = currencyRules(result, drawn);
-    const chartRows = (result && chart && !chartWithheld ? chartRowsOf(rows) : null) ?? [];
-    const note = result ? periodsNote(spec, result) : null;
-    const linesFile = exportFileName(title, describeRange(spec), 'transactions');
+    const {
+        ledgerId, search, spec, title, today, patch, requestKey, accountsQuery, names, drawn, grouping, chart, query,
+        systemIds, result, running, currency, periods, rows, missing, crossCurrency, chartWithheld, chartRows, note,
+        drilled: drill, openDrill, closeDrill, empty, emptyText, csv, serverCsv,
+    } = useIncomeReport();
     // While the panel is open the figures leave it room on a wide window; a printout
     // puts the panel under them (index.css).
     const panelRoom = drill !== null ? 'lg:mr-fixed-480px print:mr-0' : undefined;
@@ -160,18 +92,8 @@ export function IncomeReportView() {
                             <ExportMenu
                                 ledgerId={ledgerId}
                                 question={requestKey}
-                                table={result ? {
-                                    fileName: exportFileName(title, describeRange(spec)),
-                                    build: async () => {
-                                        const answer = await queryClient.ensureQueryData(incomeQuery);
-                                        return incomeTableCsv(answer, grouping, periodsOf(answer.rows, spec.bucket, answer.fromUtc, answer.toUtc));
-                                    },
-                                } : undefined}
-                                serverCsv={{
-                                    label: 'Transactions as CSV',
-                                    fileName: linesFile,
-                                    fetch: () => fetchInvestmentIncomeLinesCsv(ledgerId, spec, null, linesFile),
-                                }}
+                                table={result ? csv : undefined}
+                                serverCsv={serverCsv}
                             />
                         )}
                     >
@@ -230,12 +152,8 @@ export function IncomeReportView() {
                             message={errorMessage(query.error, 'Could not run the report.')}
                             onRetry={() => void query.refetch()}
                         />
-                    ) : result === undefined || rows.length === 0 ? (
-                        <p className="text-xs text-text-muted">
-                            {gone ?? (activeFilterCount(spec) > 0
-                                ? 'No investment income in this range matches the filters. Widen the range, or change the filters.'
-                                : 'No investment income in this range. Widen the range.')}
-                        </p>
+                    ) : result === undefined || empty ? (
+                        <p className="text-xs text-text-muted">{emptyText}</p>
                     ) : chart && crossCurrency !== null && currency !== null ? (
                         <p className="text-xs text-text-muted">{crossCurrencyChartText(crossCurrency, currency)}</p>
                     ) : chart && chartWithheld ? (
@@ -282,7 +200,7 @@ export function IncomeReportView() {
                             spec={spec}
                             target={drill}
                             reportName={title}
-                            onClose={() => setDrillState(null)}
+                            onClose={closeDrill}
                         />
                     ) : null}
                 </div>

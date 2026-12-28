@@ -2,6 +2,10 @@ import type { ReactNode } from 'react';
 
 import { cn } from '@/lib/cn';
 
+import {
+    CLEAR_SELECTION_CLASS, CLEAR_SELECTION_MARK, SELECTION_COUNT_CLASS, selectionCountLabel,
+} from './selectionCues';
+
 // BulkActionFooter — bottom strip that appears when ≥1 register row is
 // selected. Shows "N selected" (with "· M read-only" when some are) + the
 // caller's bulk actions. ADR-0021 Rule 6.
@@ -50,23 +54,19 @@ export function BulkActionFooter({
                 className,
             )}
         >
-            <div className="flex items-center gap-1.5 font-mono tabular-nums text-text-muted">
+            <div className={cn('flex items-center gap-1.5', SELECTION_COUNT_CLASS)}>
                 {selectedCount > 0 ? (
                     <>
-                        <span>
-                            {readOnlyCount > 0
-                                ? `${selectedCount} selected · ${readOnlyCount} read-only`
-                                : `${selectedCount} selected`}
-                        </span>
+                        <span>{selectionCountLabel(selectedCount, readOnlyCount)}</span>
                         {onClear ? (
                             <button
                                 type="button"
                                 onClick={onClear}
                                 aria-label="Clear selection"
                                 title="Clear selection (Esc)"
-                                className="rounded px-1 leading-none text-text-subtle transition-colors hover:bg-surface-hover hover:text-text"
+                                className={CLEAR_SELECTION_CLASS}
                             >
-                                ✕
+                                {CLEAR_SELECTION_MARK}
                             </button>
                         ) : null}
                     </>

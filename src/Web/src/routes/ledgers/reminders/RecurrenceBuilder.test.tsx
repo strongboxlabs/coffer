@@ -25,6 +25,9 @@ function renderBuilder(start = '2026-06-16') {
     return seen;
 }
 
+/** The preview line: its dates sit in their own spans, so it is found by its whole text, not a text node. */
+const previewLine = () => screen.getByText((_, el) => el?.tagName === 'P' && / · from \d{4}-\d{2}-\d{2}/.test(el.textContent ?? ''));
+
 describe('RecurrenceBuilder', () => {
     it('defaultSchedule: monthly on the start date day-of-month, no end, manual', () => {
         const s = defaultSchedule('2026-06-16');
@@ -133,10 +136,17 @@ describe('RecurrenceBuilder', () => {
         expect(seen.value.autoCommitDaysBefore).toBe(3);
     });
 
+    it('sets each ISO date of the preview line in a no-wrap span, so a narrow line never breaks inside one', () => {
+        renderBuilder();
+        const preview = previewLine();
+        expect(preview.textContent).toBe('Monthly on the 16th · from 2026-06-16');
+        expect([...preview.querySelectorAll('span.whitespace-nowrap')].map((s) => s.textContent)).toEqual(['2026-06-16']);
+    });
+
     it('renders the live preview line', () => {
         renderBuilder();
         // Default is monthly on the 16th, from the start date.
-        expect(screen.getByText(/Monthly on the 16th · from 2026-06-16/)).toBeInTheDocument();
+        expect(previewLine().textContent).toBe('Monthly on the 16th · from 2026-06-16');
     });
 });
 

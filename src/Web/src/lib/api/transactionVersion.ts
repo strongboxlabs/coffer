@@ -94,7 +94,7 @@ export function versionsOfHeaders(
     if (Object.keys(out).length !== wanted.size) {
         throw new Error(
             'Some of the selected transactions are no longer loaded here, so their current state is unknown. '
-            + 'Reload the register and select them again.');
+            + 'Reload Coffer and select them again.');
     }
     return out;
 }

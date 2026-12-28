@@ -1,20 +1,20 @@
-import { useState, type RefObject } from 'react';
-import { useMutation } from '@/lib/mutation';
+import type { RefObject } from 'react';
 
-import { ApiError, createSnapshot } from '@/lib/api';
 import type { SnapshotSummary } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { Modal } from '@/components/ui/Modal';
 
-const DESCRIPTION_MAX_LENGTH = 200;
+import { DESCRIPTION_MAX_LENGTH } from '../snapshotModel';
+import { useCreateSnapshot } from '../useCreateSnapshot';
 
 /**
  * Manual snapshot create dialog (ADR-0037 slice 2). One field —
  * optional description — and a Create button. 422
  * `snapshot-manual-at-cap` surfaces inline (it shouldn't happen
  * because the panel disables the trigger button when count >= 5,
- * but the server gate is authoritative).
+ * but the server gate is authoritative). The write is `useCreateSnapshot`'s,
+ * which the phone's sheet runs too.
  */
 export function CreateSnapshotDialog({
     ledgerId,
@@ -32,28 +32,12 @@ export function CreateSnapshotDialog({
      *  by the snapshot just made. */
     fallbackFocusRef?: RefObject<HTMLElement | null>;
 }) {
-    const [description, setDescription] = useState('');
-
-    const createMutation = useMutation({
-        mutationFn: () =>
-            createSnapshot(ledgerId, {
-                description: description.trim().length === 0
-                    ? null
-                    : description.trim(),
-            }),
-        // Returned, so the create stays pending while the host refetches.
-        onSuccess: (response) => onCreated(response.snapshot),
-    });
+    const { description, setDescription, create, pending, error } = useCreateSnapshot(ledgerId, onCreated);
 
     function handleSubmit(e: React.FormEvent) {
         e.preventDefault();
-        if (createMutation.isPending) return;
-        createMutation.mutate();
+        create();
     }
-
-    const errorCode = createMutation.error instanceof ApiError
-        ? createMutation.error.code
-        : undefined;
 
     return (
         <Modal
@@ -89,13 +73,9 @@ export function CreateSnapshotDialog({
                         </span>
                     </div>
 
-                    {errorCode === 'snapshot-manual-at-cap' ? (
+                    {error !== null ? (
                         <p role="alert" className="text-xs text-state-danger">
-                            Delete a snapshot first — this ledger has 5 already.
-                        </p>
-                    ) : createMutation.isError ? (
-                        <p role="alert" className="text-xs text-state-danger">
-                            {(createMutation.error as Error).message}
+                            {error}
                         </p>
                     ) : null}
                 </div>
@@ -105,7 +85,7 @@ export function CreateSnapshotDialog({
                         variant="secondary"
                         size="sm"
                         onClick={onClose}
-                        pending={createMutation.isPending}
+                        pending={pending}
                     >
                         Cancel
                     </Button>
@@ -113,7 +93,7 @@ export function CreateSnapshotDialog({
                         type="submit"
                         variant="primary"
                         size="sm"
-                        pending={createMutation.isPending}
+                        pending={pending}
                         pendingLabel="Creating…"
                     >
                         Create

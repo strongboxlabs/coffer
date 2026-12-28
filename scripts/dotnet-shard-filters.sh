@@ -7,6 +7,13 @@
 # ci.yml) and by the maintainer's local pre-push gate. Not executable on its
 # own.
 #
+# TWO TOPOLOGIES USE THIS FILE. The STATIC shards below are what the public mirror's CI
+# runs (one shard per runner), what `ci-dotnet-shards.sh` with no --queue runs (the
+# rollback for the queue), and what a run narrowed to a few changed classes uses. A full
+# run on one machine can use the QUEUE instead (scripts/dotnet-queue.sh,
+# docs/decisions/0128-the-test-class-queue.md): eight workers claim classes from one
+# queue, and the only thing they take from here is QUEUE_FILTER, at the end of this file.
+#
 # WHY IT EXISTS. One definition for both callers: with a copy in each, narrowing
 # a shard in one file and not the other drops tests from that run silently, and
 # a green result then means less than it appears to.
@@ -15,7 +22,9 @@
 # THE PARTITION
 # -----------------------------------------------------------------------------
 # The shards run in PARALLEL inside one job, so the job costs what the SLOWEST
-# shard costs. Balancing them is the whole game; total test time is irrelevant.
+# shard costs. Balancing them is the whole game; total test time is irrelevant. (In
+# the queue topology the balance is dynamic and this partition only supplies the
+# class costs; see the note at the top.)
 #
 # A class is the smallest unit a shard can be given, and what a class costs is
 # only known by measuring it on the machine, under the load the shards run
@@ -165,6 +174,17 @@ done
 # every SHARD_FILTER_* is an Api.Tests filter, and the shard coverage check and the
 # pre-push changed stage apply each of them to that project.
 IMPORTER_FILTER='FullyQualifiedName!~Coffer.Importer.Moneydance.Tests.Stress.'
+
+# The QUEUE topology (scripts/dotnet-queue.sh): every worker runs this one filter, the whole
+# Api.Tests partition, and the classes are split between them at run time. It is the union of
+# the shard filters above by construction: each of them is its own classes AND the Stress
+# exclusion, and `rest` is everything else AND the same exclusion, so what the shards run
+# together is exactly "everything but Stress". The maintainer's shard coverage check proves that
+# by listing the tests this filter selects against the full suite. The Stress carve-out is the only
+# exclusion, written here beside the shard filters it must stay equal to. Like the importer
+# filter it is deliberately NOT a SHARD_FILTER_* name: the coverage check treats every
+# SHARD_FILTER_* as one shard of the partition and requires each test in exactly one.
+QUEUE_FILTER='FullyQualifiedName!~.Integration.Stress.'
 
 unset _sf_dir _sf_assignment _sf_root _sf_names _sf_segments _sf_ns _sf_seg _sf_key _sf_match _sf_own _sf_not \
     _sf_shard _sf_secs _sf_class _sf_short _sf_name _sf_windows_max _sf_limit _sf_var _sf_value

@@ -259,3 +259,9 @@ category that is neither the source nor beneath it, of any kind.
   (the MCP `set_transaction_tags` tool still makes one on first use).
 - A tag's page is a new route, `/ledgers/{ledgerId}/tags/{tagId}`, outside the Structure layout:
   it is a place you go from a tag, and its trail leads back to the tab.
+
+## Amendment, 2026-12-27 — Structure has a phone drawing (ADR-0135)
+
+[ADR-0135](0135-phone-layout-for-the-remaining-pages.md): the three tabs and a tag's page are drawn by phone
+components over the same hooks. A phone's tabs switch with `replace`, so Back leaves Structure, and a viewer sees no
+write control, as here. The folder tools stay on the desktop layout.

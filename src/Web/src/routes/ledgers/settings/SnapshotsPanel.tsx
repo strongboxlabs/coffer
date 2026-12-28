@@ -1,17 +1,5 @@
 import { formatBytes } from '@/lib/format';
 import { useCallback, useMemo, useRef, useState, type Ref } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMutation } from '@/lib/mutation';
-
-import {
-    deleteSnapshot,
-    fetchSchedule,
-    fetchSnapshots,
-    saveSchedule,
-} from '@/lib/api';
-import { errorMessage } from '@/lib/errorMessage';
-import { useLedgerRole } from '@/lib/useLedgerRole';
-import { invalidateLedgerRegister } from '@/lib/registerInvalidation';
 import type { SnapshotSummary } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
@@ -22,24 +10,25 @@ import { ScheduleControl } from '@/components/ScheduleControl';
 
 import { CreateSnapshotDialog } from './components/CreateSnapshotDialog';
 import { RestoreSnapshotDialog } from './components/RestoreSnapshotDialog';
+import { deleteSnapshotBody, formatSnapshotDateTime } from './snapshotModel';
+import { useSnapshots } from './useSnapshots';
 
 /**
  * Snapshots panel (ADR-0037 slice 2). Lists up to 5 snapshots per
  * the cap, surfaces the "auto-snap paused" banner when the pool is
  * full of manual snaps, and provides create / restore / delete
- * affordances.
+ * affordances. The reads and the delete are `useSnapshots`'s, which the phone's
+ * Snapshots reads too; this is the desktop drawing.
  */
 export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
-    const queryClient = useQueryClient();
     // Creating and deleting a snapshot, and its schedule, are an owner's or an
     // editor's; restoring one replaces the ledger's data, which is the owner's alone.
     // A viewer reads the list. The API refuses each the same way.
-    const { canEdit, isOwner } = useLedgerRole(ledgerId);
-
-    const query = useQuery({
-        queryKey: ['snapshots', ledgerId],
-        queryFn: () => fetchSnapshots(ledgerId),
-    });
+    const {
+        canEdit, isOwner, query, snapshots, loading, loadError, autoPaused, atCap, capHint,
+        restoreTarget, setRestoreTarget, deleteTarget, setDeleteTarget, deleteError, deleting, confirmDelete,
+        refreshAfterCreate, refreshAfterRestore, schedule,
+    } = useSnapshots(ledgerId);
 
     const [createOpen, setCreateOpen] = useState(false);
     // The snapshot just made, and its row's first control. A create that
@@ -53,28 +42,6 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
     const createRef = useRef<HTMLButtonElement | null>(null);
     const snapshotIds = useMemo(() => (query.data ?? []).map((s) => s.id), [query.data]);
     const deleteControl = useRowRemovalFocus(snapshotIds, createRef);
-    const [restoreTarget, setRestoreTarget] = useState<SnapshotSummary | null>(null);
-    const [deleteTarget, setDeleteTarget] = useState<SnapshotSummary | null>(null);
-    const [deleteError, setDeleteError] = useState<string | null>(null);
-
-    const deleteMutation = useMutation({
-        mutationFn: (snapshotId: string) => deleteSnapshot(ledgerId, snapshotId),
-        onSuccess: () => {
-            setDeleteError(null);
-            queryClient.invalidateQueries({ queryKey: ['snapshots', ledgerId] });
-        },
-        onError: (err) => {
-            setDeleteError(errorMessage(err, 'Delete failed.'));
-        },
-    });
-
-    const snapshots = query.data ?? [];
-    // Banner condition: 5 entries in the pool AND all of them are
-    // manual. The scheduler logs SkippedDueToFullPool in that state
-    // (slice 1); we surface it here without needing a server-side
-    // notification channel.
-    const autoPaused = snapshots.length === 5
-        && snapshots.every((s) => s.kind === 'manual');
 
     return (
         <section className="space-y-4">
@@ -125,21 +92,19 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
                     variant="primary"
                     size="sm"
                     onClick={() => setCreateOpen(true)}
-                    disabled={snapshots.length >= 5}
-                    title={snapshots.length >= 5
-                        ? 'Delete a snapshot first — this ledger has 5 already.'
-                        : undefined}
+                    disabled={atCap}
+                    title={capHint}
                 >
                     + Create snapshot
                 </Button>
             </div>
             ) : null}
 
-            {query.isError ? (
+            {loadError !== null ? (
                 <Panel className="border-state-danger/40 bg-state-danger-soft">
                     <PanelBody>
                         <p role="alert" className="text-sm text-state-danger">
-                            {errorMessage(query.error, 'Could not load snapshots.')}
+                            {loadError}
                         </p>
                     </PanelBody>
                 </Panel>
@@ -151,7 +116,7 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
                 </p>
             ) : null}
 
-            {query.isPending ? (
+            {loading ? (
                 <Panel>
                     <PanelBody>
                         <p className="text-sm text-text-subtle">Loading…</p>
@@ -175,7 +140,7 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
                             snapshot={snap}
                             firstControlRef={snap.id === createdId ? createdRowRef : undefined}
                             deleteRef={deleteControl(snap.id)}
-                            pending={deleteMutation.isPending}
+                            pending={deleting}
                             canRestore={isOwner}
                             canDelete={canEdit}
                             onRestore={() => setRestoreTarget(snap)}
@@ -189,11 +154,11 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
                 <Panel>
                     <PanelBody>
                         <ScheduleControl
-                            queryKey={['schedule', ledgerId, 'snapshot']}
-                            load={() => fetchSchedule(ledgerId, 'snapshot')}
-                            save={(body) => saveSchedule(ledgerId, 'snapshot', body)}
-                            label="Take an automatic snapshot each day"
-                            note="oldest auto-snapshot rotates out at the 5 cap"
+                            queryKey={schedule.queryKey}
+                            load={schedule.load}
+                            save={schedule.save}
+                            label={schedule.label}
+                            note={schedule.note}
                         />
                     </PanelBody>
                 </Panel>
@@ -209,7 +174,7 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
                         // render that closes it draws the new row, and at the cap
                         // the disabled trigger, and the dialog's fallback finds it.
                         setCreatedId(snapshot.id);
-                        await queryClient.invalidateQueries({ queryKey: ['snapshots', ledgerId] });
+                        await refreshAfterCreate();
                         setCreateOpen(false);
                     }}
                 />
@@ -222,14 +187,7 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
                     onClose={() => setRestoreTarget(null)}
                     onRestored={() => {
                         setRestoreTarget(null);
-                        // Restore replaces the ledger's data graph — refresh the
-                        // register surface (rows via the ADR-0079 canonical key,
-                        // plus buckets / accounts / holdings / the sidebar's
-                        // folders) so a mounted register and the rail reload, plus
-                        // the snapshots list + securities catalog.
-                        invalidateLedgerRegister(queryClient, ledgerId);
-                        queryClient.invalidateQueries({ queryKey: ['snapshots', ledgerId] });
-                        queryClient.invalidateQueries({ queryKey: ['securities', ledgerId] });
+                        refreshAfterRestore();
                     }}
                 />
             ) : null}
@@ -238,19 +196,10 @@ export function SnapshotsPanel({ ledgerId }: { ledgerId: string }) {
                 open={deleteTarget !== null}
                 variant="danger"
                 title="Delete snapshot?"
-                body={
-                    deleteTarget !== null
-                        ? `Delete this ${deleteTarget.kind} snapshot? You can't undo this.`
-                        : ''
-                }
+                body={deleteTarget !== null ? deleteSnapshotBody(deleteTarget) : ''}
                 confirmLabel="Delete"
-                isConfirming={deleteMutation.isPending}
-                onConfirm={() => {
-                    if (deleteTarget === null) return;
-                    deleteMutation.mutate(deleteTarget.id, {
-                        onSettled: () => setDeleteTarget(null),
-                    });
-                }}
+                isConfirming={deleting}
+                onConfirm={confirmDelete}
                 onCancel={() => setDeleteTarget(null)}
             />
         </section>
@@ -289,7 +238,7 @@ function SnapshotRow({
                     <KindIcon kind={snapshot.kind} />
                     <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="text-sm font-medium">
-                            {formatDateTime(snapshot.createdAt)}
+                            {formatSnapshotDateTime(snapshot.createdAt)}
                             <span className="ml-2 text-[0.6875rem] uppercase tracking-wider text-text-muted">
                                 {snapshot.kind}
                             </span>
@@ -374,16 +323,5 @@ function KindIcon({ kind }: { kind: 'auto' | 'manual' }) {
             ✱
         </span>
     );
-}
-
-function formatDateTime(iso: string): string {
-    const d = new Date(iso);
-    return new Intl.DateTimeFormat(undefined, {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-    }).format(d);
 }
 

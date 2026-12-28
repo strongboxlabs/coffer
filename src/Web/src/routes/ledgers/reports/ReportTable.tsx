@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight } from 'lucide-react';
 
+import { PHONE_FIELD_TEXT } from '@/components/ui/fieldSize';
 import { cn } from '@/lib/cn';
 import { formatCurrency, formatSignedChange } from '@/lib/money';
 import type { RateUnavailable } from '@/lib/types';
@@ -11,6 +12,8 @@ import { GroupName } from './GroupName';
 import { GROUP_LABELS, fullGroupName, groupNameParts, leafOnly, type GroupNameParts } from './groupLabel';
 import { currencyRules } from './reportCurrency';
 import { DRILL_HINT, drillGroupOf, sameFigure, type DrillGroup, type DrillTarget, type DrillWindow } from './reportDrill';
+import { TouchFrame } from './phone/PhoneDataTable';
+import { TOUCH_FIGURE, TOUCH_ROW } from './phone/touchTable';
 import { windowLabel } from './reportPeriods';
 import type { PivotRow } from './reportPivot';
 import {
@@ -21,9 +24,24 @@ import {
 
 /** Indent per depth. A lookup, because Tailwind cannot see a computed class. */
 const DEPTH_PAD = ['', 'pl-3', 'pl-6', 'pl-8', 'pl-10'] as const;
+/**
+ * The touch variant's: the first level is set in from the table's edge by the column's own padding, and each
+ * level under it is one step further in. A leaf has no empty place for a fold toggle, so a top-level leaf, a
+ * parent's toggle and the header all start from the same edge.
+ */
+const TOUCH_DEPTH_PAD = ['pl-3', 'pl-6', 'pl-fixed-36px', 'pl-12', 'pl-fixed-56px'] as const;
 
-function padFor(depth: number): string {
-    return DEPTH_PAD[Math.min(depth, DEPTH_PAD.length - 1)];
+/**
+ * The touch variant's first column, row headers and total row alike: a width of its own, since left
+ * to its content the column shrinks to the longest word and a name breaks inside it (the fold toggle
+ * drops above the name, a period or an account name wraps). Wide enough for the toggle and a
+ * category's name; a longer name is cut at the maximum.
+ */
+const TOUCH_FIRST_COLUMN = 'min-w-fixed-128px max-w-fixed-176px';
+
+function padFor(depth: number, touch: boolean): string {
+    const pads = touch ? TOUCH_DEPTH_PAD : DEPTH_PAD;
+    return pads[Math.min(depth, pads.length - 1)];
 }
 
 const HEAD = 'sticky top-0 z-10 border-b border-border bg-surface-muted px-2 py-1 text-right text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider';
@@ -32,6 +50,8 @@ const TOTAL_CELL = 'border-t border-border-strong px-2 py-1 text-right font-mono
 /** The column the comparison starts at is set off from the window's own figures (ADR-0104 D4). */
 const SEP = 'border-l border-border';
 const NOTE = 'mt-2 text-[0.6875rem] leading-[1.4] text-text-muted';
+/** The phone's footnotes are 13px (PHONE_FIELD_TEXT.note). */
+const TOUCH_NOTE = cn('mt-2 text-text-muted', PHONE_FIELD_TEXT.note);
 /** The mark a Tag report's % of total and its footnote share. */
 const TAG_MARK = '*';
 /** The Total row's name, as a drill-down heads it. */
@@ -48,6 +68,16 @@ interface FigureColumn {
 export interface SortPatch {
     sortBy: ReportSortBy | undefined;
     sortDir: ReportSortDir | undefined;
+}
+
+/**
+ * The roll-up's folds, held by the page that draws the table instead of by the table (ADR-0135 D2): the
+ * phone prints Expand all and Collapse all above the table, so the fold state has to be where both can
+ * reach it. `collapsed` is the keys of the rows folded shut; `onChange` is given the whole next set.
+ */
+export interface ReportTableFold {
+    collapsed: ReadonlySet<string>;
+    onChange: (collapsed: ReadonlySet<string>) => void;
 }
 
 /**
@@ -70,10 +100,17 @@ export interface SortPatch {
  * the first); the arrow keys move between figures, Home and End along a row, and
  * Enter opens one. A figure the pointer is over, or that has focus, is outlined in
  * the accent and says it opens its transactions.
+ *
+ * `touch` is the phone's drawing of the same table (ADR-0135 D2): every row, sort header, fold toggle
+ * and figure cell is 44px tall, the table sits in a `PhoneDataTable` (a sideways scroller that holds
+ * the first column and the header row, with the notes under it), and a figure says nothing on hover,
+ * as there is no hover under a finger. `scrollClassName` is the desktop's scroll box and is not used
+ * with `touch`. Without it the markup is the desktop's, byte for byte.
  */
 export function ReportTable({
     spec, result, rows, periods, scrollClassName, onDrill, drilled = null, onSort, collapsible = false,
     groupHeader: groupHeaderLabel, totalOnly = false, groupDrill, label, openFilled = false,
+    touch = false, external,
 }: {
     spec: ReportSpec;
     result: ReportResult;
@@ -112,6 +149,14 @@ export function ReportTable({
     groupDrill?: (row: PivotRow) => DrillGroup | null;
     /** The table's accessible name, for a page that names its table (ADR-0118's reports). Absent, none. */
     label?: string;
+    /** The phone's drawing (see above). Absent, the desktop's. */
+    touch?: boolean;
+    /**
+     * The roll-up's folds, held by the caller. Given, the table folds by them and draws no Expand all or
+     * Collapse all of its own: the caller prints those where it wants them (`rollupParentKeys` says which
+     * rows fold). Absent, the table keeps its own folds, with the two controls in its corner.
+     */
+    external?: ReportTableFold;
 }) {
     // The totals combine accounts, so they are in the reporting currency; each row is in
     // its own, an account's own currency when grouped by account (ADR-0114 D7).
@@ -128,7 +173,12 @@ export function ReportTable({
     // Roll-up off has no disclosure: a parent's row is then its own postings only,
     // and folding its children away would hide money no row shows.
     const disclosing = collapsible && spec.rollup === true && spec.groupBy === 'Category';
-    const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+    const [ownCollapsed, setOwnCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+    const collapsed = external?.collapsed ?? ownCollapsed;
+    const changeCollapsed = (next: (was: ReadonlySet<string>) => ReadonlySet<string>) => {
+        if (external) external.onChange(next(external.collapsed));
+        else setOwnCollapsed(next);
+    };
     const sorted = sortRows(rows, applied, reporting);
     const parents = disclosing ? parentKeys(sorted) : new Set<string>();
     const shown = disclosing ? visibleRows(sorted, collapsed) : sorted;
@@ -239,16 +289,18 @@ export function ReportTable({
         const id = `${ri}:${ci}`;
         const isStop = tabStop !== null && tabStop.ri === ri && tabStop.ci === ci;
         const open = sameFigure(drilled, t);
+        // Under a finger there is no hover to say what a figure opens, so a touch table draws no hint.
+        const hint = !touch && hinted === id;
         return (
             <td key={ci} className={cn(className, 'relative p-0', strong && 'font-semibold')}>
                 <button
                     type="button"
                     data-figure={id}
                     tabIndex={isStop ? 0 : -1}
-                    aria-describedby={hinted === id ? hintId : undefined}
+                    aria-describedby={hint ? hintId : undefined}
                     aria-current={open ? 'true' : undefined}
                     className={cn(
-                        'block w-full rounded-sm px-2 py-1 text-right',
+                        touch ? TOUCH_FIGURE : 'block w-full rounded-sm px-2 py-1 text-right',
                         'hover:outline-2 hover:-outline-offset-2 hover:outline-accent',
                         'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent',
                         open && 'outline-2 -outline-offset-2 outline-accent',
@@ -263,7 +315,7 @@ export function ReportTable({
                 >
                     {content}
                 </button>
-                {hinted === id ? (
+                {hint ? (
                     <span
                         id={hintId}
                         role="tooltip"
@@ -290,7 +342,10 @@ export function ReportTable({
             <button
                 type="button"
                 aria-describedby={describedBy}
-                className="inline-flex items-center gap-0.5 rounded-sm uppercase tracking-wider hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                className={cn(
+                    'inline-flex items-center gap-0.5 rounded-sm uppercase tracking-wider hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                    touch && 'min-h-control-44px',
+                )}
                 onClick={() => {
                     const next = nextSort(sort, column);
                     onSort({ sortBy: next?.by, sortDir: next?.dir });
@@ -324,6 +379,7 @@ export function ReportTable({
         : spec.compare === 'PreviousYear' ? 'Previous year' : 'Previous period';
     const tagShares = columns.percent && spec.groupBy === 'Tag';
     const note = columns.average ? averageNote(spec, result) : null;
+    const noteClass = touch ? TOUCH_NOTE : NOTE;
     const sortedWithinCurrency = applied !== null && sortsMoney(applied.by) && rowsInSeveralCurrencies(rows);
 
     const totalIndex = figureColumns.findIndex((c) => c.period === null && c.window === 'current');
@@ -331,21 +387,29 @@ export function ReportTable({
 
     return (
         <>
-            <div className={scrollClassName}>
+            {/* A touch table sits in the phone's sideways scroller, with its notes under it; the
+                desktop's is the page's own scroll box. */}
+            <TouchFrame
+                touch={touch}
+                label={label ?? 'Report table'}
+                watch={[shown.length, periods.length, columns.average, columns.percent, columns.compare].join(':')}
+            >
+            <div className={touch ? undefined : scrollClassName}>
                 <table ref={tableRef} aria-label={label} className="w-full border-collapse text-xs">
                     <thead>
-                        <tr>
+                        <tr className={touch ? TOUCH_ROW : undefined}>
                             {/* The corner: sticky both ways, so it
                                 never slides under either neighbour. */}
                             <th
                                 className={cn(
                                     'sticky top-0 left-0 z-20 border-b border-border bg-surface-muted py-1 pr-2 text-left text-[0.625rem] font-semibold uppercase leading-[1.5] tracking-wider',
                                     sortedBy('Group') !== null ? 'text-text' : 'text-text-muted',
+                                    touch && 'pl-3',
                                 )}
                                 aria-sort={ariaSort('Group')}
                             >
                                 {sortLabel('Group', groupHeader)}
-                                {disclosing && parents.size > 0 ? (
+                                {disclosing && parents.size > 0 && external === undefined ? (
                                     // Not saved with the report: which rows are open is how
                                     // it is being read, not what it is. One line, or the
                                     // corner grows a row taller than every header beside
@@ -353,16 +417,22 @@ export function ReportTable({
                                     <span data-print="hide" className="ml-3 whitespace-nowrap text-[0.6875rem] font-medium normal-case tracking-normal">
                                         <button
                                             type="button"
-                                            className="rounded-sm text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                                            onClick={() => setCollapsed(new Set())}
+                                            className={cn(
+                                                'rounded-sm text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                                                touch && 'min-h-control-44px',
+                                            )}
+                                            onClick={() => changeCollapsed(() => new Set())}
                                         >
                                             Expand all
                                         </button>
                                         <span aria-hidden className="text-text-subtle"> · </span>
                                         <button
                                             type="button"
-                                            className="rounded-sm text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                                            onClick={() => setCollapsed(new Set(parents))}
+                                            className={cn(
+                                                'rounded-sm text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                                                touch && 'min-h-control-44px',
+                                            )}
+                                            onClick={() => changeCollapsed(() => new Set(parents))}
                                         >
                                             Collapse all
                                         </button>
@@ -403,8 +473,41 @@ export function ReportTable({
                             // both windows, so it names either's, as the Total row does.
                             const previousRates = g?.previousRateUnavailable;
                             const changeRates = [...(rates ?? []), ...(previousRates ?? [])];
+                            const toggle = disclosing ? (
+                                isParent ? (
+                                    <button
+                                        type="button"
+                                        aria-expanded={!isCollapsed}
+                                        aria-label={fullGroupName(groupNameParts(spec.groupBy, row.name, row.path))}
+                                        className={cn(
+                                            // A touch toggle starts at the table's edge (back over the name column's own
+                                            // padding) and its 44px is the whole gap before the name.
+                                            touch ? '-ml-3 inline-flex' : 'mr-1 inline-flex',
+                                            touch ? 'size-control-44px shrink-0' : 'w-fixed-12px',
+                                            'items-center justify-center rounded-sm align-middle text-text-subtle hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                                        )}
+                                        onClick={() => changeCollapsed((c) => {
+                                            const next = new Set(c);
+                                            if (next.has(row.key)) next.delete(row.key); else next.add(row.key);
+                                            return next;
+                                        })}
+                                    >
+                                        {isCollapsed
+                                            ? <ChevronRight aria-hidden className="size-icon-xs" />
+                                            : <ChevronDown aria-hidden className="size-icon-xs" />}
+                                    </button>
+                                ) : touch ? null : <span aria-hidden className="mr-1 inline-block w-fixed-12px" />
+                            ) : null;
+                            // A touch row keeps the toggle and the name on one line; a name too long for
+                            // the column is cut, and carries the whole name as its title.
+                            // Indented, a row's parent is the row above it, which names it. At the top
+                            // level nothing does, so a subcategory whose parent has no row here is
+                            // shown under its whole path.
+                            const name = touch
+                                ? <span className="min-w-0 truncate"><GroupName wrap parts={parts} /></span>
+                                : <GroupName wrap parts={parts} />;
                             return (
-                                <tr key={row.key}>
+                                <tr key={row.key} className={touch ? TOUCH_ROW : undefined}>
                                     {/* The name heads its row, so a screen reader names
                                         the group with each figure it reads across it. A
                                         header cell is centred and bold by default, so
@@ -416,34 +519,15 @@ export function ReportTable({
                                         aria-label={isParent ? fullGroupName(parts) : undefined}
                                         className={cn(
                                             'sticky left-0 z-10 border-b border-border bg-surface-muted py-1 pr-2 text-left',
-                                            padFor(row.depth),
+                                            padFor(row.depth, touch),
+                                            // A touch table's first column has a width of its own: left to
+                                            // the content it collapses to the longest word, and the fold
+                                            // toggle drops above the name.
+                                            touch && TOUCH_FIRST_COLUMN,
                                             row.depth === 0 ? 'font-medium text-text' : 'font-normal text-text-muted',
                                         )}
                                     >
-                                        {disclosing ? (
-                                            isParent ? (
-                                                <button
-                                                    type="button"
-                                                    aria-expanded={!isCollapsed}
-                                                    aria-label={fullGroupName(groupNameParts(spec.groupBy, row.name, row.path))}
-                                                    className="mr-1 inline-flex w-fixed-12px items-center justify-center rounded-sm align-middle text-text-subtle hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                                                    onClick={() => setCollapsed((c) => {
-                                                        const next = new Set(c);
-                                                        if (next.has(row.key)) next.delete(row.key); else next.add(row.key);
-                                                        return next;
-                                                    })}
-                                                >
-                                                    {isCollapsed
-                                                        ? <ChevronRight aria-hidden className="size-icon-xs" />
-                                                        : <ChevronDown aria-hidden className="size-icon-xs" />}
-                                                </button>
-                                            ) : <span aria-hidden className="mr-1 inline-block w-fixed-12px" />
-                                        ) : null}
-                                        {/* Indented, a row's parent is the row above it,
-                                            which names it. At the top level nothing
-                                            does, so a subcategory whose parent has no
-                                            row here is shown under its whole path. */}
-                                        <GroupName wrap parts={parts} />
+                                        {touch ? <div className="flex items-center whitespace-nowrap">{toggle}{name}</div> : <>{toggle}{name}</>}
                                     </th>
                                     {periods.map((p, ci) => cell(
                                         ri, ci,
@@ -492,9 +576,9 @@ export function ReportTable({
                                 </tr>
                             );
                         })}
-                        <tr>
-                            <th scope="row" className="sticky left-0 z-10 border-t border-border-strong bg-surface-muted py-1 pr-2 text-left font-semibold text-text">
-                                {disclosing ? <span aria-hidden className="mr-1 inline-block w-fixed-12px" /> : null}
+                        <tr className={touch ? TOUCH_ROW : undefined}>
+                            <th scope="row" className={cn('sticky left-0 z-10 border-t border-border-strong bg-surface-muted py-1 pr-2 text-left font-semibold text-text', touch && 'pl-3', touch && TOUCH_FIRST_COLUMN)}>
+                                {disclosing && !touch ? <span aria-hidden className="mr-1 inline-block w-fixed-12px" /> : null}
                                 Total
                             </th>
                             {/* The server's per-period totals, never a sum of the
@@ -547,31 +631,32 @@ export function ReportTable({
                     </tbody>
                 </table>
             </div>
+            </TouchFrame>
 
             <div className="shrink-0">
-                {note !== null ? <p className={NOTE}>{note}</p> : null}
+                {note !== null ? <p className={noteClass}>{note}</p> : null}
                 {spec.topN !== undefined ? (
-                    <p className={NOTE}>
+                    <p className={noteClass}>
                         Showing the top {spec.topN} by size. The total is every row in
                         range, including the ones not listed — so these rows add up to
                         less than it.
                     </p>
                 ) : null}
                 {spec.rollup && spec.groupBy === 'Category' ? (
-                    <p className={NOTE}>
+                    <p className={noteClass}>
                         Roll-up is on: a parent row already includes its children, so the rows
                         are subtotals. The total is the true sum of postings, not the sum of
                         the rows above it.
                     </p>
                 ) : null}
                 {spec.groupBy === 'Tag' ? (
-                    <p id={tagNoteId} className={NOTE}>
+                    <p id={tagNoteId} className={noteClass}>
                         {tagShares ? `${TAG_MARK} ` : null}
                         {TAG_COUNT_NOTE}
                     </p>
                 ) : null}
                 {sortedWithinCurrency ? (
-                    <p className={NOTE}>
+                    <p className={noteClass}>
                         Sorted within each currency, {reporting} first: an account&apos;s figure is
                         never ranked against one in another currency.
                     </p>

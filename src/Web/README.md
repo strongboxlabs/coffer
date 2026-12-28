@@ -32,6 +32,7 @@ See [`engineering-standards §4.3.2`](../../docs/engineering-standards.md) for t
 - `src/lib/` — `api.ts` (typed fetch + `ApiError`), `auth.ts` (WebAuthn), `cn.ts`, `types.ts`.
 - `src/components/ui/` — hand-built primitives (`Button`, `Input`, `Label`, `Typeahead`, `Modal`, `ContextMenu`, ...); see [engineering-standards §4.3.2](../../docs/engineering-standards.md).
 - `src/routes/<route>/` — per-route folder with component + tests.
+- The **phone layout** is a second drawing of every screen, not a breakpoint: `src/lib/layoutMode.ts` holds the device rule and the per-browser Layout preference, and the screens that have a phone drawing choose it from `useLayoutMode` (see [ADR-0132](../../docs/decisions/0132-phone-layout-by-device.md), [ADR-0134](../../docs/decisions/0134-phone-layout-for-bank-registers-the-overview-and-reminders.md), [ADR-0135](../../docs/decisions/0135-phone-layout-for-the-remaining-pages.md) and `src/routes/ledgers/register/investment/phone/README.md`, which holds the shared phone pieces). Every page route has a phone drawing in a `phone/` folder beside its desktop page, and `src/router.phoneRoutes.test.ts` fails when a route has neither one nor a named exclusion.
 
 ## Security posture
 

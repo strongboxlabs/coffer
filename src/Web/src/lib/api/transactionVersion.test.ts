@@ -164,8 +164,9 @@ describe('versions are read off the window', () => {
 
     it('fails closed for a selected header the window does not show', () => {
         expect(() => versionsOfHeaders(window, ['hdr-1', 'hdr-9'])).toThrow(/no longer loaded/);
+        // An installed app has no reload button to find, so the instruction names the app.
         expect(() => withHeaderVersions(
-            { kind: 'explicit', accountId: ACCOUNT, headerIds: ['hdr-9'] }, window)).toThrow(/Reload/);
+            { kind: 'explicit', accountId: ACCOUNT, headerIds: ['hdr-9'] }, window)).toThrow(/Reload Coffer and select them again\./);
     });
 });
 

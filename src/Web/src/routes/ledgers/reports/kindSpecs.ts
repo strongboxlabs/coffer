@@ -4,6 +4,7 @@ import type {
 } from '@/types/report';
 
 import { readAsOf } from './asOf';
+import { holdingsPerformanceSpecFromSearch } from './holdings-performance/holdingsPerformanceModel';
 import { specFromSearch, type ReportSearch } from './reportSpec';
 import { returnsSpecFromSearch } from './returnsModel';
 
@@ -35,13 +36,15 @@ export const BUCKETS_BY_KIND = {
     gains: ['None', 'Month', 'Quarter', 'Year'],
     'investment-income': ['None', 'Month', 'Quarter', 'Year'],
     returns: ['Month', 'Quarter', 'Year'],
+    'holdings-performance': ['Month', 'Quarter', 'Year'],
 } as const satisfies Partial<Record<ReportKind, readonly ReportTimeBucket[]>>;
 
 /** A kind with a spec of its own (every kind but the aggregation and the Transactions report). */
 export type KindWithOwnSpec = Exclude<ReportKind, 'transactions'>;
 
 const OWN_SPEC_KINDS: readonly KindWithOwnSpec[] = [
-    'returns', 'net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'loan-schedule',
+    'returns', 'net-worth', 'balances', 'portfolio', 'allocation', 'gains', 'investment-income', 'holdings-performance',
+    'loan-schedule',
 ];
 
 /** Whether a kind reads its spec here rather than as the aggregation does (specFromSearch). */
@@ -92,6 +95,8 @@ function rangeOf(search: ReportSearch): Pick<ReportSpec,
  * - Capital gains: by security (account, tax treatment), no period, the default range, no filter.
  * - Investment income: by category (security, account), no period, the default range, the table.
  * - Returns: since inception, monthly, the ledger alone, as the index chart (returnsSpecFromSearch).
+ * - Holdings performance: since inception, monthly, every brokerage and holding, no benchmark
+ *   (holdingsPerformanceSpecFromSearch); which holdings a chart draws is no part of the spec.
  * - Loan schedule: the loan named, or none (the server takes the first loan).
  *
  * A value a kind does not offer reads as its default. The aggregation and the
@@ -159,6 +164,8 @@ export function kindSpecFromSearch(search: ReportSearch): ReportSpec {
                 securityIds: nonEmpty(search.securityIds),
                 view: viewOf(search),
             };
+        case 'holdings-performance':
+            return holdingsPerformanceSpecFromSearch(search);
         case 'loan-schedule':
             return {
                 kind: 'loan-schedule',

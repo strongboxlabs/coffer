@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 
 import { ExchangeRatesLink, MissingRateNote } from '@/components/ConversionNote';
+import { PHONE_FIELD_TEXT } from '@/components/ui/fieldSize';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { fetchAccounts } from '@/lib/api';
 import { buildAccountPathMap } from '@/lib/accountPath';
@@ -204,12 +205,14 @@ function MonthBody({ data, month, overRows, paths, systemIds }: {
                     />
                     <MonthAxis mon={mon} elapsedDays={data.elapsedDays} daysInMonth={data.daysInMonth} />
                     {hasSteps ? (
-                        <p className="text-xs text-text-muted">{PROJECTION_LEGEND}</p>
+                        <p className={cn('text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-xs')}>{PROJECTION_LEGEND}</p>
                     ) : null}
                 </>
             )}
             {over.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 pt-2 text-xs text-text-muted">
+                <div className={cn('flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 pt-2 text-text-muted', home.phone ? PHONE_FIELD_TEXT.note : 'text-xs')}>
+                    {/* A caption at the desktop's 10px on both layouts, as the rows' group captions are:
+                        the 13px size is for the notes, and the rows under it are the notes. */}
                     <span className="text-[0.625rem] font-semibold uppercase tracking-wider text-text-subtle">Over the mark</span>
                     {over.map((r) => (
                         <Link

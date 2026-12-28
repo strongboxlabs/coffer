@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { cn } from '@/lib/cn';
 import { FieldLabel } from '@/components/ui/FieldLabel';
 import { MoneyInput } from '@/components/ui/MoneyInput';
-import { useFieldSizeClass } from '@/components/ui/fieldSize';
+import { FIELD_ERROR_CLASS, useFieldSizeClass, useFieldText } from '@/components/ui/fieldSize';
 import { parseMoneyText } from './moneyText';
 
 interface PriceFieldProps {
@@ -37,6 +37,7 @@ export function PriceField({
 }: PriceFieldProps) {
     const inputId = useId();
     const sizeClass = useFieldSizeClass();
+    const { note } = useFieldText();
     return (
         <div className="flex min-w-0 flex-col gap-1 text-xs">
             <FieldLabel htmlFor={inputId}>Price</FieldLabel>
@@ -62,7 +63,7 @@ export function PriceField({
             {error ? (
                 <span
                     id={`${inputId}-error`}
-                    className="text-[0.6875rem] leading-tight text-state-danger"
+                    className={cn(FIELD_ERROR_CLASS, note)}
                 >
                     {error}
                 </span>
