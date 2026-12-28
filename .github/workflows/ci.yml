@@ -4,6 +4,10 @@
 # Shard filters live in scripts/ci-dotnet-shards.sh and are selected here by name,
 # never copied, so a namespace move cannot desync a workflow from the suite.
 #
+# This workflow runs the static shards (--shard, one per runner) by design: the
+# class queue (docs/decisions/0128-the-test-class-queue.md) needs one machine whose
+# cores the workers share, which a matrix of separate runners does not have.
+#
 # Keep runs-on as a GitHub-hosted runner. Workflow code from fork pull requests
 # executes with the job, so pointing this at a machine of your own would run
 # untrusted code on it.
